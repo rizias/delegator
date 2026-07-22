@@ -449,6 +449,9 @@ export interface SpawnSpec {
    *  vars in this runtime's namespace (the ANTHROPIC and CLAUDE prefixes for `claude`); those
    *  are this worker's OWN credential, not an unrelated host secret, so must not be stripped. */
   preserveEnv?: string[];
+  /** Host env var names to remove from the worker env (wins over inherited env and spec.env), so a
+   *  provider that owns no endpoint can't inherit a foreign one from the host. */
+  clearEnv?: string[];
 }
 
 export interface RuntimeContext {

@@ -34,6 +34,11 @@ const STATIC_TOKENS = new Set([
   'worktreeBoundaryPrompt',
 ]);
 
+// Canonical native endpoint per protocol — the reference for "foreign". An ambient <NS>_BASE_URL equal
+// to this is a genuine native login (kept); anything else is another provider's endpoint (dropped).
+const NATIVE_BASE_URL: Record<string, string> = { anthropic: 'https://api.anthropic.com' };
+function normalizeUrl(u: string): string { return u.trim().replace(/\/+$/, '').toLowerCase(); }
+
 export function descriptorToAdapter(
   id: string,
   descriptor: RuntimeDescriptor,
@@ -84,6 +89,28 @@ export function descriptorToAdapter(
       // login-based CLI just declares its own `authEnv` in the descriptor — no code change.
       if (descriptor.authEnv?.length && ctx.resolved.provider.auth === 'subscription') {
         spec.preserveEnv = [...(spec.preserveEnv ?? []), ...descriptor.authEnv];
+
+        // Clear only when we can POSITIVELY tell a foreign leak from a native login: the protocol's
+        // native endpoint must be known AND the ambient base URL must be present, non-empty, and
+        // different from it. An unmapped protocol, an absent or empty ('' == use default) base URL, or
+        // the native endpoint itself all leave the login untouched — a false clear would strip a
+        // legitimate env login. (authEnv PRESERVE above still works for any runtime; only this
+        // endpoint-clearing needs a known native URL.)
+        if (!ctx.resolved.provider.baseUrl) {
+          const native = NATIVE_BASE_URL[descriptor.protocol ?? ''];
+          const clears: string[] = [];
+          if (native) {
+            for (const ns of descriptor.authEnv) {
+              const ambient = process.env[`${ns}_BASE_URL`];
+              if (!ambient || !ambient.trim()) continue;                    // absent or empty -> the CLI uses its default (native)
+              if (normalizeUrl(ambient) === normalizeUrl(native)) continue; // native endpoint -> keep the login
+              for (const suffix of ['_BASE_URL', '_AUTH_TOKEN', '_API_KEY']) {
+                if (process.env[`${ns}${suffix}`] !== undefined) clears.push(`${ns}${suffix}`);
+              }
+            }
+          }
+          if (clears.length) spec.clearEnv = [...(spec.clearEnv ?? []), ...clears];
+        }
       }
 
       for (const extra of ctx.resolved.worker.extraArgs ?? []) {

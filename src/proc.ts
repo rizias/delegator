@@ -52,7 +52,11 @@ const CREDENTIAL_ENV =
  *  HOME / system / CLI-config vars stay so the worker CLI still finds its own auth and runs. Its
  *  own provider key + equipment arrive via spec.env. (A stricter positive allowlist is a follow-up;
  *  a denylist avoids breaking worker auth by accidentally dropping a var the CLI needs.) */
-export function workerEnv(specEnv?: Record<string, string>, preserveEnv?: string[]): NodeJS.ProcessEnv {
+export function workerEnv(
+  specEnv?: Record<string, string>,
+  preserveEnv?: string[],
+  clearEnv?: string[],
+): NodeJS.ProcessEnv {
   const keep = preserveEnv ?? [];
   const out: NodeJS.ProcessEnv = {};
   for (const [k, v] of Object.entries(process.env)) {
@@ -62,14 +66,27 @@ export function workerEnv(specEnv?: Record<string, string>, preserveEnv?: string
     if (CREDENTIAL_ENV.test(k) && !keep.some((p) => k.startsWith(p))) continue;
     out[k] = v;
   }
-  return { ...out, ...specEnv };
+  const merged: NodeJS.ProcessEnv = { ...out, ...specEnv };
+  // Removals win over inherited host env AND spec.env (see SpawnSpec.clearEnv). Windows env names are
+  // case-insensitive — the CLI honours a mixed-case `Anthropic_Base_Url`, but the spread above yields a
+  // case-SENSITIVE object, so a case-exact delete would miss it and the leak would survive. Match
+  // case-insensitively on win32; POSIX names are case-sensitive, so delete exactly there.
+  if (process.platform === 'win32') {
+    for (const name of clearEnv ?? []) {
+      const lower = name.toLowerCase();
+      for (const k of Object.keys(merged)) if (k.toLowerCase() === lower) delete merged[k];
+    }
+  } else {
+    for (const name of clearEnv ?? []) delete merged[name];
+  }
+  return merged;
 }
 
 export function spawnStreaming(
   spec: SpawnSpec,
   onLine: (line: string, stream: 'stdout' | 'stderr') => void,
 ): SpawnedProc {
-  const env = workerEnv(spec.env, spec.preserveEnv);
+  const env = workerEnv(spec.env, spec.preserveEnv, spec.clearEnv);
 
   // Resolve the binary to an absolute path so we can detect .cmd/.bat shims on Windows.
   // On Windows, npm-installed CLI tools (claude, codex) are .cmd wrappers. We cannot spawn

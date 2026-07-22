@@ -8,6 +8,21 @@ import { descriptorToAdapter } from '../dist/runtimes/factory.js';
 import { mergedRuntimeDescriptors } from '../dist/config.js';
 import { failureText } from '../dist/runner.js';
 import { classifyFailure } from '../dist/classify.js';
+import { workerEnv } from '../dist/proc.js';
+
+function withEnv(vars, fn) {
+  const saved = Object.fromEntries(Object.keys(vars).map((k) => [k, process.env[k]]));
+  try {
+    for (const [k, v] of Object.entries(vars)) {
+      if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    }
+    return fn();
+  } finally {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    }
+  }
+}
 
 process.env.DELEGATOR_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-claude-runtime-'));
 const claudeRuntime = descriptorToAdapter('claude', mergedRuntimeDescriptors({}).claude);
@@ -318,4 +333,102 @@ test('explicit equip.profile inherit overrides the api-key clean default', () =>
   ctx.resolved.worker.equip = { profile: 'inherit' };
   const spec = claudeRuntime.buildSpawn(ctx);
   assert.equal(spec.env.CLAUDE_CONFIG_DIR, undefined, 'an explicit inherit profile must win');
+});
+
+// Env-leak guard: a native subscription provider (no baseUrl of its own) must NOT inherit another
+// provider's endpoint+token from the host env. Regression: a launcher running Claude Code through
+// z.ai left ANTHROPIC_BASE_URL/-AUTH_TOKEN in the env; the `anthropic` worker inherited them and the
+// request went to the (expired) z.ai subscription instead of native Anthropic, which never saw it.
+test('native subscription worker clears a foreign ambient ANTHROPIC endpoint+token (z.ai leak)', () => {
+  withEnv({ ANTHROPIC_BASE_URL: 'https://api.z.ai/api/anthropic', ANTHROPIC_AUTH_TOKEN: 'zai-key' }, () => {
+    const ctx = ctxFor('anthropic', 'claude-opus-4-8');
+    ctx.resolved.provider.auth = 'subscription';
+    ctx.resolved.provider.baseUrl = undefined; // native: relies on the CLI's own login + default endpoint
+    const spec = claudeRuntime.buildSpawn(ctx);
+    assert.ok(spec.clearEnv?.includes('ANTHROPIC_BASE_URL'), 'the foreign base URL must be cleared');
+    assert.ok(spec.clearEnv?.includes('ANTHROPIC_AUTH_TOKEN'), 'the foreign token must be cleared');
+  });
+});
+
+test('native subscription worker leaves a bare login token alone when no foreign base URL is present', () => {
+  // A genuine env-based login (token, no endpoint override) must survive — the guard triggers ONLY
+  // on the leak signature (an ambient <NS>_BASE_URL redirecting the namespace).
+  withEnv({ ANTHROPIC_BASE_URL: undefined, ANTHROPIC_AUTH_TOKEN: 'genuine-login-token' }, () => {
+    const ctx = ctxFor('anthropic', 'claude-opus-4-8');
+    ctx.resolved.provider.auth = 'subscription';
+    ctx.resolved.provider.baseUrl = undefined;
+    const spec = claudeRuntime.buildSpawn(ctx);
+    assert.ok(!spec.clearEnv || spec.clearEnv.length === 0, 'nothing is cleared without a foreign base URL');
+  });
+});
+
+test('native subscription worker keeps a genuine env login when the base URL IS the native endpoint', () => {
+  // Regression caught in review: ANTHROPIC_BASE_URL set to the NATIVE endpoint (even with a trailing
+  // slash) must NOT count as a foreign leak — clearing the paired token would strip a legitimate
+  // env-based login when no stored ~/.claude OAuth exists.
+  withEnv({ ANTHROPIC_BASE_URL: 'https://api.anthropic.com/', ANTHROPIC_AUTH_TOKEN: 'genuine-env-login' }, () => {
+    const ctx = ctxFor('anthropic', 'claude-opus-4-8');
+    ctx.resolved.provider.auth = 'subscription';
+    ctx.resolved.provider.baseUrl = undefined;
+    const spec = claudeRuntime.buildSpawn(ctx);
+    assert.ok(!spec.clearEnv || spec.clearEnv.length === 0, 'the native endpoint + its login token must be left untouched');
+  });
+});
+
+test('an empty-string ANTHROPIC_BASE_URL counts as the default endpoint, not a foreign leak', () => {
+  // Review edge case: `export ANTHROPIC_BASE_URL=` sets an empty string (still "defined"); the CLI reads
+  // it as the default endpoint, so it must NOT be treated as foreign nor strip a paired env login.
+  withEnv({ ANTHROPIC_BASE_URL: '', ANTHROPIC_AUTH_TOKEN: 'genuine-env-login' }, () => {
+    const ctx = ctxFor('anthropic', 'claude-opus-4-8');
+    ctx.resolved.provider.auth = 'subscription';
+    ctx.resolved.provider.baseUrl = undefined;
+    const spec = claudeRuntime.buildSpawn(ctx);
+    assert.ok(!spec.clearEnv || spec.clearEnv.length === 0, 'an empty base URL must not clear the login');
+  });
+});
+
+test('a subscription runtime whose protocol has no known native endpoint clears nothing (no false strip)', () => {
+  // Review edge case: endpoint-clearing needs the protocol's native URL to tell foreign from native. For
+  // an unmapped protocol we must NOT clear (a false clear would strip a legitimate login) — even with a
+  // foreign-looking ambient base URL present. authEnv PRESERVE is unaffected.
+  const unmapped = descriptorToAdapter('x-login', { ...mergedRuntimeDescriptors({}).claude, protocol: 'openai' });
+  withEnv({ ANTHROPIC_BASE_URL: 'https://api.z.ai/api/anthropic', ANTHROPIC_AUTH_TOKEN: 'tok' }, () => {
+    const ctx = ctxFor('anthropic', 'claude-opus-4-8');
+    ctx.resolved.provider.auth = 'subscription';
+    ctx.resolved.provider.baseUrl = undefined;
+    const spec = unmapped.buildSpawn(ctx);
+    assert.ok(!spec.clearEnv || spec.clearEnv.length === 0, 'an unmapped protocol must not clear anything');
+  });
+});
+
+test('workerEnv removes a cleared var under Windows mixed-case env names', { skip: process.platform !== 'win32' }, () => {
+  // Windows env is case-insensitive: the CLI honours `Anthropic_Base_Url`, so the delete must match it
+  // even though clearEnv carries the conventional UPPERCASE name — else the leak survives. (sol finding.)
+  withEnv({ Anthropic_Base_Url: 'https://api.z.ai/api/anthropic' }, () => {
+    const env = workerEnv(undefined, ['ANTHROPIC'], ['ANTHROPIC_BASE_URL']);
+    const survived = Object.keys(env).some((k) => k.toLowerCase() === 'anthropic_base_url');
+    assert.ok(!survived, 'the mixed-case leaked base URL must be removed on Windows');
+  });
+});
+
+test('a subscription provider that declares its OWN baseUrl never clears, even under a foreign ambient env', () => {
+  // Council note: the `!baseUrl` gate wasn't locked by a test. A provider with its own endpoint owns its
+  // routing — the clearing block must be skipped entirely, so an ambient foreign base URL cannot strip it.
+  withEnv({ ANTHROPIC_BASE_URL: 'https://api.z.ai/api/anthropic', ANTHROPIC_AUTH_TOKEN: 'tok' }, () => {
+    const ctx = ctxFor('anthropic', 'claude-opus-4-8'); // ctxFor sets provider.baseUrl to its own endpoint
+    ctx.resolved.provider.auth = 'subscription';
+    assert.ok(ctx.resolved.provider.baseUrl, 'precondition: provider declares its own baseUrl');
+    const spec = claudeRuntime.buildSpawn(ctx);
+    assert.ok(!spec.clearEnv || spec.clearEnv.length === 0, 'a provider with its own baseUrl must never clear');
+  });
+});
+
+test('workerEnv clearEnv removes a var even though it is inherited AND its namespace is preserved', () => {
+  // The removal must win over both the host env and preserveEnv — otherwise the preserved ANTHROPIC
+  // namespace would re-admit the leaked base URL.
+  withEnv({ ANTHROPIC_BASE_URL: 'https://api.z.ai/api/anthropic' }, () => {
+    const env = workerEnv({ ANTHROPIC_MODEL: 'claude-opus-4-8' }, ['ANTHROPIC'], ['ANTHROPIC_BASE_URL']);
+    assert.equal(env.ANTHROPIC_BASE_URL, undefined, 'cleared var is absent despite host env + ANTHROPIC preserve');
+    assert.equal(env.ANTHROPIC_MODEL, 'claude-opus-4-8', 'non-cleared spec.env still applies');
+  });
 });

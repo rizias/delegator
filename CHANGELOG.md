@@ -6,6 +6,10 @@ All notable changes to Delegator are documented here. This project adheres to
 
 ## [Unreleased]
 
+### Fixed
+- A delegated worker no longer fails when the environment is configured for a different provider's subscription.
+- `dlg update` no longer prints the redundant "update available — run: dlg update" notice while it is updating.
+
 ## [0.5.0] — 2026-07-21
 
 ### Added
