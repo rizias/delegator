@@ -108,7 +108,9 @@ try {
 
 function maybeCheckForUpdate(): void {
   try {
-    if (process.env.CI || process.argv.includes('--json') || process.argv.includes('--version') || process.argv.includes('-v')) return;
+    // argv[2] === 'update' (the sub-command, not includes()) so `dlg update` doesn't nag you to run the
+    // very command you're running — while a prompt like `dlg run "update readme"` still gets the nudge.
+    if (process.env.CI || process.argv.includes('--json') || process.argv.includes('--version') || process.argv.includes('-v') || process.argv[2] === 'update') return;
     const cachePath = updateCheckPath();
     const cached = readUpdateCheck();
     const latest = typeof cached.latest === 'string' ? cached.latest : undefined;
