@@ -352,6 +352,7 @@ dlg provider disable|enable <provider> [model]
 dlg route [-w handle]
 dlg plan [-w handle]
 dlg run [-w handle] (-f brief.md | --task "text") [--budget 10m] [--effort level] [--policy p] [--json]
+dlg run -w handle --dirty [--include-untracked] -f brief.md    # review the UNCOMMITTED working tree (isolated snapshot; review-only)
 dlg council -w <h1,h2,h3> (-f brief.md | -m "task") [--budget 10m] [--min-proposers N] [--aggregate handle]
 dlg status [runId]
 dlg result <runId>

@@ -6,6 +6,9 @@ All notable changes to Delegator are documented here. This project adheres to
 
 ## [Unreleased]
 
+### Added
+- `dlg run --dirty` reviews your uncommitted working tree in an isolated snapshot (tracked files, plus `--include-untracked` for untracked non-ignored files) — review-only, no patch, your real tree is never modified.
+
 ### Fixed
 - A delegated worker no longer fails when the environment is configured for a different provider's subscription.
 - `dlg update` no longer prints the redundant "update available — run: dlg update" notice while it is updating.

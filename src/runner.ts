@@ -20,8 +20,8 @@ import { assertWorkerEnabled, resolveRunPlan, resolveCandidate } from './registr
 import { initProject } from './scaffold.js';
 import {
   applyPatch, applyWorkspacePatch, reverseApplyPatch, reverseApplyWorkspacePatch,
-  assertGitRepo, countDiffLines, createWorkspace, createWorktree, currentCommit, diffHash,
-  extractPatch, extractWorkspacePatch, removeWorkspace, removeWorktree, workspaceDiffHash,
+  assertGitRepo, countDiffLines, createDirtySnapshot, createWorkspace, createWorktree, currentCommit, diffHash,
+  extractPatch, extractWorkspacePatch, removeDirtySnapshot, removeWorkspace, removeWorktree, workspaceDiffHash,
 } from './worktree.js';
 import { spawnStreaming, killTree, type SpawnedProc } from './proc.js';
 import { acquireSlot, type SlotHandle } from './semaphore.js';
@@ -49,6 +49,8 @@ export interface ExecuteRequest {
   effortOverride?: ReasoningEffort;  // per-run reasoning effort (an explicit level), overrides the worker's default
   effortIntent?: 'highest';          // resolve to the strongest level THIS worker declares (council's default)
   toolsOverride?: string[];
+  dirty?: boolean;
+  includeUntracked?: boolean;
   skipPrune?: boolean;
 }
 
@@ -210,6 +212,7 @@ interface AttemptOutcome {
   worktree: string;              // '' if none created
   pristine: string;              // no-git reference tree; '' for git worktrees
   noGit: boolean;
+  dirty: boolean;
   shouldFallback: boolean;       // a provider-class failure → eligible to fall over to the next worker
 }
 
@@ -229,7 +232,8 @@ function useGitIsolation(cwd: string): boolean {
  *  already-finished run. Returns a warning string on failure (temp dir left on disk) or null. */
 export function reclaimAttemptWorkspace(outcome: AttemptOutcome, reqCwd: string, keepWorktree = false): string | null {
   try {
-    if (outcome.noGit && outcome.worktree) removeWorkspace(outcome.pristine, outcome.worktree);
+    if (outcome.dirty && outcome.worktree) removeDirtySnapshot(outcome.worktree);
+    else if (outcome.noGit && outcome.worktree) removeWorkspace(outcome.pristine, outcome.worktree);
     else if (outcome.worktree && !keepWorktree) removeWorktree(reqCwd, outcome.worktree);
     return null;
   } catch (e) {
@@ -248,9 +252,14 @@ export async function executeRun(
   runtimes?: Record<string, AnyRuntime>, // injectable for tests
 ): Promise<Envelope> {
   const runtimeRegistry = runtimes ?? buildRuntimeRegistry(cfg);
-  const gitIsolation = useGitIsolation(req.cwd);
+  if (req.includeUntracked && !req.dirty) throw new ConfigError('--include-untracked requires --dirty');
+  if (req.dirty) {
+    try { assertGitRepo(req.cwd); }
+    catch { throw new ConfigError('--dirty requires a git repository'); }
+  }
+  const gitIsolation = req.dirty || useGitIsolation(req.cwd);
   store.setRunsProject(req.cwd);
-  if (gitIsolation) initProject(req.cwd); // idempotent: keeps .delegator/ out of git status
+  if (gitIsolation && !req.dirty) initProject(req.cwd); // idempotent: keeps .delegator/ out of git status
 
   // The ordered candidate chain (one worker, or a tier). Config errors (unknown
   // tier, restricted, unconfigured direct worker) still throw → exit 2.
@@ -273,6 +282,8 @@ export async function executeRun(
       cwd: req.cwd,
       policy: req.policy,
       budget: firstBudget,
+      ...(req.dirty ? { dirty: true } : {}),
+      ...(req.includeUntracked ? { includeUntracked: true } : {}),
       ...(req.toolsOverride !== undefined ? { tools: req.toolsOverride } : {}),
     },
     workerId: first?.workerId ?? (req.workerId ?? '?'),
@@ -421,6 +432,12 @@ export async function executeRun(
     // for a ConfigError — then let a ConfigError keep propagating to exit 2 (its message tells the
     // user what to fix, e.g. a disabled worker). Any other throw returns the rejected envelope.
     const detail = err instanceof Error ? (err.stack ?? err.message) : String(err);
+    if (req.dirty) {
+      try {
+        const worktree = store.readMeta(id).worktree;
+        if (worktree) removeDirtySnapshot(worktree);
+      } catch { /* cleanup is best-effort; the terminal envelope still records the failure */ }
+    }
     const env = finalize(id, 'rejected', baseMeta.workerId, baseMeta.model, baseMeta.runtime, {
       summary: `worker "${baseMeta.workerId}" run failed before completion`,
       stopReason: `run failed before producing an envelope: ${err instanceof Error ? err.message : String(err)}`,
@@ -532,6 +549,7 @@ async function runInProcessAttempt(
     worktree: '',
     pristine: '',
     noGit: false,
+    dirty: false,
     // Any provider-class failure is eligible to fall over to the next worker (tiers);
     // task/config/reachability errors that aren't provider-class are not.
     shouldFallback: result.failure !== null,
@@ -568,7 +586,8 @@ async function runWorkerAttempt(
     return {
       ran: false, status, stopReason, errors: errs, verification: SKIPPED,
       summary: stopReason, wallClockMs: Date.now() - attemptStart,
-      diffStat: '', filesTouched: [], patch: '', worktree, pristine, noGit, shouldFallback: false,
+      diffStat: '', filesTouched: [], patch: '', worktree, pristine, noGit,
+      dirty: req.dirty === true, shouldFallback: false,
     };
   };
 
@@ -660,17 +679,24 @@ async function runWorkerAttempt(
   // reused unchanged: the slot is already held, and the helper feeds the breaker + key
   // cooldown exactly like the spawn path.
   if (isInProcess(runtime)) {
+    if (req.dirty === true) {
+      slot?.release();
+      throw new ConfigError('--dirty is not supported for a direct-API worker — it has no filesystem to snapshot');
+    }
     return runInProcessAttempt(id, resolved, runtime, budget, tier, req, cfg, slot, attemptStart);
   }
 
-  const gitIsolation = useGitIsolation(req.cwd);
+  const dirty = req.dirty === true;
+  const gitIsolation = dirty || useGitIsolation(req.cwd);
 
   // Slot held → create the isolated worktree/workspace. On isolation failure release the slot.
   let worktree = '';
   let pristine = '';
   let noGit = false;
   try {
-    const wt = gitIsolation ? createWorktree(req.cwd, id) : createWorkspace(req.cwd, id);
+    const wt = dirty
+      ? createDirtySnapshot(req.cwd, id, { includeUntracked: req.includeUntracked === true })
+      : gitIsolation ? createWorktree(req.cwd, id) : createWorkspace(req.cwd, id);
     worktree = wt.dir;
     noGit = !gitIsolation;
     pristine = noGit ? pristineDir(req.cwd, id) : '';
@@ -679,7 +705,7 @@ async function runWorkerAttempt(
     return reject(
       'rejected',
       String(e instanceof Error ? e.message : e),
-      [{ type: 'internal', message: gitIsolation ? 'createWorktree failed' : 'createWorkspace failed', detail: String(e) }],
+      [{ type: 'internal', message: dirty ? 'createDirtySnapshot failed' : gitIsolation ? 'createWorktree failed' : 'createWorkspace failed', detail: String(e) }],
       '',
       slot,
     );
@@ -688,6 +714,7 @@ async function runWorkerAttempt(
   const ctx: RuntimeContext = {
     brief: req.brief,
     worktree,
+    ...(dirty ? { dirty: true } : {}),
     resolved,
     tier,
     budget,
@@ -746,7 +773,7 @@ async function runWorkerAttempt(
       stallMs: cfg.defaults.stallSeconds * 1000,
       silenceKillMs: cfg.defaults.silenceKillSeconds * 1000,
       budget,
-      getDiffHash: () => noGit ? workspaceDiffHash(pristine, worktree) : diffHash(worktree),
+      getDiffHash: () => dirty ? '' : noGit ? workspaceDiffHash(pristine, worktree) : diffHash(worktree),
       getLastEventTs: () => lastEventTs,
       onKill: (reason, diagnosis) => {
         if (killInfo === null) killInfo = { reason, diagnosis };
@@ -800,14 +827,16 @@ async function runWorkerAttempt(
 
     store.updateMeta(id, { state: 'collecting' });
     patch = ''; diffStat = ''; filesTouched = []; extractFailed = false;
-    try {
-      const p = noGit ? extractWorkspacePatch(pristine, worktree) : extractPatch(worktree);
-      patch = p.patch;
-      diffStat = p.diffStat;
-      filesTouched = p.filesTouched;
-    } catch (e) {
-      extractFailed = true;
-      errors.push({ type: 'internal', message: 'patch extraction failed', detail: String(e) });
+    if (!dirty) {
+      try {
+        const p = noGit ? extractWorkspacePatch(pristine, worktree) : extractPatch(worktree);
+        patch = p.patch;
+        diffStat = p.diffStat;
+        filesTouched = p.filesTouched;
+      } catch (e) {
+        extractFailed = true;
+        errors.push({ type: 'internal', message: 'patch extraction failed', detail: String(e) });
+      }
     }
 
     // Classify provider/runtime failures once here — it drives both the retry
@@ -843,7 +872,9 @@ async function runWorkerAttempt(
   }
 
   store.updateMeta(id, { state: 'verifying' });
-  const verification = patch.trim()
+  const verification = dirty
+    ? skippedAll('dirty review snapshot — verification disabled')
+    : patch.trim()
     ? runVerification(cfg.verify, worktree)
     : skippedAll('no patch produced — nothing to verify');
   const verifyFailed = [verification.build, verification.test, verification.lint]
@@ -978,6 +1009,7 @@ async function runWorkerAttempt(
     worktree,
     pristine,
     noGit,
+    dirty,
     // Any provider-class failure (rate-limit / auth / server) is eligible to fall
     // over to the next worker; task/code failures (crash, verify, kill) are not.
     shouldFallback: providerFailure !== null,
@@ -1031,7 +1063,9 @@ function finalizeAttempt(
   // patch.diff is persisted either way, so `dlg apply <id>` works regardless. keepWorktree
   // also drives whether the envelope records the worktree path (below).
   let keepWorktree = false;
-  if (!outcome.noGit && outcome.worktree) {
+  if (outcome.dirty) {
+    keepWorktree = false;
+  } else if (!outcome.noGit && outcome.worktree) {
     const wr = cfg.defaults.worktreeRetention;
     const cleanlyDone = outcome.status === 'completed';
     keepWorktree =

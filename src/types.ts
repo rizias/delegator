@@ -244,6 +244,8 @@ export interface RunRequest {
   policy: Policy;
   budget: BudgetSpec;
   tools?: string[];
+  dirty?: boolean;
+  includeUntracked?: boolean;
 }
 
 export interface ResolvedWorker {
@@ -457,6 +459,7 @@ export interface SpawnSpec {
 export interface RuntimeContext {
   brief: string;
   worktree: string;
+  dirty?: boolean;
   resolved: ResolvedWorker;
   tier?: TierConfig;
   budget: BudgetSpec;

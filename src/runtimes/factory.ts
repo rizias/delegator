@@ -4,7 +4,9 @@ import path from 'node:path';
 import { ConfigError } from '../config.js';
 import { getParser, PARSERS, type ParserPreset } from '../parsers/registry.js';
 import type { RuntimeArg, RuntimeContext, RuntimeDescriptor, SpawnSpec, WorkerRuntimeAdapter } from '../types.js';
-import { CLAUDE_WORKTREE_BOUNDARY_PROMPT, PI_WORKTREE_BOUNDARY_PROMPT } from './builtins.js';
+import {
+  CLAUDE_WORKTREE_BOUNDARY_PROMPT, DIRTY_SNAPSHOT_BOUNDARY_PROMPT, PI_WORKTREE_BOUNDARY_PROMPT,
+} from './builtins.js';
 
 export type PlaceholderValues = Record<string, string>;
 
@@ -178,7 +180,9 @@ function isAllowedToken(token: string): boolean {
 
 export function placeholderValues(id: string, ctx: RuntimeContext, promptFile = ''): PlaceholderValues {
   const effort = ctx.resolved.worker.reasoningEffort ?? '';
-  const boundary = id === 'pi' ? PI_WORKTREE_BOUNDARY_PROMPT : CLAUDE_WORKTREE_BOUNDARY_PROMPT;
+  const boundary = ctx.dirty
+    ? DIRTY_SNAPSHOT_BOUNDARY_PROMPT
+    : id === 'pi' ? PI_WORKTREE_BOUNDARY_PROMPT : CLAUDE_WORKTREE_BOUNDARY_PROMPT;
   return {
     'model.id': ctx.resolved.worker.model ?? '',
     brief: ctx.brief,

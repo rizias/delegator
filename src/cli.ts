@@ -19,7 +19,7 @@ import { resolveBinary, killTree } from './proc.js';
 import { scopeOccupancy } from './semaphore.js';
 import { executeRun, applyRun, undoRun } from './runner.js';
 import { runCouncil } from './council.js';
-import { removeWorktree, pruneWorktreeAdmin } from './worktree.js';
+import { assertGitRepo, removeWorktree, pruneWorktreeAdmin } from './worktree.js';
 import * as store from './runstore.js';
 
 const program = new Command();
@@ -526,10 +526,13 @@ defineCommand('run')
   .option('--budget <duration>', 'wall-clock budget, e.g. 10m')
   .option('--effort <level>', 'model-specific reasoning effort level (overrides the worker default)')
   .option('--tools <names>', 'comma-separated allowed tools for compatible runtimes')
+  .option('--dirty', 'review the current working tree in an isolated filesystem snapshot')
+  .option('--include-untracked', 'include untracked, non-ignored files in a dirty snapshot')
   .option('--cwd <dir>', 'project root', process.cwd())
   .action(async (opts: {
     worker?: string; tier?: string; briefFile?: string; message?: string; task?: string;
-    policy?: string; budget?: string; effort?: string; tools?: string; cwd: string; json?: boolean;
+    policy?: string; budget?: string; effort?: string; tools?: string; dirty?: boolean; includeUntracked?: boolean;
+    cwd: string; json?: boolean;
   }) => {
     try {
       store.setRunsProject(opts.cwd);
@@ -537,6 +540,11 @@ defineCommand('run')
       let brief = opts.task ?? opts.message ?? '';
       if (opts.briefFile) brief = fs.readFileSync(opts.briefFile, 'utf8');
       if (!brief.trim()) throw new ConfigError('no task: pass -f <file> or --task "<text>"');
+      if (opts.includeUntracked && !opts.dirty) throw new ConfigError('--include-untracked requires --dirty');
+      if (opts.dirty) {
+        try { assertGitRepo(opts.cwd); }
+        catch { throw new ConfigError('--dirty requires a git repository'); }
+      }
       const policy = (opts.policy ?? cfg.defaults.policy) as Policy;
       if (!['auto', 'review', 'plan-first'].includes(policy)) throw new ConfigError(`bad policy: ${policy}`);
       const budgetOverride: { wallClockMs?: number } = {};
@@ -545,6 +553,8 @@ defineCommand('run')
         workerId: opts.worker, tier: opts.tier, brief, cwd: opts.cwd, policy, budgetOverride,
         ...(opts.effort ? { effortOverride: opts.effort as ReasoningEffort } : {}),
         ...(opts.tools !== undefined ? { toolsOverride: parseToolsList(opts.tools) ?? [] } : {}),
+        ...(opts.dirty ? { dirty: true } : {}),
+        ...(opts.includeUntracked ? { includeUntracked: true } : {}),
       }, cfg);
       emit(env, () => printEnvelope(env), opts.json);
       // Exit codes (documented in --help and USAGE.md):

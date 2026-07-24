@@ -117,6 +117,7 @@ dlg models <provider>                  # fetches a live model list where support
 dlg route -w <handle>                  # resolved fallback chain + each candidate's availability
 dlg plan -w <handle> [-f brief.md]     # dry run: chain, context-fit — NO tokens spent
 dlg run -w <handle> [-f brief.md | --task "..."] [--effort ..] [--budget 10m] [--policy review] [--json]
+dlg run -w <handle> --dirty [--include-untracked] -f brief.md   # review your UNCOMMITTED working tree (isolated snapshot; review-only, no patch)
 dlg council -w <h1>,<h2>,<h3> [-f brief.md | -m "task"] [--budget 10m] [--min-proposers 2] [--aggregate <handle>]
 dlg status [id]                        # runs / live state with last-activity age
 dlg logs <id> --tail 20                # worker event stream (works mid-run)

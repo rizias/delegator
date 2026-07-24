@@ -67,6 +67,50 @@ export function createWorktree(
   return { dir, baseCommit };
 }
 
+function hasSymlinkInPath(root: string, target: string): boolean {
+  let current = path.resolve(root);
+  const rel = path.relative(current, path.resolve(target));
+  for (const part of rel.split(path.sep).filter(Boolean)) {
+    current = path.join(current, part);
+    try {
+      if (fs.lstatSync(current).isSymbolicLink()) return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+/** Copy the current on-disk contents of Git-selected files into a plain review snapshot. */
+export function createDirtySnapshot(
+  repo: string,
+  runId: string,
+  options: { includeUntracked?: boolean } = {},
+): { dir: string; baseCommit: string } {
+  const topLevel = path.resolve(runGit(['rev-parse', '--show-toplevel'], repo).trim());
+  const tracked = runGit(['ls-files', '-z'], topLevel).split('\0');
+  if (options.includeUntracked) {
+    tracked.push(...runGit(['ls-files', '--others', '--exclude-standard', '-z'], topLevel).split('\0'));
+  }
+
+  const dir = worktreeDir(repo, runId);
+  ensureDir(path.dirname(dir));
+  fs.rmSync(dir, { recursive: true, force: true });
+  ensureDir(dir);
+  for (const file of new Set(tracked.filter(Boolean))) {
+    const source = path.resolve(topLevel, ...file.split('/'));
+    const rel = path.relative(topLevel, source);
+    if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || hasSymlinkInPath(topLevel, source)) continue;
+    let stat: fs.Stats;
+    try { stat = fs.lstatSync(source); } catch { continue; }
+    if (!stat.isFile()) continue;
+    const dest = path.join(dir, ...file.split('/'));
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.copyFileSync(source, dest);
+  }
+  return { dir, baseCommit: 'dirty' };
+}
+
 /** Make the repo's installed deps available in a fresh worktree so verify commands (`npm test`,
  *  etc.) can actually run there. `node_modules` is gitignored → absent from a `git worktree`; we
  *  LINK (junction on Windows, symlink on POSIX) the main repo's copy. Teardown (removeWorktree)
@@ -206,6 +250,19 @@ export function removeWorktree(repo: string, dir: string): void {
   } catch {
     // best-effort — never fail cleanup over a prune
   }
+}
+
+/** Remove a dirty review snapshot without touching Git's worktree administration. */
+export function removeDirtySnapshot(dir: string): void {
+  const resolved = path.resolve(dir);
+  const runtimeRoot = path.resolve(configHome(), 'projects');
+  const rel = path.relative(runtimeRoot, resolved);
+  const insideRuntime = rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+  if (!insideRuntime || path.basename(resolved) !== 'worktree') {
+    throw new Error(`removeDirtySnapshot refused: '${dir}' is not a delegator worktree`);
+  }
+  scrubReparsePoints(dir);
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 /** Clear stale admin entries in <repo>/.git/worktrees left by manually-deleted worktrees. */

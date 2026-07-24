@@ -118,6 +118,8 @@ Give a task, a time budget (`--budget`, the only limit you set), and a reasoning
 dlg run -w zai/glm-5 --task "Add a --version flag to src/cli.ts" --budget 10m --effort medium
 # …or from a brief file:
 dlg run -w openai-codex/gpt-5.5 -f brief.md --budget 15m --effort high
+# …or review your UNCOMMITTED working tree instead of HEAD (review-only, no patch):
+dlg run -w openai-codex/gpt-5.5 --dirty -f brief.md
 ```
 
 For a CLI/agentic worker, Delegator isolates the work in a fresh git worktree, runs it bounded, verifies
