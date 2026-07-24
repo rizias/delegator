@@ -3,6 +3,7 @@ import type { TokenUsage, WorkerEvent, WorkerRuntimeAdapter } from '../types.js'
 import { claudeStreamJsonParser } from './claude-stream-json.js';
 import { codexExecJsonParser } from './codex-exec-json.js';
 import { genericLinesParser } from './generic-lines.js';
+import { grokStreamingJsonParser } from './grok-streaming-json.js';
 import { opencodeNdjsonParser } from './opencode-ndjson.js';
 import { openaiChatParser, type ResponseParseResult } from './openai-chat.js';
 import { piNdjsonParser } from './pi-ndjson.js';
@@ -23,6 +24,7 @@ export const PARSERS: Record<string, ParserPreset> = {
   'builtin:generic-lines': genericLinesParser,
   'builtin:claude-stream-json-events': claudeStreamJsonParser,
   'builtin:codex-exec-json-events': codexExecJsonParser,
+  'builtin:grok-streaming-json-events': grokStreamingJsonParser,
   'builtin:opencode-run-json-events': opencodeNdjsonParser,
   'builtin:pi-json-events': piNdjsonParser,
 };

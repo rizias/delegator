@@ -303,6 +303,10 @@ export interface WorkerEvent {
   /** Iteration/turn count reported inline on a terminal event (claude's `num_turns`), captured from
    *  the FULL line so finalUsage need not re-parse a truncated raw and lose the count. */
   iterations?: number;
+  /** This line is ONE PIECE of a streamed message, not a whole one (grok emits a line per token).
+   *  Such a stream would otherwise blow past the runner's in-memory event cap and lose the middle of
+   *  the answer, so the runner coalesces adjacent deltas into a single event. Parsers opt in. */
+  delta?: boolean;
 }
 
 export interface TokenUsage {

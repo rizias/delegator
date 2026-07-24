@@ -64,6 +64,10 @@ const skippedAll = (reason: string): VerificationResult => ({
 // Pre-run exits (rejected brief, no available worker, preflight skip): no worker ran, so
 // there is nothing in the worktree to verify. Say that, rather than an unexplained skip.
 const SKIPPED: VerificationResult = skippedAll('run ended before a worker produced a patch — nothing to verify');
+/** Max text one coalesced delta event may accumulate before the next delta starts a fresh event.
+ *  A memory guard on a runaway streamer — NOT a truncation: nothing is dropped, the overflow simply
+ *  lands in the following event and finalSummary concatenates both. Far above any real answer. */
+const MERGED_DELTA_CAP = 262_144;
 
 // Accept any real task description. A `## Goal` / `## Definition of done` structure is
 // RECOMMENDED (clearer for the worker) but NOT required: demanding those exact headers
@@ -756,8 +760,24 @@ async function runWorkerAttempt(
         // holds late provider errors — a 429 arriving after thousands of events — plus
         // the final result. A flat "drop everything after 5000" silently lost late 429s,
         // so they never classified as provider failures (no fallover / retry).
-        events.push(ev);
-        if (events.length > 5000) events.splice(2500, 1);
+        // A delta-streaming runtime (grok) emits ONE event PER TOKEN, so a long answer blows past the
+        // cap above and the drop-the-middle rule silently reassembles the final message with HOLES.
+        // Coalesce adjacent deltas into a single in-memory event (parsers opt in via `delta`), so a
+        // token stream can no longer fill the ring. MERGED_DELTA_CAP bounds one event's text; past it
+        // the next delta starts a fresh event, so nothing is dropped — it just occupies another slot.
+        // The persisted trace below still records every original line.
+        const prev = events[events.length - 1];
+        if (
+          ev.delta === true && prev?.delta === true &&
+          prev.stream === ev.stream && prev.kind === ev.kind &&
+          (prev.text?.length ?? 0) < MERGED_DELTA_CAP
+        ) {
+          prev.text = (prev.text ?? '') + (ev.text ?? '');
+          prev.ts = ev.ts;
+        } else {
+          events.push(ev);
+          if (events.length > 5000) events.splice(2500, 1);
+        }
         store.appendEvent(id, ev);
         if (stream === 'stdout' && ev.kind !== 'noise') stdoutBuf = tailOf(stdoutBuf + line + '\n', 16000);
       });
