@@ -52,7 +52,15 @@ export const claudeStreamJsonParser: ParserPreset = {
           !Array.isArray(usage)
         ) {
           const u = usage as Record<string, unknown>;
-          const inp = typeof u['input_tokens'] === 'number' ? u['input_tokens'] : undefined;
+          // Claude Code caches its system prompt, so `input_tokens` is only the UNCACHED delta — the
+          // bulk arrives as cache_read_input_tokens / cache_creation_input_tokens. Fold them in, or a
+          // cached subscription worker reports input=3 with a badly understated total (vs codex's full input).
+          const baseInp = typeof u['input_tokens'] === 'number' ? u['input_tokens'] : undefined;
+          const cacheRead = typeof u['cache_read_input_tokens'] === 'number' ? u['cache_read_input_tokens'] : undefined;
+          const cacheCreate = typeof u['cache_creation_input_tokens'] === 'number' ? u['cache_creation_input_tokens'] : undefined;
+          const inp = (baseInp === undefined && cacheRead === undefined && cacheCreate === undefined)
+            ? undefined
+            : (baseInp ?? 0) + (cacheRead ?? 0) + (cacheCreate ?? 0);
           const out = typeof u['output_tokens'] === 'number' ? u['output_tokens'] : undefined;
           const reasoning = reasoningFromClaudeUsage(u);
           if (inp !== undefined || out !== undefined || reasoning !== undefined) {

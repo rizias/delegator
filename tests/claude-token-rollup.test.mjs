@@ -36,6 +36,20 @@ test('claude finalUsage rolls up tokens even when result raw is truncated (regre
   assert.equal(usage.tokens.total, 34501);
 });
 
+test('claude parseLine folds cached input into input tokens (regression: cache-read undercount)', () => {
+  // A cached subscription worker: input_tokens is only the tiny uncached delta; the real prompt
+  // is in cache_read/cache_creation. Before the fix this reported input=3, total=17.
+  const line = JSON.stringify({
+    type: 'result', subtype: 'success', is_error: false, num_turns: 1,
+    result: 'ok',
+    usage: { input_tokens: 3, output_tokens: 14, cache_read_input_tokens: 20000, cache_creation_input_tokens: 500 },
+  });
+  const ev = p.parseLine(line, 'stdout');
+  assert.equal(ev.tokens?.input, 20503); // 3 + 20000 + 500
+  assert.equal(ev.tokens?.output, 14);
+  assert.equal(ev.tokens?.total, 20517);
+});
+
 test('claude finalUsage still surfaces tokens for a SHORT result line (no truncation)', () => {
   const shortLine = JSON.stringify({
     type: 'result', subtype: 'success', is_error: false, num_turns: 1,

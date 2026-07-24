@@ -31,7 +31,9 @@ function runFixture(parser, file) {
 // Totals are the real captured usage (input_tokens + output_tokens for that run), so the test is a
 // snapshot: regenerate the fixture and these numbers move with it.
 const CASES = [
-  { name: 'claude', parser: claudeStreamJsonParser, file: 'claude.jsonl', total: 18283, iterations: 1 },
+  // total = input_tokens(18280) + cache_read(19397) + cache_creation(5547) + output(3). Claude keeps
+  // cached input in SEPARATE additive fields (unlike codex, whose input_tokens already includes cache).
+  { name: 'claude', parser: claudeStreamJsonParser, file: 'claude.jsonl', total: 43227, iterations: 1 },
   { name: 'codex', parser: codexExecJsonParser, file: 'codex.jsonl', total: 22645, iterations: 1 },
   { name: 'opencode', parser: opencodeNdjsonParser, file: 'opencode.jsonl', total: 20222, iterations: 1 },
   { name: 'pi', parser: piNdjsonParser, file: 'pi.jsonl', total: 5692, iterations: 1 },

@@ -9,6 +9,9 @@ All notable changes to Delegator are documented here. This project adheres to
 ### Fixed
 - A delegated worker no longer fails when the environment is configured for a different provider's subscription.
 - `dlg update` no longer prints the redundant "update available — run: dlg update" notice while it is updating.
+- Claude subscription workers now count cached prompt tokens: cache-read and cache-creation input is
+  folded into the reported input total instead of being dropped, which had badly understated usage (a
+  cached worker could report 17 tokens for a real multi-thousand-token prompt).
 
 ## [0.5.0] — 2026-07-21
 
