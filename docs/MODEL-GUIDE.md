@@ -155,6 +155,14 @@ config; calibrate with `gain`.
   over OpenAI, …) cannot be routed through `codex`, so reach those via the `claude` or `api` runtime.
 - **Native Claude (`anthropic/claude-haiku-4-5`, `anthropic/claude-sonnet-4-6`, `anthropic/claude-opus-4-8`)** — no API key;
   they authenticate through your installed `claude` CLI subscription. Subject to the pool rule above.
+- **Grok (`grok/grok-4.5`)** — runs the `grok` CLI on that CLI's own grok.com login; no API key is
+  stored, and it is a separate usage pool from both Claude and Codex. 500k context;
+  reasoning effort `low|medium|high` (default `high`). Measured strength so far: **review and
+  analysis** — on one real cross-model review in this project it produced the decisive finding at
+  roughly a third of the tokens of the strongest Codex model. It has also completed a real two-file
+  documentation edit through delegator with build and tests green; on *source-code* changes it is still
+  unmeasured. Note its stream reports no tool events — a grok run's progress shows the worker's own
+  narration, never the actions it took.
 
 Reasoning effort is set per worker by its runtime's own level names (e.g. claude
 `low|medium|high|xhigh|max|ultracode`, codex `minimal|low|medium|high|xhigh`) via `reasoningEffort:` on the model, or

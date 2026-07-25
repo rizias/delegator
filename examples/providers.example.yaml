@@ -173,4 +173,5 @@ providers:
     defaultRuntime: grok
     maxConcurrent: 1
     models:
-      grok-4.5: {}
+      grok-4.5:
+        contextWindow: 500000  # from the grok CLI's own model metadata
