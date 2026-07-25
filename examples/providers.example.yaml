@@ -162,3 +162,15 @@ providers:
       opencode/north-mini-code-free:
         contextWindow: 64000
         fallback: local/gpt-5.5
+
+  # → runtime: grok
+  # Handle: grok/grok-4.5. The grok CLI owns its grok.com login (`grok login`), so no key belongs in
+  # secrets.yaml. `protocol: none` describes wire compatibility (`anthropic`/`openai`/`opencode`/`none`):
+  # grok is addressed directly by its CLI, rather than through one of those APIs; defaultRuntime pins it.
+  grok:
+    protocol: none
+    auth: subscription
+    defaultRuntime: grok
+    maxConcurrent: 1
+    models:
+      grok-4.5: {}

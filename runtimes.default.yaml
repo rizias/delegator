@@ -127,6 +127,32 @@ runtimes:
     prompt:
       mode: stdin
     parser: builtin:pi-json-events
+
+  # grok CLI (xAI) on its own grok.com login (`grok login`, credentials in ~/.grok) — no key is stored
+  # here. `--prompt-file` is grok's single-turn headless mode, so prompt.mode:file hands it the brief.
+  # The spawn cwd is already the worktree, so no --cwd is needed.
+  grok:
+    mode: command
+    command: grok
+    protocol: none
+    auth: subscription
+    # NOTE: grok exposes --reasoning-effort, but the vocabulary of accepted values is undocumented, so
+    # this descriptor declares NO effortLevels and passes no --effort: an invented level would fail at
+    # the worker. Add one via your own runtimes.yaml once you have confirmed the values your CLI takes.
+    args:
+      - --prompt-file
+      - "{{promptFile}}"
+      - - -m
+        - "{{model.id}}"
+      - --output-format
+      - streaming-json
+      - --permission-mode
+      - bypassPermissions
+      # Workers never spawn workers (delegator keeps orchestration depth at one).
+      - --no-subagents
+    prompt:
+      mode: file
+    parser: builtin:grok-streaming-json-events
   api:
     mode: direct-api
     protocol: openai

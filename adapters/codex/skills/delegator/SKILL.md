@@ -2,7 +2,7 @@
 name: delegator
 description: Dispatch well-specified coding tasks to a separate-pool worker via the delegator CLI (dlg) instead of burning your own tokens. Use when the user says "delegator", "delegate this", "hand it to a worker", asks to save tokens on a mechanical or standard coding task, or a well-specified task needs no conversation context. Do not use for trivial one-off edits, tasks needing conversation context, or security-sensitive code.
 metadata:
-  delegator-skill-version: "2026-07-20T00:00:00Z"
+  delegator-skill-version: "2026-07-24T00:00:00Z"
 ---
 
 # delegator — for a Codex orchestrator
@@ -32,7 +32,7 @@ Do it for the user — they should never learn config formats:
 1. `npm i -g @rizias/delegator` (same command upgrades later).
 2. `dlg init` — creates `~/.delegator/` (`providers.yaml`, `runtimes.yaml`, `secrets.yaml`).
 3. Discover what THIS machine has: `dlg doctor` (node; `git`/`claude`/`codex` resolution; available
-   workers), plus the user's PATH for other CLIs (opencode, pi…) and API-key env-var **names**
+   workers), plus the user's PATH for other CLIs (opencode, pi, grok…) and API-key env-var **names**
    (`OPENAI_API_KEY`, `DEEPSEEK_API_KEY`, …). **Never** read `secrets.yaml`.
 4. Confirm intent with the user in plain words — which CLIs/providers to use.
 5. Write `~/.delegator/providers.yaml` with **only** what this machine has: per provider `protocol`,
@@ -53,6 +53,7 @@ removes `secrets.yaml`, so the user re-adds keys).
 - `-w openai-codex/gpt-5.5` — runtime inferred from the provider's `protocol` + `auth`.
 - `-w opencode/opencode/north-mini-code-free` — slash-bearing model ids are valid.
 - `-w pi/openai-codex/gpt-5.5` — force a runtime.
+- `-w grok/grok-4.5` — use the Grok CLI's own login.
 - Bare `dlg run --task "..."` (no `-w`) uses `defaults.model`.
 
   Resolution is **provider-greedy**: `a/b/c` is provider `a` + model `b/c` when that model exists,
@@ -82,8 +83,9 @@ via `claude` (its anthropic endpoint) or `api` (chat/completions) instead.
 
 You are the orchestrator: you plan, write briefs, and verify. Delegate the **volume** to a worker in
 a **separate usage pool** from your own — a worker on the same subscription as you gives zero relief.
-Under a Codex orchestrator that means Claude / GLM / local / API-key models — **not** `codex/*` (same
-OAuth pool). Keep ≤2–3 parallel runs; sequential work = one worker; state the batch cost before
+Under a Codex orchestrator that means Claude / GLM / Grok / local / API-key models — **not** `codex/*` (same
+OAuth pool). Grok uses its own grok.com login, so `grok/grok-4.5` is a separate usage pool from both
+Claude and Codex. Keep ≤2–3 parallel runs; sequential work = one worker; state the batch cost before
 fanning out; workers never spawn workers. Never read `secrets.yaml`; never copy anyone's auth tokens.
 
 Self-review counts as delegation too: if you would spawn several agents to review or analyse your

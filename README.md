@@ -17,7 +17,7 @@ hard budgets, your build/tests, and a patch you apply or undo. Delegator dispatc
 it never calls an LLM to decide.
 
 Delegator ships no models. Use a subscription CLI, an API-backed provider, or a local server:
-Claude Code, Codex, OpenCode, GLM, MiMo, DeepSeek, LM Studio, Ollama, vLLM, and compatible runtimes.
+Claude Code, Codex, OpenCode, Grok, GLM, MiMo, DeepSeek, LM Studio, Ollama, vLLM, and compatible runtimes.
 
 ## Install
 
@@ -30,7 +30,7 @@ dlg skill install claude-code      # or: codex | agent-skills (universal — any
 `dlg skill show` prints the skill for any other instruction format. Or tell your agent *"set up
 Delegator for this project"* — it runs these and drafts `providers.yaml`.
 
-Each worker logs in itself (`claude` → `/login`, `codex login`, `opencode auth login`, …); Delegator
+Each worker logs in itself (`claude` → `/login`, `codex login`, `opencode auth login`, `grok login`, …); Delegator
 spawns it, never logs in for it. API keys go in `~/.delegator/secrets.yaml`.
 [Quickstart](docs/QUICKSTART.md): install to first run in five minutes.
 

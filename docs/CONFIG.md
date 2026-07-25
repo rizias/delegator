@@ -260,7 +260,11 @@ built-in runtime maps its `effortLevels` to a different flag and vocabulary:
 | `claude` | `--effort` | `low, medium, high, xhigh, max, ultracode` | `medium` |
 | `opencode` | `--variant` | `low, medium, high, xhigh` | `medium` |
 | `pi` | `--thinking` | `low, medium, high, xhigh` | `medium` |
+| `grok` | `--reasoning-effort` | none declared — vocabulary undocumented | none |
 | `api` | request body `reasoning.effort` | `minimal, low, medium, high` | `medium` |
+
+Grok exposes `--reasoning-effort`, but its accepted vocabulary is undocumented, so the built-in
+descriptor declares no effort-level catalog.
 
 A descriptor carries the catalog as `effortLevels` (in `runtimes.yaml`, or the packaged
 `runtimes.default.yaml`):
@@ -433,6 +437,10 @@ model; the trust fabric sits outside it.
 > exclusively — a Chat-Completions-only provider (z.ai/GLM, MiMo over OpenAI, …) cannot be driven
 > through `codex`; route those via the `claude` runtime (anthropic endpoint) or the `api` runtime
 > (chat/completions).
+
+Built-in command runtimes include `claude`, `codex`, `opencode`, `pi`, and `grok`; `api` is the
+direct-api runtime. Grok runs the `grok` CLI using its own `grok login` credentials, so delegator
+stores no key for it.
 
 ```yaml
 runtimes:

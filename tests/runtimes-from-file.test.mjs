@@ -27,10 +27,14 @@ function loadFromHome(home) {
 
 test('packaged runtimes.default.yaml supplies defaults when providers.yaml has no runtimes', () => {
   const runtimes = loadFromHome(makeHome());
-  assert.deepEqual(Object.keys(runtimes).sort(), ['api', 'claude', 'codex', 'opencode', 'pi']);
+  assert.deepEqual(Object.keys(runtimes).sort(), ['api', 'claude', 'codex', 'grok', 'opencode', 'pi']);
   assert.equal(runtimes.claude.command, 'claude');
   assert.equal(runtimes.codex.command, 'codex');
   assert.equal(runtimes.api.mode, 'direct-api');
+  assert.equal(runtimes.grok.command, 'grok');
+  assert.equal(runtimes.grok.parser, 'builtin:grok-streaming-json-events');
+  // grok takes the brief through a file, not stdin/argv — a regression here would hang the worker.
+  assert.equal(runtimes.grok.prompt.mode, 'file');
 });
 
 test('home runtimes.yaml overrides packaged runtime descriptors', () => {

@@ -119,6 +119,8 @@ over unless an explicit `authEnv: []` opts out. That inheritance exists because 
 `runtimes.yaml` goes stale the moment delegator adds an env var, and a flat replace silently dropped
 the login namespace.
 
+Built-in command runtimes are `claude`, `codex`, `opencode`, `pi`, and `grok`; `api` is the direct-api runtime.
+
 A descriptor declares mechanism:
 
 ```yaml
@@ -157,6 +159,7 @@ builtin:claude-stream-json-events
 builtin:codex-exec-json-events
 builtin:opencode-run-json-events
 builtin:pi-json-events
+builtin:grok-streaming-json-events
 builtin:openai-chat        # response parser for the direct-api (openai-compatible) runtime
 ```
 
@@ -185,6 +188,7 @@ Handle resolution is provider-greedy so slash-bearing model ids address directly
 opencode/opencode/north-mini-code-free
 lmstudio/liquid/lfm2.5-1.2b
 pi/openai-codex/gpt-5.5
+grok/grok-4.5
 ```
 
 Per-model `fallback` expands into an ordered candidate chain. The chain is transitive and cycle-safe;

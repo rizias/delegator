@@ -8,7 +8,7 @@ All notable changes to Delegator are documented here. This project adheres to
 
 ### Added
 - `dlg run --dirty` reviews your uncommitted working tree in an isolated snapshot (tracked files, plus `--include-untracked` for untracked non-ignored files) — review-only, no patch, your real tree is never modified.
-- New `builtin:grok-streaming-json-events` parser, so a Grok CLI worker can be declared in your own `runtimes.yaml`.
+- Grok CLI is now a built-in worker: declare a `grok` provider and it runs on the CLI's own `grok login`.
 
 ### Fixed
 - A worker that streams its answer token by token no longer loses the middle of a long reply.
