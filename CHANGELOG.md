@@ -13,6 +13,7 @@ All notable changes to Delegator are documented here. This project adheres to
 ### Fixed
 - A worker that streams its answer token by token no longer loses the middle of a long reply.
 - A rate-limited worker is no longer retried early against the provider's own wait: a quota window longer than the retry backoff cap now ends the run instead of firing a doomed retry.
+- A worker whose provider reports a spent usage allowance is no longer retried into the same wall: the run ends at once, carrying the provider's own message so you know to switch workers or wait.
 - A worker that recently failed is no longer benched: the failure is reported in `dlg providers` with an estimated recovery time, and the worker still runs whenever you ask for it — so fixing a key or a flag takes effect on the very next run.
 - A delegated worker no longer fails when the environment is configured for a different provider's subscription.
 - `dlg update` no longer prints the redundant "update available — run: dlg update" notice while it is updating.

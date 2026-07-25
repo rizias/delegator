@@ -5,19 +5,49 @@ import {
   classifyFailure, parseRetryAfter, backoffBase, computeBackoff, retryPlan,
 } from '../dist/classify.js';
 
-test('429 / rate-limit signatures classify as rate-limit', () => {
+test('a momentary 429 classifies as a retryable rate-limit', () => {
   for (const s of [
     'API Error: 429 {"type":"rate_limit_error","message":"rate limited"}',
     'Error: Too Many Requests',
-    'openai error: insufficient_quota',
-    'google: RESOURCE_EXHAUSTED',
-    'quota exceeded for this key',
+    'requests per minute limit reached for this model',
   ]) {
     const v = classifyFailure(s);
     assert.equal(v?.class, 'rate-limit', s);
     assert.equal(v?.errType, 'rate-limit');
-    assert.equal(v?.transient, true);
+    assert.equal(v?.transient, true, s);
   }
+});
+
+test('a SPENT allowance is a rate-limit that is not retried', () => {
+  // Waiting seconds cannot refill a plan's quota; with no recovery time offered there is nothing to
+  // wait for, so the run ends and reports instead of retrying into the same wall.
+  for (const s of [
+    // The real message that exposed this (grok, free tier):
+    "You've reached your free Grok Build usage limit for now. Get SuperGrok for much higher limits, or try again later",
+    'openai error: insufficient_quota',
+    'google: RESOURCE_EXHAUSTED',
+    'quota exceeded for this key',
+    'error: out of credits',
+  ]) {
+    const v = classifyFailure(s);
+    assert.equal(v?.class, 'rate-limit', s);
+    assert.equal(v?.transient, false, s);
+    assert.match(v.reason, /allowance is spent/);
+  }
+});
+
+test('a spent-allowance message that DOES state a delay stays retryable', () => {
+  const v = classifyFailure('usage limit reached; retry after 20 seconds');
+  assert.equal(v?.class, 'rate-limit');
+  assert.equal(v?.transient, true, 'a stated recovery time is something we can actually wait for');
+  assert.equal(v?.retryAfterMs, 20_000);
+});
+
+test('a spent allowance is never retried, however much budget is left', () => {
+  const spent = classifyFailure("You've reached your free Grok Build usage limit for now");
+  const plan = retryPlan(spent, true, 0, { rateLimit: 3, server: 2 }, 900_000);
+  assert.equal(plan.retry, false);
+  assert.equal(plan.delayMs, 0);
 });
 
 test('401/403 + auth error names classify as auth and are NOT transient', () => {

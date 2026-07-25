@@ -33,7 +33,14 @@ export interface FailureVerdict {
 // count, a file path — from masking a genuine crash as a provider outage.
 
 const RATE_LIMIT_RE =
-  /\b429\b|rate[\s_-]?limit|too\s+many\s+requests|rate_limit_error|insufficient_quota|resource_exhausted|quota\s+(?:exceeded|exhausted|reached)|requests?\s+per\s+(?:minute|second|day)\s+limit/i;
+  /\b429\b|rate[\s_-]?limit|too\s+many\s+requests|rate_limit_error|insufficient_quota|resource_exhausted|quota\s+(?:exceeded|exhausted|reached)|usage[\s_-]?limit|(?:out\s+of|insufficient)\s+credits|requests?\s+per\s+(?:minute|second|day)\s+limit/i;
+
+// A *spent allowance* ("you have reached your usage limit") is not the same failure as a *momentary
+// spike* ("429, slow down"): waiting a few seconds cannot refill a plan's quota. When such a message
+// carries no recovery time there is nothing to wait for, so the run ends and reports rather than
+// retrying into the same wall. A quota message that DOES state a delay stays on the normal path.
+const QUOTA_EXHAUSTED_RE =
+  /usage[\s_-]?limit|quota\s+(?:exceeded|exhausted|reached)|insufficient_quota|resource_exhausted|(?:out\s+of|insufficient)\s+credits/i;
 
 const AUTH_RE =
   /\b401\b|\b403\b|authentication_error|permission_error|invalid_api_key|invalid[\s_-]?x?-?api[\s_-]?key|\bunauthorized\b|\bforbidden\b|authentication\s+failed|not\s+authorized|invalid\s+(?:bearer\s+)?token|expired\s+token|missing\s+api\s+key/i;
@@ -68,14 +75,17 @@ export function classifyFailure(text: string): FailureVerdict | null {
 
   if (RATE_LIMIT_RE.test(text)) {
     const retryAfterMs = parseRetryAfter(text);
+    // Allowance spent and no recovery time offered → retrying inside this run is guaranteed to fail.
+    const spent = retryAfterMs === undefined && QUOTA_EXHAUSTED_RE.test(text);
     return {
       class: 'rate-limit',
       errType: 'rate-limit',
-      transient: true,
+      transient: !spent,
       retryAfterMs,
-      reason:
-        'provider returned a rate-limit (429)' +
-        (retryAfterMs !== undefined ? `; retry after ${Math.round(retryAfterMs / 1000)}s` : ''),
+      reason: spent
+        ? "provider reports its usage allowance is spent and gave no recovery time; not retried — use another worker or wait"
+        : 'provider returned a rate-limit (429)' +
+          (retryAfterMs !== undefined ? `; retry after ${Math.round(retryAfterMs / 1000)}s` : ''),
       evidence: evidenceFor(text, RATE_LIMIT_RE),
     };
   }
