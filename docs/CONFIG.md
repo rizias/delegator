@@ -260,11 +260,11 @@ built-in runtime maps its `effortLevels` to a different flag and vocabulary:
 | `claude` | `--effort` | `low, medium, high, xhigh, max, ultracode` | `medium` |
 | `opencode` | `--variant` | `low, medium, high, xhigh` | `medium` |
 | `pi` | `--thinking` | `low, medium, high, xhigh` | `medium` |
-| `grok` | `--reasoning-effort` | none declared — vocabulary undocumented | none |
+| `grok` | `--reasoning-effort` | `low, medium, high` | `high` |
 | `api` | request body `reasoning.effort` | `minimal, low, medium, high` | `medium` |
 
-Grok exposes `--reasoning-effort`, but its accepted vocabulary is undocumented, so the built-in
-descriptor declares no effort-level catalog.
+Grok's three levels come from the CLI's own model metadata rather than from a published table, so a
+future grok release could widen them; delegator validates against the catalog above.
 
 A descriptor carries the catalog as `effortLevels` (in `runtimes.yaml`, or the packaged
 `runtimes.default.yaml`):

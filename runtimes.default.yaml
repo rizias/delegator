@@ -136,14 +136,18 @@ runtimes:
     command: grok
     protocol: none
     auth: subscription
-    # NOTE: grok exposes --reasoning-effort, but the vocabulary of accepted values is undocumented, so
-    # this descriptor declares NO effortLevels and passes no --effort: an invented level would fail at
-    # the worker. Add one via your own runtimes.yaml once you have confirmed the values your CLI takes.
+    effortLevels:
+      # Taken from the CLI's own model metadata (~/.grok/models_cache.json: reasoning_efforts), which
+      # lists exactly these three and defaults to high — not guessed.
+      levels: [low, medium, high]
+      default: high
     args:
       - --prompt-file
       - "{{promptFile}}"
       - - -m
         - "{{model.id}}"
+      - - --reasoning-effort
+        - "{{reasoningEffort}}"
       - --output-format
       - streaming-json
       - --permission-mode
