@@ -195,7 +195,8 @@ For example, `dlg provider enable zai glm-5.2` removes the model's `disabled` fi
 not reset circuit-breaker or key-cooldown state.
 
 `fallback` is transitive and cycle-safe. It is used when the selected model cannot run because a
-provider, key, runtime, concurrency slot, breaker, or binary is unavailable. A model with no
+provider, key, runtime, concurrency slot, or binary is unavailable — recent failures alone never make a
+worker unrunnable, they only annotate it. A model with no
 `fallback` runs or fails; the orchestrator may then choose a different handle.
 
 ```yaml
@@ -366,8 +367,8 @@ Current defaults fields:
 | `silenceKillSeconds` | positive integer | Stop threshold for total worker silence. |
 | `retries.rateLimit` | non-negative integer | Retry count for rate-limit failures. |
 | `retries.server` | non-negative integer | Retry count for server/network failures. |
-| `breaker.failures` | positive integer | Consecutive hard failures before opening the circuit breaker. |
-| `breaker.cooldown` | duration or milliseconds | Time before a failed provider/model is tried again. |
+| `breaker.failures` | positive integer | Consecutive hard failures before the worker is flagged as troubled in discovery. It is never blocked from running. |
+| `breaker.cooldown` | duration or milliseconds | How long that flag keeps showing an estimated recovery time (a provider's own `Retry-After` overrides it). It does not delay anything. |
 
 Accepted compatibility/operations fields in the zod schema:
 

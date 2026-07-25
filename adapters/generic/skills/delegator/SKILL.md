@@ -70,8 +70,9 @@ removes `secrets.yaml`, so the user re-adds their keys).
   and only reads the leading segment as a runtime otherwise.
 
 **Fallback is a property of the model.** A model may declare `fallback: <handle>` or
-`fallback: [h1, h2]` in `providers.yaml`. It is tried **only** when the primary cannot run — circuit
-breaker open, rate-limited, missing key, or binary absent. It is transitive (each fallback follows
+`fallback: [h1, h2]` in `providers.yaml`. It is tried **only** when the primary cannot run — missing key,
+binary absent, disabled, or out of scope for the project. A worker that merely failed recently is shown
+as `degraded` and still runs, so past failures never trigger it. It is transitive (each fallback follows
 its own) and cycle-safe. A model with no `fallback` runs or fails; then you re-dispatch. Inspect any
 chain with `dlg route -w <handle>`.
 

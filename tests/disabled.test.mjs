@@ -118,7 +118,8 @@ test('provider and model parking are distinct and disabled wins over breaker hea
   assert.equal(workerInfo('parked/a', cfg, snapshot).status, 'disabled');
   assert.equal(workerInfo('mixed/off', cfg, snapshot).status, 'disabled');
   assert.equal(workerInfo('mixed/on', cfg, snapshot).status, 'available');
-  assert.equal(workerInfo('sick/a', cfg, snapshot).status, 'unavailable');
+  // An open breaker only warns (ADR-0028) — `disabled` is a config fact and still wins over it.
+  assert.equal(workerInfo('sick/a', cfg, snapshot).status, 'degraded');
   assert.equal(listWorkers(cfg).find((w) => w.id === 'mixed/off').status, 'disabled');
 });
 

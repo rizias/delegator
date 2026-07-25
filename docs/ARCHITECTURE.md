@@ -195,14 +195,16 @@ Per-model `fallback` expands into an ordered candidate chain. The chain is trans
 parked (`disabled`) entries are dropped from it. The envelope records the candidate that actually ran
 and any skipped candidates.
 
-Fallback is attempted when a candidate cannot run — provider, key, runtime, or binary unavailable,
-breaker open — and when a run fails with a classified provider failure. **Concurrency saturation is
+Fallback is attempted when a candidate cannot run — provider, key, runtime, or binary unavailable — and
+when a run fails with a classified provider failure. A recent failure is **not** such a reason: the
+circuit breaker annotates a worker, it never withholds it. **Concurrency saturation is
 not a fallback trigger**: a run waits for a slot in its scope, and if the queue times out the run
 ends `rejected` rather than moving down the chain. A handle that is explicitly selected but
 unconfigured or disabled fails immediately with a config error instead of silently falling over.
 
 Availability combines config validation, the `disabled` toggle, key presence, local-provider
-detection, binary presence, provider/model concurrency, and breaker state. Local OpenAI-compatible
+detection, binary presence, and provider/model concurrency. Breaker state rides along as a `degraded`
+annotation with its reason, and never removes a worker from selection. Local OpenAI-compatible
 providers on `localhost`, `127.0.0.1`, `[::1]`, or `::1` do not require a key.
 
 ---

@@ -110,10 +110,13 @@ export function workerBreakerView(
         reason: `circuit half-open: probing after cooldown (last: ${entry.lastErrType ?? 'failure'})`,
       };
     }
+    // Reported, never refused (ADR-0028): failure history is advice for the orchestrator, not a gate.
+    // An operator fixes a bad key in seconds, and benching the worker for a cooldown they never asked
+    // for is the wrong side of that trade. `degraded` is runnable, so a named worker always runs.
     return {
-      status: 'unavailable',
+      status: 'degraded',
       state: 'open',
-      reason: `circuit open after ${entry.failures} failure(s) (${entry.lastErrType ?? 'provider error'}); retry in ${Math.ceil((cd - elapsed) / 1000)}s`,
+      reason: `${entry.failures} recent failure(s) (${entry.lastErrType ?? 'provider error'}); the provider suggested about ${Math.ceil((cd - elapsed) / 1000)}s before it recovers`,
       retryHintMs: cd - elapsed,
     };
   }

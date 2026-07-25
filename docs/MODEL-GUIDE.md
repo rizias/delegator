@@ -17,8 +17,9 @@ dispatches, bounds, isolates, and verifies. Two ways to choose:
   (e.g. `zai/glm-5.2`, `openai-codex/gpt-5.5`, `pi/openai-codex/gpt-5.5`, `anthropic/claude-sonnet-4-6`). This is
   the primary path.
 - **Per-model `fallback:`** — a model can declare `fallback: <handle>` (or a list). If the primary
-  can't run (breaker open, rate-limited, missing key, binary absent) the core transparently advances
-  down the chain. `defaults.model` is the worker a bare `dlg run` uses.
+  can't run (missing key, binary absent, disabled, out of scope for this project) the core transparently
+  advances down the chain. Recent failures do **not** count: a worker that just failed is marked, not
+  benched, and still runs when you ask for it. `defaults.model` is the worker a bare `dlg run` uses.
 
 `dlg plan -w <handle>` and `dlg route -w <handle>` show the resolved chain, availability, and skip
 reasons **without launching a worker** — use them before committing a real run.

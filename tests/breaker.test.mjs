@@ -16,7 +16,9 @@ test('clean worker is available', () => {
   assert.equal(workerBreakerView('clean', cfg, t0).status, 'available');
 });
 
-test('server failures: degraded below threshold, unavailable at threshold, half-open after cooldown, closed on success', () => {
+// ADR-0028: the breaker MARKS a worker, it never blocks one. `state` still tracks open/half-open so the
+// history is visible, but the reported status never leaves the runnable set (available | degraded).
+test('server failures: the breaker opens as a MARK and the worker stays runnable throughout', () => {
   const w = 'srv';
   recordWorkerOutcome(w, { kind: 'provider-failure', class: 'server' }, cfg, t0);
   assert.equal(workerBreakerView(w, cfg, t0).status, 'degraded'); // 1 failure
@@ -25,32 +27,47 @@ test('server failures: degraded below threshold, unavailable at threshold, half-
 
   recordWorkerOutcome(w, { kind: 'provider-failure', class: 'server' }, cfg, t0); // 3 = threshold
   const open = workerBreakerView(w, cfg, t0);
-  assert.equal(open.status, 'unavailable');
-  assert.equal(open.state, 'open');
+  assert.equal(open.status, 'degraded', 'an open circuit is a warning, not a ban');
+  assert.equal(open.state, 'open', 'the open state is still recorded for the orchestrator to read');
   assert.ok(open.retryHintMs > 0 && open.retryHintMs <= 10_000);
 
-  assert.equal(workerBreakerView(w, cfg, t0 + 9_999).status, 'unavailable'); // still cooling
+  assert.equal(workerBreakerView(w, cfg, t0 + 9_999).status, 'degraded'); // still cooling, still runnable
   const half = workerBreakerView(w, cfg, t0 + 10_000);
-  assert.equal(half.status, 'degraded'); // cooldown elapsed → probe allowed
+  assert.equal(half.status, 'degraded');
   assert.equal(half.state, 'half-open');
 
   recordWorkerOutcome(w, { kind: 'success' }, cfg, t0 + 11_000);
-  assert.equal(workerBreakerView(w, cfg, t0 + 11_000).status, 'available'); // probe closed it
+  assert.equal(workerBreakerView(w, cfg, t0 + 11_000).status, 'available'); // a success clears the mark
 });
 
-test('auth opens the breaker immediately (one failure)', () => {
+test('auth failure marks immediately but never benches the worker', () => {
+  // The operator usually fixes a rejected credential in seconds; refusing to run until a cooldown
+  // elapses was the dogfooding failure ADR-0028 removes.
   const w = 'auth';
   recordWorkerOutcome(w, { kind: 'provider-failure', class: 'auth' }, cfg, t0);
   const v = workerBreakerView(w, cfg, t0);
-  assert.equal(v.status, 'unavailable');
+  assert.equal(v.status, 'degraded');
   assert.equal(v.state, 'open');
 });
 
-test('rate-limit Retry-After becomes the reopen estimate (quota window)', () => {
+test('rate-limit Retry-After is kept as the recovery estimate, not as a ban', () => {
   const w = 'quota';
   recordWorkerOutcome(w, { kind: 'provider-failure', class: 'rate-limit', retryAfterMs: 30_000 }, cfg, t0);
-  assert.equal(workerBreakerView(w, cfg, t0 + 10_000).status, 'unavailable'); // default cd would have reopened; 30s wins
+  const v = workerBreakerView(w, cfg, t0 + 10_000);
+  assert.equal(v.status, 'degraded'); // runnable
+  assert.equal(v.state, 'open');      // default cd would have reopened; the provider's 30s wins
   assert.equal(workerBreakerView(w, cfg, t0 + 30_000).state, 'half-open');
+});
+
+test('no breaker state ever reports a status outside the runnable set', () => {
+  const w = 'never-unavailable';
+  for (const cls of ['server', 'auth', 'rate-limit']) {
+    for (let i = 0; i < 5; i++) recordWorkerOutcome(w, { kind: 'provider-failure', class: cls }, cfg, t0);
+    for (const at of [t0, t0 + 5_000, t0 + 10_000, t0 + 60_000]) {
+      const s = workerBreakerView(w, cfg, at).status;
+      assert.ok(s === 'available' || s === 'degraded', `${cls} @${at - t0}ms reported ${s}`);
+    }
+  }
 });
 
 test('a success resets accumulated failures', () => {
@@ -76,5 +93,6 @@ test('breaker state persists across a fresh state read (new process simulation)'
   // Re-import with a fresh module registry would still read the same file; here we
   // assert the on-disk state drives the view (no in-memory caching).
   const { workerBreakerView: freshView } = await import('../dist/breaker.js?cachebust=1');
-  assert.equal(freshView(w, cfg, t0).status, 'unavailable');
+  assert.equal(freshView(w, cfg, t0).status, 'degraded');
+  assert.equal(freshView(w, cfg, t0).state, 'open', 'the mark survives a fresh process');
 });
