@@ -45,8 +45,10 @@ test('retryPlan: rate-limit uses its own (larger) cap and honors Retry-After', (
 
 test('retryPlan: respects the remaining wall-clock budget', () => {
   assert.equal(retryPlan(server, true, 0, RETRIES, 1_500).retry, false); // < 2s left → not worth it
+  // Delay that cannot fit remaining wall-clock must NOT retry early (clamped).
   const p = retryPlan(rl(50_000), true, 0, RETRIES, 10_000);
-  assert.ok(p.retry && p.delayMs <= 9_000, `delay clamped under remaining (${p.delayMs})`);
+  assert.equal(p.retry, false, 'does not retry early when provider delay cannot fit remaining');
+  assert.equal(p.delayMs, 0);
 });
 
 // ---- end-to-end ----

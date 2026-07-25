@@ -164,7 +164,8 @@ export function backoffBase(attemptIndex: number, opts: BackoffOpts = {}): numbe
 /**
  * Delay (ms) before retry number `attemptIndex` (0-based). Honors `retryAfterMs`
  * when the provider supplied one (still jittered a touch to avoid a thundering
- * herd), otherwise exponential backoff. Always within [0, capMs].
+ * herd; bounded only by the one-hour sanity ceiling used by `parseRetryAfter`),
+ * otherwise exponential backoff within [0, capMs].
  */
 export function computeBackoff(
   attemptIndex: number,
@@ -174,8 +175,10 @@ export function computeBackoff(
   const { capMs, jitter } = { ...BACKOFF_DEFAULTS, ...opts };
   if (retryAfterMs !== undefined && retryAfterMs > 0) {
     // Respect the provider, but add up to +25% so retries don't all fire at once.
-    const ms = retryAfterMs * (1 + Math.random() * 0.25);
-    return Math.round(Math.min(capMs * 2, ms));
+    // Bound only by the same one-hour sanity ceiling as parseRetryAfter — do not
+    // clamp to capMs, or a provider "retry in 10 minutes" is silently shortened.
+    const ms = Math.min(RETRY_AFTER_CAP_MS, retryAfterMs) * (1 + Math.random() * 0.25);
+    return Math.round(ms);
   }
   const base = backoffBase(attemptIndex, opts);
   const delta = base * jitter;
@@ -205,8 +208,17 @@ export function retryPlan(
   const cap = providerFailure.class === 'rate-limit' ? retries.rateLimit : retries.server;
   if (retriesSoFar >= cap) return { retry: false, delayMs: 0 };
   if (remainingMs <= 2000) return { retry: false, delayMs: 0 }; // not enough wall-clock left to bother
-  const raw = computeBackoff(retriesSoFar, providerFailure.retryAfterMs, opts);
-  // Never let the backoff itself blow the wall-clock budget.
-  const delayMs = Math.max(0, Math.min(raw, remainingMs - 1000));
+  // A provider quota window longer than the backoff cap is not something to sit out INSIDE a run: the
+  // breaker has already parked this worker using the provider's own reopen estimate, so waiting here
+  // would only burn the caller's wall clock. End honestly and let the orchestrator pick another worker.
+  // (Compared against the provider's stated delay, not the jittered one, so an exactly-at-cap hint
+  // is not rejected by the +25% spread.)
+  const { capMs } = { ...BACKOFF_DEFAULTS, ...opts };
+  const stated = providerFailure.retryAfterMs;
+  if (stated !== undefined && stated > capMs) return { retry: false, delayMs: 0 };
+  const delayMs = computeBackoff(retriesSoFar, stated, opts);
+  // A delay that does not fit the remaining wall-clock is equally pointless: retrying early lands in
+  // the same rate limit. Do not clamp-and-hope.
+  if (delayMs + 1000 > remainingMs) return { retry: false, delayMs: 0 };
   return { retry: true, delayMs };
 }

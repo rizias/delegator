@@ -12,6 +12,7 @@ All notable changes to Delegator are documented here. This project adheres to
 
 ### Fixed
 - A worker that streams its answer token by token no longer loses the middle of a long reply.
+- A rate-limited worker is no longer retried early against the provider's own wait: a quota window longer than the retry backoff cap now ends the run (the worker is already parked) instead of firing a doomed retry.
 - A delegated worker no longer fails when the environment is configured for a different provider's subscription.
 - `dlg update` no longer prints the redundant "update available — run: dlg update" notice while it is updating.
 - Claude subscription workers now count cached prompt tokens: cache-read and cache-creation input is

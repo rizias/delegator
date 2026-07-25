@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  classifyFailure, parseRetryAfter, backoffBase, computeBackoff,
+  classifyFailure, parseRetryAfter, backoffBase, computeBackoff, retryPlan,
 } from '../dist/classify.js';
 
 test('429 / rate-limit signatures classify as rate-limit', () => {
@@ -104,4 +104,100 @@ test('computeBackoff honors an explicit Retry-After', () => {
     assert.ok(ms >= 10_000, `>= retryAfter (${ms})`);
     assert.ok(ms <= 12_500, `<= retryAfter+25% (${ms})`);
   }
+});
+
+test('computeBackoff honors a long provider Retry-After (no capMs*2 clamp)', () => {
+  // Provider said 600s — must not be silently shortened to ~120s.
+  for (let s = 0; s < 50; s++) {
+    const ms = computeBackoff(0, 600_000);
+    assert.ok(ms >= 600_000, `>= provider delay (${ms})`);
+    assert.ok(ms <= 600_000 * 1.25, `<= provider delay + 25% (${ms})`);
+  }
+});
+
+test('computeBackoff bounds a huge provider delay by the one-hour sanity ceiling', () => {
+  const ONE_HOUR = 60 * 60 * 1000;
+  for (let s = 0; s < 50; s++) {
+    const ms = computeBackoff(0, 10 * 60 * 60 * 1000); // 10 hours
+    assert.ok(ms >= ONE_HOUR, `>= one-hour floor after cap (${ms})`);
+    assert.ok(ms <= ONE_HOUR * 1.25, `<= one-hour + 25% jitter (${ms})`);
+  }
+});
+
+test('computeBackoff exponential path still respects capMs when no provider hint', () => {
+  for (let i = 0; i < 6; i++) {
+    for (let s = 0; s < 20; s++) {
+      const ms = computeBackoff(i);
+      assert.ok(ms <= 60_000, `capped at capMs (i=${i}, ms=${ms})`);
+      assert.ok(ms >= 0, `non-negative (i=${i}, ms=${ms})`);
+    }
+  }
+});
+
+const RATE_LIMIT_VERDICT = {
+  class: 'rate-limit',
+  errType: 'rate-limit',
+  transient: true,
+  retryAfterMs: 600_000,
+  reason: 'provider returned a rate-limit (429); retry after 600s',
+  evidence: '429',
+};
+
+const RETRIES = { rateLimit: 3, server: 2 };
+
+test('retryPlan refuses when provider delay cannot fit remaining wall-clock', () => {
+  const plan = retryPlan(RATE_LIMIT_VERDICT, true, 0, RETRIES, 60_000);
+  assert.equal(plan.retry, false);
+  assert.equal(plan.delayMs, 0);
+});
+
+test('retryPlan refuses a quota window longer than the backoff cap, however much budget is left', () => {
+  // 600s is the provider's own reopen estimate; the breaker parks the worker with it. Sitting it out
+  // inside this run would just burn the caller's wall clock, so the run ends and the orchestrator
+  // chooses another worker.
+  const plan = retryPlan(RATE_LIMIT_VERDICT, true, 0, RETRIES, 900_000);
+  assert.equal(plan.retry, false);
+  assert.equal(plan.delayMs, 0);
+});
+
+test('retryPlan still waits out a SHORT provider delay', () => {
+  const short = { ...RATE_LIMIT_VERDICT, retryAfterMs: 30_000, reason: 'retry after 30s' };
+  for (let s = 0; s < 30; s++) {
+    const plan = retryPlan(short, true, 0, RETRIES, 900_000);
+    assert.equal(plan.retry, true, 'a 30s window is worth waiting out');
+    assert.ok(plan.delayMs >= 30_000, `delay >= 30s (${plan.delayMs})`);
+    assert.ok(plan.delayMs <= 30_000 * 1.25, `delay <= 30s+25% (${plan.delayMs})`);
+  }
+});
+
+test('retryPlan accepts a delay exactly at the cap (jitter must not push it over)', () => {
+  const atCap = { ...RATE_LIMIT_VERDICT, retryAfterMs: 60_000, reason: 'retry after 60s' };
+  for (let s = 0; s < 30; s++) {
+    assert.equal(retryPlan(atCap, true, 0, RETRIES, 900_000).retry, true);
+  }
+});
+
+test('retryPlan never retries a non-transient failure', () => {
+  const auth = {
+    class: 'auth',
+    errType: 'auth',
+    transient: false,
+    reason: 'provider rejected credentials (401/403)',
+    evidence: '401',
+  };
+  const plan = retryPlan(auth, true, 0, RETRIES, 900_000);
+  assert.equal(plan.retry, false);
+  assert.equal(plan.delayMs, 0);
+});
+
+test('retryPlan never retries when the patch is non-empty', () => {
+  const plan = retryPlan(RATE_LIMIT_VERDICT, false, 0, RETRIES, 900_000);
+  assert.equal(plan.retry, false);
+  assert.equal(plan.delayMs, 0);
+});
+
+test('retryPlan never retries when the per-class retry cap is exceeded', () => {
+  const plan = retryPlan(RATE_LIMIT_VERDICT, true, 3, RETRIES, 900_000);
+  assert.equal(plan.retry, false);
+  assert.equal(plan.delayMs, 0);
 });
