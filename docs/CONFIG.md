@@ -7,7 +7,7 @@ This page documents the shipped provider-first config shape. It is the shape use
 version: 1
 
 defaults:
-  model: anthropic/claude-opus-4-8
+  model: anthropic/claude-opus-5
   policy: review
   budget: { wallClock: 15m }
   checkpointSeconds: 90
@@ -26,7 +26,7 @@ providers:
     protocol: anthropic
     auth: subscription
     models:
-      claude-opus-4-8: {}
+      claude-opus-5: {}
 ```
 
 Current top-level config keys are `version`, `defaults`, `privacy`, `providers`, `verify`, `restrict`, and `runtimes`. There is no
@@ -92,7 +92,7 @@ providers:
     concurrencyGroup: paid-openai
     rateLimit: { rps: 1 }
     models:
-      gpt-5.5:
+      gpt-5.6-luna:
         contextWindow: 128000
 ```
 
@@ -146,7 +146,7 @@ providers:
     auth: api-key
     keyEnv: OPENAI_API_KEY
     models:
-      gpt-5.5:
+      gpt-5.6-luna:
         contextWindow: 128000
         budget:
           wallClock: 15m
@@ -158,7 +158,7 @@ providers:
           default: medium
         fallback:
           - opencode/opencode/north-mini-code-free
-          - local/gpt-5.5
+          - local/gpt-5.6-luna
 ```
 
 Current model fields:
@@ -205,15 +205,15 @@ providers:
     protocol: anthropic
     auth: subscription
     models:
-      claude-opus-4-8:
-        fallback: openai/gpt-5.5
+      claude-opus-5:
+        fallback: openai/gpt-5.6-luna
   openai:
     protocol: openai
     auth: api-key
     keyEnv: OPENAI_API_KEY
     models:
-      gpt-5.5:
-        fallback: local/gpt-5.5
+      gpt-5.6-luna:
+        fallback: local/gpt-5.6-luna
 ```
 
 ## Handles
@@ -228,7 +228,7 @@ Examples:
 
 ```yaml
 defaults:
-  model: anthropic/claude-opus-4-8
+  model: anthropic/claude-opus-5
 
 providers:
   opencode:
@@ -239,7 +239,7 @@ providers:
 ```
 
 - `provider/model` lets delegator infer the runtime from the provider's `protocol` and `auth`.
-- `runtime/provider/model` forces a runtime, for example `pi/openai-codex/gpt-5.5`.
+- `runtime/provider/model` forces a runtime, for example `pi/openai-codex/gpt-5.6-luna`.
 - Resolution is provider-greedy: if `opencode/opencode/north-mini-code-free` matches provider
   `opencode` and model id `opencode/north-mini-code-free`, it is treated as that provider/model, not
   as runtime `opencode`.
@@ -288,7 +288,7 @@ providers:
     auth: subscription
     defaultRuntime: codex
     models:
-      gpt-5.5: {}          # inherits codex's [minimal…xhigh]; default medium
+      gpt-5.6-luna: {}          # inherits codex's [minimal…xhigh]; default medium
 ```
 
 A model MAY narrow the catalog with its own `reasoningEffort: { levels, default }`. It must be a
@@ -297,7 +297,7 @@ error:
 
 ```yaml
     models:
-      gpt-5.5:
+      gpt-5.6-luna:
         reasoningEffort:
           levels: [minimal, low, medium, high]   # narrows codex's catalog (drops xhigh)
           default: low                            # overrides the runtime default of medium
@@ -338,7 +338,7 @@ resolves to the LAST entry, so keep hand-written lists in ascending strength.
 
 ```yaml
 defaults:
-  model: anthropic/claude-opus-4-8
+  model: anthropic/claude-opus-5
   policy: review
   tools: [Read, Edit, Bash]
   budget:

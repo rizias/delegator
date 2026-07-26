@@ -61,7 +61,7 @@ test('newCouncilId uses the council timestamp and hex suffix shape', () => {
 
 test('validateCouncilModels: fewer than 2 models is rejected', () => {
   assert.throws(
-    () => validateCouncilModels([{ handle: 'openai-codex/gpt-5.5' }]),
+    () => validateCouncilModels([{ handle: 'openai-codex/gpt-5.6-luna' }]),
     (e) => e instanceof ConfigError && /at least 2 different models/.test(e.message),
   );
 });
@@ -69,8 +69,8 @@ test('validateCouncilModels: fewer than 2 models is rejected', () => {
 test('validateCouncilModels: duplicate handles are rejected', () => {
   assert.throws(
     () => validateCouncilModels([
-      { handle: 'openai-codex/gpt-5.5' },
-      { handle: 'openai-codex/gpt-5.5' },
+      { handle: 'openai-codex/gpt-5.6-luna' },
+      { handle: 'openai-codex/gpt-5.6-luna' },
     ]),
     (e) => e instanceof ConfigError && /Duplicate council model handle/.test(e.message),
   );
@@ -78,14 +78,14 @@ test('validateCouncilModels: duplicate handles are rejected', () => {
 
 test('validateCouncilModels: same-family models produce a warning, different families none', () => {
   const sameFamily = validateCouncilModels([
-    { handle: 'openai-codex/gpt-5.5' },
+    { handle: 'openai-codex/gpt-5.6-luna' },
     { handle: 'openai-codex/gpt-5.6' },
   ]);
   assert.match(sameFamily.join('\n'), /same family/);
 
   const mixed = validateCouncilModels([
-    { handle: 'openai-codex/gpt-5.5' },
-    { handle: 'anthropic/claude-sonnet-4-6' },
+    { handle: 'openai-codex/gpt-5.6-luna' },
+    { handle: 'anthropic/claude-sonnet-5' },
     { handle: 'opencode/opencode/deepseek-v4-flash-free' },
   ]);
   assert.deepEqual(mixed, []);

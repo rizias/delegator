@@ -133,9 +133,9 @@ test('parseHandle resolves runtime/provider/model or profile alias by declared k
     '  zai-anthropic: { protocol: anthropic, auth: api-key, defaultRuntime: claude-headless, models: { glm-5.1: {}, "glm-5.2[1m]": {} } }',
     '  zai-openai: { protocol: openai, auth: api-key, defaultRuntime: api-oneshot, models: { glm-5.1: {} } }',
     '  ollama: { protocol: openai, auth: none, baseUrl: "http://localhost:11434/v1", models: { "gemma3:4b": {} } }',
-    '  github-copilot: { protocol: opencode, auth: subscription, models: { "gpt-5.5": {} } }',
+    '  github-copilot: { protocol: opencode, auth: subscription, models: { "gpt-5.6-luna": {} } }',
     'workers:',
-    '  glm-5.1-oc: { provider: github-copilot, model: gpt-5.5 }',
+    '  glm-5.1-oc: { provider: github-copilot, model: gpt-5.6-luna }',
     'tiers: {}',
     '',
   ].join('\n'));
@@ -163,10 +163,10 @@ test('parseHandle resolves runtime/provider/model or profile alias by declared k
     provider: 'ollama',
     model: 'gemma3:4b',
   });
-  assert.deepEqual(parseHandle('opencode/github-copilot/gpt-5.5', cfg), {
+  assert.deepEqual(parseHandle('opencode/github-copilot/gpt-5.6-luna', cfg), {
     runtime: 'opencode',
     provider: 'github-copilot',
-    model: 'gpt-5.5',
+    model: 'gpt-5.6-luna',
   });
   assert.deepEqual(parseHandle('glm-5.1-oc', cfg), { profileAlias: 'glm-5.1-oc' });
   assert.deepEqual(parseHandle('zai-anthropic/glm-5.2[1m]', cfg), {
@@ -185,8 +185,8 @@ test('old runtime ids are accepted as aliases and normalized on load', () => {
     '  local-api: { kind: openai-compatible, baseUrl: "http://localhost:1234/v1", defaultRuntime: api-oneshot }',
     'workers:',
     '  old-claude: { provider: anthropic-sub, model: opus, runtime: claude-headless }',
-    '  old-codex: { provider: codex-sub, model: gpt-5.5, runtime: codex-exec }',
-    '  old-opencode: { provider: opencode-sub, model: github-copilot/gpt-5.5, runtime: opencode-run }',
+    '  old-codex: { provider: codex-sub, model: gpt-5.6-luna, runtime: codex-exec }',
+    '  old-opencode: { provider: opencode-sub, model: github-copilot/gpt-5.6-luna, runtime: opencode-run }',
     '  old-api: { provider: local-api, model: local-model, runtime: api-oneshot }',
     'tiers: {}',
     '',

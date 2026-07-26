@@ -15,6 +15,7 @@ All notable changes to Delegator are documented here. This project adheres to
 
 ### Documentation
 - Host skills now tell the orchestrator to ask a review worker for every finding and filter them itself — an "only high-severity" brief makes current models quietly withhold the rest.
+- Docs, the example config and the `dlg init` scaffold now name current models instead of previous-generation ones.
 
 ### Fixed
 - A worker that streams its answer token by token no longer loses the middle of a long reply.

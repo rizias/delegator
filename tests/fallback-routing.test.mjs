@@ -131,7 +131,7 @@ test('parseHandle greedily preserves slash-bearing provider model ids', () => {
     '    protocol: openai',
     '    auth: subscription',
     '    defaultRuntime: codex',
-    '    models: [gpt-5.5]',
+    '    models: [gpt-5.6-luna]',
     'workers: {}',
     'tiers: {}',
   ]));
@@ -144,10 +144,10 @@ test('parseHandle greedily preserves slash-bearing provider model ids', () => {
     provider: 'lmstudio',
     model: 'liquid/lfm2.5-1.2b',
   });
-  assert.deepEqual(parseHandle('pi/openai-codex/gpt-5.5', cfg), {
+  assert.deepEqual(parseHandle('pi/openai-codex/gpt-5.6-luna', cfg), {
     runtime: 'pi',
     provider: 'openai-codex',
-    model: 'gpt-5.5',
+    model: 'gpt-5.6-luna',
   });
 });
 

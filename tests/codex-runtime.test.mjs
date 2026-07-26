@@ -18,7 +18,7 @@ function cxCtx(workerOver) {
     resolved: {
       workerId: 'cx',
       providerId: 'oc',
-      worker: { provider: 'oc', model: 'gpt-5.5', runtime: 'codex', ...workerOver },
+      worker: { provider: 'oc', model: 'gpt-5.6-luna', runtime: 'codex', ...workerOver },
       provider: { kind: 'codex-cli' },
     },
   };
@@ -35,7 +35,7 @@ test('codex descriptor renders exec --json, sandbox, model, effort, and stdin ma
     // (no-git fallback) is not a git repo, and codex refuses it without this flag.
     '--skip-git-repo-check',
     '-m',
-    'gpt-5.5',
+    'gpt-5.6-luna',
     '-c',
     'model_reasoning_effort="high"',
     '-',

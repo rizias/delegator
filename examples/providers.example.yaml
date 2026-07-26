@@ -3,7 +3,7 @@
 # Shape:
 #   provider = where requests go (endpoint, auth type, model list).
 #   model    = one model id declared under exactly one provider entry.
-#   handle   = provider/model, for example anthropic/claude-opus-4-8.
+#   handle   = provider/model, for example anthropic/claude-opus-5.
 #   runtime  = what launches the work; inferred from protocol/auth or defaultRuntime.
 #
 # API keys do NOT belong here. Put key values in ~/.delegator/secrets.yaml.
@@ -19,7 +19,7 @@
 version: 1
 
 defaults:
-  model: anthropic/claude-opus-4-8
+  model: anthropic/claude-opus-5
   policy: review
   isolation: worktree
   budget:
@@ -55,15 +55,15 @@ providers:
     auth: subscription
     maxConcurrent: 1
     models:
-      claude-opus-4-8:
+      claude-opus-5:
         contextWindow: 1000000
         budget:
           wallClock: 20m        # this worker gets more wall-clock
         fallback:
-          - openai/gpt-5.5
+          - openai/gpt-5.6-luna
           # an opencode handle: provider "opencode" + a slash-bearing model id (explained at the opencode provider below)
           - opencode/opencode/north-mini-code-free
-      claude-sonnet-4-6:
+      claude-sonnet-5:
         contextWindow: 1000000
       claude-haiku-4-5:
         contextWindow: 200000
@@ -107,7 +107,7 @@ providers:
     keyEnv: OPENAI_API_KEY
     maxConcurrent: 2
     models:
-      gpt-5.5:
+      gpt-5.6-luna:
         contextWindow: 128000
         reasoningEffort:
           levels: [minimal, low, medium, high]
@@ -118,7 +118,7 @@ providers:
           concurrent: 1  # at most 1 concurrent run of THIS model (nested under the provider's maxConcurrent)
         fallback:
           - opencode/opencode/north-mini-code-free
-          - local/gpt-5.5
+          - local/gpt-5.6-luna
 
   # → runtime: codex   (the codex CLI on your ChatGPT / Codex login — no key stored here)
   # openai + subscription matches BOTH the codex and pi runtimes → pin defaultRuntime.
@@ -130,20 +130,20 @@ providers:
     defaultRuntime: codex
     maxConcurrent: 3
     models:
-      gpt-5.5:
+      gpt-5.6-luna:
         reasoningEffort:
           levels: [minimal, low, medium, high, xhigh]
           default: high
 
   # → runtime: api
-  # Local OpenAI-compatible endpoint. Same model id as openai/gpt-5.5, different provider.
+  # Local OpenAI-compatible endpoint. Same model id as openai/gpt-5.6-luna, different provider.
   local:
     protocol: openai
     auth: none
     baseUrl: http://localhost:1234/v1
     maxConcurrent: 1
     models:
-      gpt-5.5:
+      gpt-5.6-luna:
         contextWindow: 32768
       qwen3-coder:
         contextWindow: 65536
@@ -161,7 +161,7 @@ providers:
     models:
       opencode/north-mini-code-free:
         contextWindow: 64000
-        fallback: local/gpt-5.5
+        fallback: local/gpt-5.6-luna
 
   # → runtime: grok
   # Handle: grok/grok-4.5. The grok CLI owns its grok.com login (`grok login`), so no key belongs in

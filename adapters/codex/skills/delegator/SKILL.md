@@ -50,9 +50,9 @@ removes `secrets.yaml`, so the user re-adds keys).
 ## How it works
 
 **Selection = the handle.** `dlg run -w [runtime/]provider/model`:
-- `-w openai-codex/gpt-5.5` — runtime inferred from the provider's `protocol` + `auth`.
+- `-w openai-codex/gpt-5.6-luna` — runtime inferred from the provider's `protocol` + `auth`.
 - `-w opencode/opencode/north-mini-code-free` — slash-bearing model ids are valid.
-- `-w pi/openai-codex/gpt-5.5` — force a runtime.
+- `-w pi/openai-codex/gpt-5.6-luna` — force a runtime.
 - `-w grok/grok-4.5` — use the Grok CLI's own login.
 - Bare `dlg run --task "..."` (no `-w`) uses `defaults.model`.
 

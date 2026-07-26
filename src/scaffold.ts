@@ -16,7 +16,7 @@ export function minimalProvidersYaml(): string {
 # Shape:
 #   provider = where requests go (endpoint, auth type, model list).
 #   model    = one model id declared under exactly one provider entry.
-#   handle   = provider/model, for example anthropic/claude-opus-4-8.
+#   handle   = provider/model, for example anthropic/claude-opus-5.
 #   runtime  = what launches the work; inferred from protocol/auth or defaultRuntime.
 #
 # This is an EMPTY registry on purpose. No providers and no default model are
@@ -79,12 +79,12 @@ providers: {}
   #                                       # key VALUES live in ~/.delegator/secrets.yaml
   #   maxConcurrent: 2                    # optional: cap simultaneous runs for this provider
   #   models:
-  #     gpt-5.5:                          # one model id declared under exactly one provider
+  #     gpt-5.6-luna:                          # one model id declared under exactly one provider
   #       contextWindow: 128000           # optional: token budget the runner plans against
   #       reasoningEffort:                # optional: provider/model reasoning effort
   #         levels: [low, medium, high]
   #         default: medium
-  #       fallback: local/gpt-5.5         # optional: try this provider/model if this one can't run
+  #       fallback: local/gpt-5.6-luna         # optional: try this provider/model if this one can't run
   #
   # Codex worker:  protocol: openai + auth: subscription + defaultRuntime: codex
   #   (openai+subscription also matches the 'pi' runtime, so pin defaultRuntime).
