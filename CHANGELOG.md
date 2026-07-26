@@ -7,22 +7,20 @@ All notable changes to Delegator are documented here. This project adheres to
 ## [Unreleased]
 
 ### Added
-- `dlg run --dirty` reviews your uncommitted working tree in an isolated snapshot (tracked files, plus `--include-untracked` for untracked non-ignored files) — review-only, no patch, your real tree is never modified.
-- Grok CLI is now a built-in worker: declare a `grok` provider and it runs on the CLI's own `grok login`.
+- `dlg run --dirty` reviews your uncommitted working tree in an isolated snapshot, leaving it untouched.
+- Grok CLI is a built-in worker: declare a `grok` provider and it runs on the CLI's own login.
 
 ### Removed
-- `dlg doctor` no longer looks for a `GEMINI_API_KEY`.
+- Gemini is no longer referenced anywhere in the CLI or docs — its headless behaviour proved too unstable to support.
 
 ### Fixed
 - A worker that streams its answer token by token no longer loses the middle of a long reply.
-- A rate-limited worker is no longer retried early against the provider's own wait: a quota window longer than the retry backoff cap now ends the run instead of firing a doomed retry.
-- A worker whose provider reports a spent usage allowance is no longer retried into the same wall: the run ends at once, carrying the provider's own message so you know to switch workers or wait.
-- A worker that recently failed is no longer benched: the failure is reported in `dlg providers` with an estimated recovery time, and the worker still runs whenever you ask for it — so fixing a key or a flag takes effect on the very next run.
-- A delegated worker no longer fails when the environment is configured for a different provider's subscription.
-- `dlg update` no longer prints the redundant "update available — run: dlg update" notice while it is updating.
-- Claude subscription workers now count cached prompt tokens: cache-read and cache-creation input is
-  folded into the reported input total instead of being dropped, which had badly understated usage (a
-  cached worker could report 17 tokens for a real multi-thousand-token prompt).
+- A rate limit longer than the retry backoff cap ends the run instead of firing a doomed retry.
+- A spent usage allowance is no longer retried; the run ends with the provider's own message.
+- A worker that recently failed is no longer benched — it is reported and still runs when you ask for it.
+- A delegated worker no longer fails when the environment is set up for a different provider's subscription.
+- `dlg update` no longer prints the "update available" notice while it is updating.
+- Claude subscription workers now count cached prompt tokens, which had badly understated their usage.
 
 ## [0.5.0] — 2026-07-21
 
