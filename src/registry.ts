@@ -333,12 +333,13 @@ export async function resolveForRun(
   for (const wid of tierCfg.chain) {
     const info = workerInfo(wid, cfg);
 
-    if (info.status !== 'available') {
+    // `degraded` is runnable (ADR-0028 / candidateForWorker): open breaker is advice, not a skip.
+    if (info.status !== 'available' && info.status !== 'degraded') {
       reasons.push(`${wid}: ${info.reason ?? info.status}`);
       continue;
     }
 
-    // status === 'available' implies worker and provider exist
+    // status === 'available' | 'degraded' implies worker and provider exist
     const worker = resolveWorkerHandle(wid, cfg)!;
     const prov = cfg.providers[worker.provider]!;
     const resolved = await resolveCandidate(

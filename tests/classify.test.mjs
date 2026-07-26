@@ -21,18 +21,33 @@ test('a momentary 429 classifies as a retryable rate-limit', () => {
 test('a SPENT allowance is a rate-limit that is not retried', () => {
   // Waiting seconds cannot refill a plan's quota; with no recovery time offered there is nothing to
   // wait for, so the run ends and reports instead of retrying into the same wall.
+  // Only unambiguous spent-allowance evidence: usage limit, insufficient_quota, out of/insufficient credits.
+  // RESOURCE_EXHAUSTED and bare "quota exceeded" are retryable capacity signals (see next test).
   for (const s of [
     // The real message that exposed this (grok, free tier):
     "You've reached your free Grok Build usage limit for now. Get SuperGrok for much higher limits, or try again later",
     'openai error: insufficient_quota',
-    'google: RESOURCE_EXHAUSTED',
-    'quota exceeded for this key',
     'error: out of credits',
   ]) {
     const v = classifyFailure(s);
     assert.equal(v?.class, 'rate-limit', s);
     assert.equal(v?.transient, false, s);
     assert.match(v.reason, /allowance is spent/);
+  }
+});
+
+test('RESOURCE_EXHAUSTED and bare quota-exceeded stay retryable rate-limits', () => {
+  // RESOURCE_EXHAUSTED is the generic gRPC status for "rate limit OR quota" — usually a per-minute
+  // limit that clears in seconds. Treating it as a spent allowance suppressed a retry that should
+  // happen. Same for "quota exceeded" without usage-limit wording: rate-limit class, but transient.
+  for (const s of [
+    'RESOURCE_EXHAUSTED: please retry',
+    'quota exceeded for this key',
+  ]) {
+    const v = classifyFailure(s);
+    assert.equal(v?.class, 'rate-limit', s);
+    assert.equal(v?.transient, true, s);
+    assert.doesNotMatch(v.reason, /allowance is spent/);
   }
 });
 

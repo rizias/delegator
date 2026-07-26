@@ -195,7 +195,7 @@ For example, `dlg provider enable zai glm-5.2` removes the model's `disabled` fi
 not reset circuit-breaker or key-cooldown state.
 
 `fallback` is transitive and cycle-safe. It is used when the selected model cannot run because a
-provider, key, runtime, concurrency slot, or binary is unavailable — recent failures alone never make a
+provider, key, runtime, or binary is unavailable — recent failures alone never make a
 worker unrunnable, they only annotate it. A model with no
 `fallback` runs or fails; the orchestrator may then choose a different handle.
 

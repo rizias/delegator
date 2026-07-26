@@ -39,8 +39,14 @@ const RATE_LIMIT_RE =
 // spike* ("429, slow down"): waiting a few seconds cannot refill a plan's quota. When such a message
 // carries no recovery time there is nothing to wait for, so the run ends and reports rather than
 // retrying into the same wall. A quota message that DOES state a delay stays on the normal path.
+// Unambiguous spent-allowance only. `resource_exhausted` and a bare "quota exceeded" are NOT here:
+// RESOURCE_EXHAUSTED is the generic gRPC status for "rate limit OR quota", so it routinely means a
+// per-minute limit that clears in seconds, and "quota exceeded" is often that same momentary class.
+// Both stay on RATE_LIMIT_RE as transient. Only wording that plainly means the plan or credits are
+// gone counts as spent — the cost is asymmetric: a wasted retry costs seconds, a suppressed one
+// costs the run.
 const QUOTA_EXHAUSTED_RE =
-  /usage[\s_-]?limit|quota\s+(?:exceeded|exhausted|reached)|insufficient_quota|resource_exhausted|(?:out\s+of|insufficient)\s+credits/i;
+  /usage[\s_-]?limit|insufficient_quota|(?:out\s+of|insufficient)\s+credits/i;
 
 const AUTH_RE =
   /\b401\b|\b403\b|authentication_error|permission_error|invalid_api_key|invalid[\s_-]?x?-?api[\s_-]?key|\bunauthorized\b|\bforbidden\b|authentication\s+failed|not\s+authorized|invalid\s+(?:bearer\s+)?token|expired\s+token|missing\s+api\s+key/i;
@@ -219,10 +225,10 @@ export function retryPlan(
   if (retriesSoFar >= cap) return { retry: false, delayMs: 0 };
   if (remainingMs <= 2000) return { retry: false, delayMs: 0 }; // not enough wall-clock left to bother
   // A provider quota window longer than the backoff cap is not something to sit out INSIDE a run: the
-  // breaker has already parked this worker using the provider's own reopen estimate, so waiting here
-  // would only burn the caller's wall clock. End honestly and let the orchestrator pick another worker.
-  // (Compared against the provider's stated delay, not the jittered one, so an exactly-at-cap hint
-  // is not rejected by the +25% spread.)
+  // breaker has already marked this worker with the reopen estimate (ADR-0028: mark, not park), so
+  // waiting here would only burn the caller's wall clock. End honestly and let the orchestrator pick
+  // another worker. (Compared against the provider's stated delay, not the jittered one, so an
+  // exactly-at-cap hint is not rejected by the +25% spread.)
   const { capMs } = { ...BACKOFF_DEFAULTS, ...opts };
   const stated = providerFailure.retryAfterMs;
   if (stated !== undefined && stated > capMs) return { retry: false, delayMs: 0 };

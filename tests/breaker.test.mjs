@@ -56,7 +56,33 @@ test('rate-limit Retry-After is kept as the recovery estimate, not as a ban', ()
   const v = workerBreakerView(w, cfg, t0 + 10_000);
   assert.equal(v.status, 'degraded'); // runnable
   assert.equal(v.state, 'open');      // default cd would have reopened; the provider's 30s wins
+  assert.match(v.reason, /the provider suggested about \d+s before it recovers/,
+    'only a real Retry-After may claim a provider estimate');
+  assert.doesNotMatch(v.reason, /estimated recovery/);
   assert.equal(workerBreakerView(w, cfg, t0 + 30_000).state, 'half-open');
+});
+
+test('open-circuit reason uses delegator estimate when cooldown is not from the provider', () => {
+  // Three server errors open with the configured default — that is OUR estimate, not the provider's.
+  const w = 'srv-reason';
+  for (let i = 0; i < 3; i++) {
+    recordWorkerOutcome(w, { kind: 'provider-failure', class: 'server' }, cfg, t0);
+  }
+  const v = workerBreakerView(w, cfg, t0);
+  assert.equal(v.status, 'degraded');
+  assert.equal(v.state, 'open');
+  assert.match(v.reason, /estimated recovery in \d+s/,
+    'default cooldown must not be attributed to the provider');
+  assert.doesNotMatch(v.reason, /the provider suggested/);
+  assert.match(v.reason, /3 recent failure\(s\) \(server\)/);
+});
+
+test('auth open-circuit also uses delegator estimate (no Retry-After)', () => {
+  const w = 'auth-reason';
+  recordWorkerOutcome(w, { kind: 'provider-failure', class: 'auth' }, cfg, t0);
+  const v = workerBreakerView(w, cfg, t0);
+  assert.match(v.reason, /estimated recovery in \d+s/);
+  assert.doesNotMatch(v.reason, /the provider suggested/);
 });
 
 test('no breaker state ever reports a status outside the runnable set', () => {

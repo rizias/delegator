@@ -75,9 +75,9 @@ export function recordWorkerOutcome(
       entry.openedAt = now;
       // A provider-supplied Retry-After is the authoritative reopen estimate — honor it even when it
       // is SHORTER than the default, or we keep a recovered provider open longer than it asked.
-      entry.cooldownMs = (outcome.retryAfterMs && outcome.retryAfterMs > 0)
-        ? outcome.retryAfterMs
-        : cooldownMs;
+      const fromProvider = outcome.retryAfterMs !== undefined && outcome.retryAfterMs > 0;
+      entry.cooldownMs = fromProvider ? outcome.retryAfterMs! : cooldownMs;
+      entry.cooldownFromProvider = fromProvider;
     }
     map[workerId] = entry;
   });
@@ -113,10 +113,14 @@ export function workerBreakerView(
     // Reported, never refused (ADR-0028): failure history is advice for the orchestrator, not a gate.
     // An operator fixes a bad key in seconds, and benching the worker for a cooldown they never asked
     // for is the wrong side of that trade. `degraded` is runnable, so a named worker always runs.
+    const remainingSec = Math.ceil((cd - elapsed) / 1000);
+    const recovery = entry.cooldownFromProvider
+      ? `the provider suggested about ${remainingSec}s before it recovers`
+      : `estimated recovery in ${remainingSec}s`;
     return {
       status: 'degraded',
       state: 'open',
-      reason: `${entry.failures} recent failure(s) (${entry.lastErrType ?? 'provider error'}); the provider suggested about ${Math.ceil((cd - elapsed) / 1000)}s before it recovers`,
+      reason: `${entry.failures} recent failure(s) (${entry.lastErrType ?? 'provider error'}); ${recovery}`,
       retryHintMs: cd - elapsed,
     };
   }

@@ -13,6 +13,8 @@ export interface BreakerEntry {
   failures: number;          // consecutive hard provider failures
   openedAt?: number;         // epoch ms the breaker last opened
   cooldownMs?: number;       // how long THIS open lasts (Retry-After estimate or default)
+  /** true only when cooldownMs came from the provider's Retry-After (outcome.retryAfterMs). */
+  cooldownFromProvider?: boolean;
   lastErrType?: string;      // 'rate-limit' | 'auth' | 'server'
   lastError?: string;        // short evidence for discovery / the envelope
   lastFailureAt?: number;
