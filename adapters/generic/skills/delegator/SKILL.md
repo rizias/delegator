@@ -2,7 +2,7 @@
 name: delegator
 description: Dispatch well-specified coding tasks to a separate-pool worker via the delegator CLI (dlg) instead of burning your own tokens. Use when the user says "delegator", "delegate this", "hand it to a worker", asks to save tokens on a mechanical or standard coding task, or a well-specified task needs no conversation context. Do not use for trivial one-off edits, tasks needing conversation context, or security-sensitive code.
 metadata:
-  delegator-skill-version: "2026-07-24T00:00:00Z"
+  delegator-skill-version: "2026-07-25T00:00:00Z"
 ---
 
 # Delegator — dispatch work to a separate-pool worker
@@ -190,6 +190,14 @@ The only hard rule is the brief is non-empty. A clear brief still wins; this str
 ## Output             — what the final message must contain (keep it a few lines)
 ## Forbidden          — what must not be touched; "no commits"
 ```
+
+**Review briefs: ask for everything, filter yourself.** Current models follow a severity filter
+literally — "only report high-severity issues", "be conservative", "no cosmetic findings" — so they
+investigate as thoroughly as ever, then withhold anything they judge below the bar, and you never learn
+what was dropped. Ask instead for every finding with its confidence and severity, and rank or discard
+them yourself when the answers come back; that is the step you were going to do anyway. Naming what is
+out of scope is fine (a file, a subsystem) — it is filtering by *importance* that silently costs you
+findings.
 
 ## Reading the envelope
 

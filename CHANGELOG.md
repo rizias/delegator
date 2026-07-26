@@ -13,6 +13,9 @@ All notable changes to Delegator are documented here. This project adheres to
 ### Removed
 - Gemini is no longer referenced anywhere in the CLI or docs — its headless behaviour proved too unstable to support.
 
+### Documentation
+- Host skills now tell the orchestrator to ask a review worker for every finding and filter them itself — an "only high-severity" brief makes current models quietly withhold the rest.
+
 ### Fixed
 - A worker that streams its answer token by token no longer loses the middle of a long reply.
 - A rate limit longer than the retry backoff cap ends the run instead of firing a doomed retry.
