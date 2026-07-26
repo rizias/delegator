@@ -42,7 +42,6 @@ test('doctor discovers extra runtimes and API-key environment names only', () =>
     ZAI_API_KEY: '',
     DEEPSEEK_API_KEY: '',
     NVIDIA_API_KEY: '',
-    GEMINI_API_KEY: '',
   });
   assert.equal(r.status, 0);
   for (const bin of ['git', 'claude', 'codex', 'opencode', 'pi']) {
@@ -52,7 +51,6 @@ test('doctor discovers extra runtimes and API-key environment names only', () =>
   assert.match(r.stdout, /^ZAI_API_KEY: not set$/m);
   assert.match(r.stdout, /^DEEPSEEK_API_KEY: not set$/m);
   assert.match(r.stdout, /^NVIDIA_API_KEY: not set$/m);
-  assert.match(r.stdout, /^GEMINI_API_KEY: not set$/m);
   assert.doesNotMatch(r.stdout, new RegExp(secret));
 });
 

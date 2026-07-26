@@ -1,6 +1,6 @@
 # Using delegator from any host (and several at once)
 
-The core insight: **delegator is one CLI on your machine.** Every orchestrator — Claude Code, Codex, OpenCode, Gemini CLI, Pi — drives the *same* `dlg` binary (`delegator` is the same command) and the *same* `~/.delegator/` config. The host is just the brain that decides; the dispatch, isolation, and bounding are identical everywhere.
+The core insight: **delegator is one CLI on your machine.** Every orchestrator — Claude Code, Codex, OpenCode, Pi — drives the *same* `dlg` binary (`delegator` is the same command) and the *same* `~/.delegator/` config. The host is just the brain that decides; the dispatch, isolation, and bounding are identical everywhere.
 
 See [GLOSSARY.md](GLOSSARY.md) for the public terms used here.
 
@@ -36,7 +36,7 @@ Two levels of integration, both optional:
 | Claude Code | `dlg skill install claude-code` | `~/.claude/skills/delegator/` |
 | Codex | `dlg skill install codex` | `~/.codex/skills/delegator/` |
 | **Any Agent Skills-compatible agent** | `dlg skill install agent-skills` | `~/.agents/skills/delegator/` |
-| **Literally anything else** | `dlg skill show` | prints the skill — paste it into that agent's instruction file (GEMINI.md, rules, system prompt, …) |
+| **Literally anything else** | `dlg skill show` | prints the skill — paste it into that agent's instruction file (rules, system prompt, …) |
 
 So "I have 50 different agents" needs no 50 integrations: one `dlg skill install agent-skills` writes a host-neutral skill into `~/.agents/skills/` that every Agent Skills-compatible agent discovers, and the escape hatch `dlg skill show` covers every other format by copy-paste. The adapter is just text. The guarantee that delegator *works* comes from the CLI; the adapter only improves *when the brain reaches for it*.
 

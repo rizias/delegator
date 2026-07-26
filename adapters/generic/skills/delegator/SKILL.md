@@ -43,7 +43,7 @@ never have to learn config formats:
    `protocol`, `auth`, `defaultRuntime` only if ambiguous (see Provider shape), and
    `keyEnv: <ENV-VAR-NAME>` (a **name** — the user pastes the actual key into `secrets.yaml`). Never
    invent a provider the user lacks. Copy patterns from the shipped `examples/providers.example.yaml`;
-   for an OpenAI-compatible vendor not shown there (DeepSeek, NVIDIA, Gemini, …) follow the `openai`
+   for an OpenAI-compatible vendor not shown there (DeepSeek, NVIDIA, …) follow the `openai`
    stanza's shape and take its `baseUrl` from the vendor's API docs (ask the user — don't guess a URL).
    Use the model ids the user names; refine with `dlg models <provider>` after the key is in
    `secrets.yaml` (a key-less provider can't be queried yet).

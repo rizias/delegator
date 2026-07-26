@@ -128,7 +128,7 @@ is a separate pool and genuinely buys back the orchestrator's own window.
 Claude Code and Codex both use **OAuth subscription logins** (website login, no key in `secrets.yaml`): a native
 `anthropic/claude-sonnet-4-6` worker rides your installed `claude` CLI's subscription exactly the way an
 `openai-codex/*` worker rides your ChatGPT/Codex login. Only API-key providers (GLM, MiMo, DeepSeek,
-NVIDIA, Google, local) read a key from `secrets.yaml`.
+NVIDIA, local) read a key from `secrets.yaml`.
 
 So use native Claude workers for Sonnet-quality standard work **only when Claude is NOT the
 orchestrator** (otherwise it's the same pool); for volume under a Claude orchestrator, prefer

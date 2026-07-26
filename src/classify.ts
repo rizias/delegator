@@ -39,12 +39,10 @@ const RATE_LIMIT_RE =
 // spike* ("429, slow down"): waiting a few seconds cannot refill a plan's quota. When such a message
 // carries no recovery time there is nothing to wait for, so the run ends and reports rather than
 // retrying into the same wall. A quota message that DOES state a delay stays on the normal path.
-// Unambiguous spent-allowance only. `resource_exhausted` and a bare "quota exceeded" are NOT here:
-// RESOURCE_EXHAUSTED is the generic gRPC status for "rate limit OR quota", so it routinely means a
-// per-minute limit that clears in seconds, and "quota exceeded" is often that same momentary class.
-// Both stay on RATE_LIMIT_RE as transient. Only wording that plainly means the plan or credits are
-// gone counts as spent — the cost is asymmetric: a wasted retry costs seconds, a suppressed one
-// costs the run.
+// Unambiguous spent-allowance wording ONLY. `resource_exhausted` and a bare "quota exceeded" are
+// deliberately absent: providers use them for short-lived limits too, so they stay on RATE_LIMIT_RE
+// and remain retryable. The cost here is asymmetric — a wasted retry costs seconds, a suppressed one
+// costs the whole run — so anything ambiguous must fall on the retry side.
 const QUOTA_EXHAUSTED_RE =
   /usage[\s_-]?limit|insufficient_quota|(?:out\s+of|insufficient)\s+credits/i;
 

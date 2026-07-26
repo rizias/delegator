@@ -312,7 +312,7 @@ defineCommand('doctor')
   .action((opts: { json?: boolean }) => {
     const node = process.versions.node;
     const binaries = ['git', 'claude', 'codex', 'opencode', 'pi'].map((bin) => ({ bin, path: resolveBinary(bin) }));
-    const env = ['OPENAI_API_KEY', 'ZAI_API_KEY', 'DEEPSEEK_API_KEY', 'NVIDIA_API_KEY', 'GEMINI_API_KEY'].map((name) => ({ name, set: Boolean(process.env[name]) }));
+    const env = ['OPENAI_API_KEY', 'ZAI_API_KEY', 'DEEPSEEK_API_KEY', 'NVIDIA_API_KEY'].map((name) => ({ name, set: Boolean(process.env[name]) }));
     const config = fs.existsSync(globalConfigPath()) ? globalConfigPath() : undefined;
     // A resolved binary is NOT the same as a usable worker: each CLI owns its own login, and
     // delegator only spawns it. A found-but-not-logged-in CLI fails at request time with 401 /
@@ -354,7 +354,7 @@ defineCommand('doctor')
         const p = binaries.find((b) => b.bin === bin)!.path;
         console.log(`${bin}: ${p ?? 'NOT FOUND'}`);
       }
-      for (const name of ['OPENAI_API_KEY', 'ZAI_API_KEY', 'DEEPSEEK_API_KEY', 'NVIDIA_API_KEY', 'GEMINI_API_KEY']) {
+      for (const name of ['OPENAI_API_KEY', 'ZAI_API_KEY', 'DEEPSEEK_API_KEY', 'NVIDIA_API_KEY']) {
         console.log(`${name}: ${process.env[name] ? 'set' : 'not set'}`);
       }
       console.log(`config: ${fs.existsSync(globalConfigPath()) ? globalConfigPath() : 'missing — run: dlg init'}`);

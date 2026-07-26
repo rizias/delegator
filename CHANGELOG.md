@@ -10,6 +10,9 @@ All notable changes to Delegator are documented here. This project adheres to
 - `dlg run --dirty` reviews your uncommitted working tree in an isolated snapshot (tracked files, plus `--include-untracked` for untracked non-ignored files) — review-only, no patch, your real tree is never modified.
 - Grok CLI is now a built-in worker: declare a `grok` provider and it runs on the CLI's own `grok login`.
 
+### Removed
+- `dlg doctor` no longer looks for a `GEMINI_API_KEY`.
+
 ### Fixed
 - A worker that streams its answer token by token no longer loses the middle of a long reply.
 - A rate-limited worker is no longer retried early against the provider's own wait: a quota window longer than the retry backoff cap now ends the run instead of firing a doomed retry.
