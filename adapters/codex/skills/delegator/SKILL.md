@@ -2,7 +2,7 @@
 name: delegator
 description: Dispatch well-specified coding tasks to a separate-pool worker via the delegator CLI (dlg) instead of burning your own tokens. Use when the user says "delegator", "delegate this", "hand it to a worker", asks to save tokens on a mechanical or standard coding task, or a well-specified task needs no conversation context. Do not use for trivial one-off edits, tasks needing conversation context, or security-sensitive code.
 metadata:
-  delegator-skill-version: "2026-07-25T00:00:00Z"
+  delegator-skill-version: "2026-07-27T00:00:00Z"
 ---
 
 # delegator — for a Codex orchestrator
@@ -13,7 +13,9 @@ metadata:
 
 `dlg` (alias `delegator`) is a brainless dispatcher: **you** decide and judge; it spawns a bounded
 worker in an isolated worktree for git projects or workspace copy for plain directories and returns a
-result envelope. For git projects, **commit before delegating** — workers see HEAD, not your dirty tree.
+result envelope. For git projects a worker sees **HEAD**, not your dirty tree, so commit before delegating work you
+want a patch from — the one exception is `dlg run --dirty`, which snapshots the uncommitted tree for
+review only and returns no patch.
 
 ## When to delegate
 

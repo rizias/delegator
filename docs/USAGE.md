@@ -59,7 +59,7 @@ For open-ended questions with no test to prove the answer (design calls, reviews
 task out to several workers in parallel and let the calling agent synthesize the final answer:
 
 ```shell
-dlg council -w openai-codex/gpt-5.6-luna,zai/glm-5.2,opencode/opencode/deepseek-v4-flash-free \
+dlg council -w openai-codex/gpt-5.6-luna,zai/glm-5.2,opencode/opencode/north-mini-code-free \
   -m "Which retry strategy fits an unattended CLI?" --budget 10m --json
 ```
 

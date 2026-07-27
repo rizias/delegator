@@ -2,7 +2,7 @@
 name: delegator
 description: Dispatch well-specified coding tasks to a separate-pool worker via the delegator CLI (dlg) instead of burning your own tokens. Use when the user says "delegator", "delegate this", "hand it to a worker", asks to save tokens on a mechanical or standard coding task, or a well-specified task needs no conversation context. Do not use for trivial one-off edits, tasks needing conversation context, or security-sensitive code.
 metadata:
-  delegator-skill-version: "2026-07-25T00:00:00Z"
+  delegator-skill-version: "2026-07-27T00:00:00Z"
 ---
 
 # Delegator — dispatch work to a separate-pool worker
@@ -21,7 +21,9 @@ result envelope. Call `dlg` directly (this skill teaches you when and how).
 2. Trivial one-off (one read, one-line edit) → yourself; delegation overhead exceeds the task.
 3. Needs this conversation's context → yourself; workers start cold (repo + brief only).
 4. Mechanical or standard implementation, fully specifiable → delegate to a cheap worker.
-5. For git projects, **commit before delegating** — workers see HEAD, not your dirty tree.
+5. For git projects a worker sees **HEAD**, not your dirty tree, so commit before delegating work you
+   want a patch from. The one exception is `dlg run --dirty`, which snapshots the uncommitted tree for
+   review only and returns no patch.
 
 Fan-out discipline: ≤2–3 parallel runs, sequential work = **one** worker, state the batch cost
 before launching, workers never spawn workers.

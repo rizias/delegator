@@ -519,6 +519,7 @@ builtin:claude-stream-json-events
 builtin:codex-exec-json-events
 builtin:opencode-run-json-events
 builtin:pi-json-events
+builtin:grok-streaming-json-events
 builtin:openai-chat        # response parser for the direct-api (openai-compatible) runtime
 ```
 

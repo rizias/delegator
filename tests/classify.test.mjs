@@ -37,9 +37,9 @@ test('a SPENT allowance is a rate-limit that is not retried', () => {
 });
 
 test('RESOURCE_EXHAUSTED and bare quota-exceeded stay retryable rate-limits', () => {
-  // RESOURCE_EXHAUSTED is the generic gRPC status for "rate limit OR quota" — usually a per-minute
-  // limit that clears in seconds. Treating it as a spent allowance suppressed a retry that should
-  // happen. Same for "quota exceeded" without usage-limit wording: rate-limit class, but transient.
+  // These two say "capacity", not "your allowance is gone": they may clear on their own, so they must
+  // stay retryable. Treating them as a spent allowance suppressed a retry that should have happened.
+  // The costs are asymmetric — a needless retry wastes seconds, a suppressed one loses the run.
   for (const s of [
     'RESOURCE_EXHAUSTED: please retry',
     'quota exceeded for this key',

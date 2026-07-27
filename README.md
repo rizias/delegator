@@ -146,7 +146,7 @@ parallel** and returns every full answer plus a ready synthesis prompt (the `bun
 **not** pick a winner: the agent (or you) reads the candidates and synthesizes the final answer.
 
 ```shell
-dlg council -w codex/gpt-5.6-luna,zai/glm-5.2,opencode/opencode/deepseek -m "Which retry strategy fits an unattended CLI?" --budget 10m
+dlg council -w openai-codex/gpt-5.6-luna,zai/glm-5.2,opencode/opencode/north-mini-code-free -m "Which retry strategy fits an unattended CLI?" --budget 10m
 ```
 
 - Models are passed per invocation — there is no council config. Different tasks, different line-ups.

@@ -69,7 +69,7 @@ providers:
     protocol: anthropic        # + auth: api-key → the claude runtime
     auth: api-key
     baseUrl: https://api.z.ai/api/anthropic   # exact URLs in examples/providers.example.yaml
-    models: { glm-5: {} }
+    models: { glm-5.2: {} }
 ```
 
 ```yaml
@@ -95,7 +95,7 @@ The **runtime** is the launcher — a CLI (`claude`, `codex`, `opencode`) or a d
 The **provider** carries the credentials: an API key in `secrets.yaml`, or a CLI's own login for a
 subscription. **The key belongs to the provider, not the runtime.**
 
-- `zai/glm-5` → the **claude** runtime, hitting z.ai's anthropic-compatible endpoint with your zai key.
+- `zai/glm-5.2` → the **claude** runtime, hitting z.ai's anthropic-compatible endpoint with your zai key.
 - `openai-codex/gpt-5.6-luna` → the **codex** CLI on your ChatGPT plan (its own login, no key).
 
 Because the key is per-provider, one upstream service can be wired through **several** runtimes — e.g.
@@ -115,7 +115,7 @@ Give a task, a time budget (`--budget`, the only limit you set), and a reasoning
 (`--effort`, model-specific — `low | medium | high | …`; see the model/runtime config for supported levels):
 
 ```bash
-dlg run -w zai/glm-5 --task "Add a --version flag to src/cli.ts" --budget 10m --effort medium
+dlg run -w zai/glm-5.2 --task "Add a --version flag to src/cli.ts" --budget 10m --effort medium
 # …or from a brief file:
 dlg run -w openai-codex/gpt-5.6-luna -f brief.md --budget 15m --effort high
 # …or review your UNCOMMITTED working tree instead of HEAD (review-only, no patch):
@@ -143,7 +143,7 @@ For an open-ended question with no single right answer — a design decision, a 
 few DIFFERENT models in parallel and let them cross-check:
 
 ```bash
-dlg council -w codex/gpt-5.6-luna,zai/glm-5.2,opencode/opencode/deepseek -m "Which retry strategy fits an unattended CLI?" --budget 10m
+dlg council -w openai-codex/gpt-5.6-luna,zai/glm-5.2,opencode/opencode/north-mini-code-free -m "Which retry strategy fits an unattended CLI?" --budget 10m
 ```
 
 You get every model's full answer plus a synthesis `bundle` to combine them yourself (a headless caller
