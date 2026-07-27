@@ -6,6 +6,8 @@ All notable changes to Delegator are documented here. This project adheres to
 
 ## [Unreleased]
 
+## [0.6.0] — 2026-07-27
+
 ### Added
 - `dlg run --dirty` reviews your uncommitted working tree in an isolated snapshot, leaving it untouched.
 - Grok CLI is a built-in worker: declare a `grok` provider and it runs on the CLI's own login.
