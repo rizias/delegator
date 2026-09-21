@@ -18,7 +18,7 @@ test('skippedBecause carries the reason in outputTail (never a bare skip)', () =
 });
 
 test('no verify config → every slot skipped WITH a reason, never passed', () => {
-  const v = runVerification(undefined, tmpWt());
+  const v = runVerification(undefined, tmpWt(), tmpWt());
   for (const slot of ['build', 'test', 'lint']) {
     assert.equal(v[slot].status, 'skipped', `${slot} must be skipped, not passed`);
     assert.ok(v[slot].outputTail && v[slot].outputTail.length > 0, `${slot} skip must state why`);
@@ -27,7 +27,7 @@ test('no verify config → every slot skipped WITH a reason, never passed', () =
 });
 
 test("a command that actually runs and exits 0 is 'passed' (and only then)", () => {
-  const v = runVerification({ build: 'exit 0' }, tmpWt());
+  const v = runVerification({ build: 'exit 0' }, tmpWt(), tmpWt());
   assert.equal(v.build.status, 'passed');
   assert.equal(v.build.exitCode, 0);
   // unconfigured slots stay skipped-with-reason, not passed
@@ -36,7 +36,20 @@ test("a command that actually runs and exits 0 is 'passed' (and only then)", () 
 });
 
 test("a command that runs and exits non-zero is 'failed', not skipped or passed", () => {
-  const v = runVerification({ test: 'exit 3' }, tmpWt());
+  const v = runVerification({ test: 'exit 3' }, tmpWt(), tmpWt());
   assert.equal(v.test.status, 'failed');
   assert.notEqual(v.test.exitCode, 0);
+});
+
+test('the complete command output is saved to a log file and outputTail is only its preview', () => {
+  const logDir = tmpWt();
+  const cmd = `node -e "process.stdout.write('HEAD-MARK' + 'x'.repeat(60000) + 'TAIL-MARK')"`;
+  const v = runVerification({ test: cmd }, tmpWt(), logDir);
+  assert.equal(v.test.status, 'passed');
+  assert.equal(v.test.outputFile, path.join(logDir, 'verify-test.log'));
+  const full = fs.readFileSync(v.test.outputFile, 'utf8');
+  assert.equal(full.length, 60018);
+  assert.ok(full.startsWith('HEAD-MARK') && full.endsWith('TAIL-MARK'));
+  assert.equal(v.test.outputTail.length, 2000);
+  assert.ok(v.test.outputTail.endsWith('TAIL-MARK'));
 });

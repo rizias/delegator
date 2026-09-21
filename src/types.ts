@@ -8,6 +8,7 @@ export type TerminalStatus =
   | 'failed'
   | 'killed-timeout'
   | 'killed-no-progress'
+  | 'killed-manual'
   | 'rejected';
 
 export type RunState =
@@ -180,7 +181,7 @@ export interface DelegatorConfig {
     checkpointSeconds: number;
     stallSeconds: number;        // heartbeat staleness threshold (combined with diff hash)
     silenceKillSeconds: number;  // hard kill when the worker emits nothing at all this long
-    keepRuns: number;            // retention: finished runs kept per project, oldest pruned
+    keepRuns: number;            // retention: 0 keeps every run; N prunes finished runs beyond N
     /** When to delete a run's heavy git checkout. patch.diff is persisted regardless, so
      *  `dlg apply <id>` works whether or not the worktree survives.
      *  keep-unfinished (default): drop it for completed runs, keep it for killed/failed (recoverable).
@@ -277,31 +278,28 @@ export interface WorkerEvent {
   ts: number;                    // epoch ms
   stream: 'stdout' | 'stderr' | 'system';
   kind: 'output' | 'turn' | 'usage' | 'result' | 'error' | 'noise';
-  raw: string;                   // original line (may be truncated to 4000 chars)
-  /** Full text extracted from the line at parse time (e.g. an assistant message). `raw`
-   *  is truncated for the log, so the summary reads this instead of re-parsing a clipped
-   *  line and silently losing a long final message. */
+  raw: string;                   // original line, complete
+  /** Full text extracted from the line at parse time (e.g. an assistant message), so later
+   *  steps read the parsed value instead of re-parsing the line. */
   text?: string;
   /** The line was fabricated LOCALLY by the worker CLI (e.g. claude's `<synthetic>` notices) and
    *  never reached the provider — it carries no provider verdict, so failure classification must
    *  skip it (a stray "unauthorized" in such a notice must not trip the auth breaker). */
   synthetic?: boolean;
-  /** file_change paths extracted from the FULL line at parse time. `raw` is truncated for the
-   *  log, so the sandbox-escape check reads these instead of re-parsing a clipped line — a long
-   *  file_change would otherwise re-parse to [] and FALSELY report the run as confined. */
+  /** file_change paths extracted from the FULL line at parse time, so the sandbox-escape
+   *  check later reads parsed values instead of re-parsing the line. */
   filePaths?: string[];
   tokens?: TokenUsage;
-  /** The `result` field of a claude `result` line — the authoritative final answer — captured
-   *  from the FULL line at parse time. `raw` is truncated for the log, so the summary reads this
-   *  instead of re-parsing a clipped line and silently dropping a long final answer. */
+  /** The `result` field's final answer is captured from the FULL line at parse time, so the
+   *  summary later reads the parsed value instead of re-parsing the line. */
   resultText?: string;
-  /** Error diagnostics from a claude `result` line (`is_error`/`subtype`/`errors`), captured from
-   *  the FULL line. Same reason as resultText: on a truncated raw, re-parsing loses the diagnosis. */
+  /** Error diagnostics from a claude `result` line (`is_error`/`subtype`/`errors`) are captured
+   *  at parse time, so later steps read parsed values instead of re-parsing the line. */
   isError?: boolean;
   subtype?: string;
   errors?: string[];
-  /** Iteration/turn count reported inline on a terminal event (claude's `num_turns`), captured from
-   *  the FULL line so finalUsage need not re-parse a truncated raw and lose the count. */
+  /** Iteration/turn count reported inline on a terminal event (claude's `num_turns`) is captured
+   *  at parse time, so finalUsage reads the parsed value instead of re-parsing the line. */
   iterations?: number;
   /** This line is ONE PIECE of a streamed message, not a whole one (grok emits a line per token).
    *  Such a stream would otherwise blow past the runner's in-memory event cap and lose the middle of
@@ -375,7 +373,8 @@ export type CmdStatus = 'passed' | 'failed' | 'skipped';
 export interface CmdResult {
   status: CmdStatus;
   exitCode?: number;
-  outputTail?: string;           // last ~2000 chars
+  outputTail?: string;           // 2000-char preview of outputFile
+  outputFile?: string;           // complete command output
   durationMs?: number;
 }
 
@@ -388,7 +387,7 @@ export interface VerificationResult {
 export interface ErrorEntry {
   type:
     | 'unconfigured' | 'auth' | 'rate-limit' | 'server' | 'cli-missing'
-    | 'worker-crash' | 'timeout' | 'no-progress'
+    | 'worker-crash' | 'timeout' | 'no-progress' | 'manual-kill'
     | 'verification-failed' | 'patch-conflict' | 'brief-invalid'
     | 'isolation-unverified' | 'judge-tampered' | 'internal';
   message: string;
@@ -415,7 +414,8 @@ export interface Envelope {
   workerId: string;              // the worker that actually produced this result
   model?: string;
   runtime: RuntimeId;
-  summary: string;               // worker's final message (tail) or stop diagnosis
+  summary: string;               // worker's final message or stop diagnosis
+  messages?: string[];           // every assistant message of the final attempt, in order
   changes: {
     diffStat: string;
     filesTouched: string[];
@@ -476,8 +476,9 @@ export interface WorkerRuntimeAdapter {
   binary: string;                                    // e.g. 'claude', 'codex'
   buildSpawn(ctx: RuntimeContext): SpawnSpec;
   parseLine(line: string, stream: 'stdout' | 'stderr'): WorkerEvent;
-  /** Extract the worker's final summary after exit. stdoutTail = last ~8000 chars. */
+  /** Extract the worker's final summary after exit. stdoutTail = the worker's whole stdout. */
   finalSummary(stdoutTail: string, events: WorkerEvent[]): string;
+  messages?(events: WorkerEvent[]): string[];
   /** Extract aggregate token usage if the runtime reports it. */
   finalUsage(events: WorkerEvent[]): { tokens?: TokenUsage; iterations?: number };
   /** Reinterpret a non-zero exit when the runtime knows better. */

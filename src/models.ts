@@ -74,7 +74,7 @@ export async function fetchProviderModels(
   // changes: new free models appear, others vanish).
   if (kind === 'opencode') {
     const bin = resolveBinary('opencode') ?? 'opencode';
-    const r = spawnSync(bin, ['models'], { encoding: 'utf8', timeout: 60_000, maxBuffer: 8 * 1024 * 1024 });
+    const r = spawnSync(bin, ['models'], { encoding: 'utf8', timeout: 60_000, maxBuffer: 8 * 1024 * 1024, windowsHide: true });
     const out = String(r.stdout ?? '') + String(r.stderr ?? '');
     const models = enabledModels(provider, out.split(/\r?\n/).map((l) => l.trim()).filter((l) => l.length > 0 && !l.includes(' ')));
     if (!models.length) return { provider: providerId, kind, models: [], note: 'opencode returned no models — is it installed and authenticated? (run: opencode models)' };

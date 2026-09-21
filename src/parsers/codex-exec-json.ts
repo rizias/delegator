@@ -12,7 +12,7 @@ const TOOL_ITEM_TYPES = new Set([
 
 export const codexExecJsonParser: ParserPreset = {
   parseLine(line: string, stream: 'stdout' | 'stderr'): WorkerEvent {
-    const raw = line.length > 4000 ? line.slice(0, 4000) : line;
+    const raw = line;
 
     let parsed: unknown;
     try {
@@ -66,9 +66,8 @@ export const codexExecJsonParser: ParserPreset = {
         return { ts: Date.now(), stream, kind: 'noise', raw, ...(message ? { text: message } : {}) };
       }
       if (itemType === 'file_change') {
-        // Extract paths from the FULL parsed item NOW — `raw` is truncated below, and the
-        // sandbox-escape check must never depend on a clipped line (security: a long
-        // file_change would re-parse to [] and falsely look confined).
+        // Extract paths from the parsed item now so the sandbox-escape check later reads
+        // parsed values instead of re-parsing the line.
         return { ts: Date.now(), stream, kind: 'output', raw, filePaths: pathsFromChanges(item!) };
       }
       if (TOOL_ITEM_TYPES.has(itemType)) {
@@ -85,7 +84,7 @@ export const codexExecJsonParser: ParserPreset = {
       if (text.trim() !== '') return text;
     }
     const lines = stdoutTail.split('\n').filter((l) => l.trim().length > 0);
-    return lines.slice(-30).join('\n');
+    return lines.join('\n');
   },
 
   finalUsage(events: WorkerEvent[]): { tokens?: TokenUsage; iterations?: number } {
@@ -93,8 +92,8 @@ export const codexExecJsonParser: ParserPreset = {
     let iterations = 0;
 
     for (const ev of events) {
-      // Use the turn data extracted at parse time (ev.kind/ev.tokens). Re-parsing the
-      // truncated ev.raw would drop usage and undercount iterations on long turn lines.
+      // Use the turn data extracted at parse time (ev.kind/ev.tokens) instead of re-parsing
+      // the line.
       if (ev.kind === 'turn') {
         iterations += 1;
         if (ev.tokens) tokens = ev.tokens;
@@ -172,7 +171,7 @@ function errorText(obj: Record<string, unknown>): string {
   return typeof obj.message === 'string' ? obj.message : '';
 }
 
-/** Extract written paths from a parsed file_change item (NOT from a possibly-truncated raw line). */
+/** Extract written paths from a parsed file_change item. */
 function pathsFromChanges(item: Record<string, unknown>): string[] {
   const changes = item.changes;
   if (!Array.isArray(changes)) return [];

@@ -132,7 +132,8 @@ test('long final message survives the 4000-char raw truncation (summary not lost
 
   const asst = claudeRuntime.parseLine(asstLine, 'stdout');
   const result = claudeRuntime.parseLine(resultLine, 'stdout');
-  assert.ok(asst.raw.length <= 4000, 'raw is truncated for the log');
+  assert.equal(asst.raw, asstLine, 'raw keeps the complete line');
+  assert.equal(result.raw, resultLine, 'raw keeps the complete line');
   assert.ok(asst.text && asst.text.length > 4000, 'full text is captured at parse time');
 
   const summary = claudeRuntime.finalSummary('', [asst, result]);
@@ -150,7 +151,7 @@ test('finalSummary returns the result field from a truncated result event (no as
   assert.ok(resultLine.length > 4000, 'precondition: the result line exceeds the 4000-char truncation');
 
   const ev = claudeRuntime.parseLine(resultLine, 'stdout');
-  assert.ok(ev.raw.length <= 4000, 'raw is truncated for the log (would be invalid JSON)');
+  assert.equal(ev.raw, resultLine, 'raw keeps the complete line');
 
   // Only the result event is present — there is NO assistant turn to fall back to. If finalSummary
   // re-parsed raw it would throw and return the (empty) stdout tail instead of the real answer.
@@ -168,7 +169,7 @@ test('finalSummary reports the claude stop diagnostic from a truncated error res
   assert.ok(resultLine.length > 4000, 'precondition: the error result line exceeds the truncation');
 
   const ev = claudeRuntime.parseLine(resultLine, 'stdout');
-  assert.ok(ev.raw.length <= 4000, 'raw is truncated for the log');
+  assert.equal(ev.raw, resultLine, 'raw keeps the complete line');
 
   const summary = claudeRuntime.finalSummary('', [ev]);
   assert.match(summary, /^claude stopped: error_max_turns/, 'stop diagnostic built from captured fields, not re-parsed raw');
@@ -183,7 +184,7 @@ test('finalUsage reads captured tokens/iterations from a truncated result event 
   assert.ok(resultLine.length > 4000, 'precondition: the result line exceeds the 4000-char truncation');
 
   const ev = claudeRuntime.parseLine(resultLine, 'stdout');
-  assert.ok(ev.raw.length <= 4000, 'raw is truncated for the log (would be invalid JSON)');
+  assert.equal(ev.raw, resultLine, 'raw keeps the complete line');
 
   const usage = claudeRuntime.finalUsage([ev]);
   assert.equal(usage.tokens?.total, 15, 'token usage survives the truncation');

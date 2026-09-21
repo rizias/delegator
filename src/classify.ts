@@ -56,8 +56,7 @@ const SERVER_RE =
 function evidenceFor(text: string, re: RegExp): string {
   for (const line of text.split(/\r?\n/)) {
     if (re.test(line)) {
-      const t = line.trim();
-      return t.length > 300 ? t.slice(0, 300) + '…' : t;
+      return line.trim();
     }
   }
   // Match spanned lines (e.g. compact JSON without newlines) — fall back to a window.

@@ -44,7 +44,7 @@ defaults:
   checkpointSeconds: 90      # progress check interval
   stallSeconds: 300          # stop if progress is stale this long
   silenceKillSeconds: 600    # stop if the worker prints nothing this long
-  keepRuns: 30               # finished-run receipts (envelope + patch.diff + logs) kept per project; light, KB each
+  keepRuns: 0                # finished runs kept per project; 0 = keep all (nothing is deleted on its own), N = prune beyond N
   worktreeRetention: keep-unfinished  # fate of a run's heavy git checkout (often 100s of MB); patch.diff is kept either way:
                              #   keep-unfinished  drop at once for completed runs, KEEP for killed/failed so their work is recoverable (default)
                              #   on-finish        always drop the checkout when the run ends
@@ -192,7 +192,7 @@ export function initProject(cwd: string): { excluded: boolean } {
   const result = spawnSync(
     'git',
     ['rev-parse', '--git-common-dir'],
-    { cwd, encoding: 'utf8' },
+    { cwd, encoding: 'utf8', windowsHide: true },
   );
 
   if (result.status !== 0) {

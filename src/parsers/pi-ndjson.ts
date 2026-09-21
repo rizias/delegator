@@ -3,7 +3,7 @@ import type { ParserPreset } from './registry.js';
 
 export const piNdjsonParser: ParserPreset = {
   parseLine(line: string, stream: 'stdout' | 'stderr'): WorkerEvent {
-    const raw = line.length > 4000 ? line.slice(0, 4000) : line;
+    const raw = line;
     if (stream === 'stderr') {
       return { ts: Date.now(), stream, kind: /^\s*$/.test(line) ? 'noise' : 'output', raw };
     }
@@ -47,7 +47,7 @@ export const piNdjsonParser: ParserPreset = {
       if (text) return text;
     }
     const lines = stdoutTail.split('\n').filter((l) => l.trim().length > 0);
-    return lines.slice(-30).join('\n');
+    return lines.join('\n');
   },
 
   finalUsage(events: WorkerEvent[]): { tokens?: TokenUsage; iterations?: number } {

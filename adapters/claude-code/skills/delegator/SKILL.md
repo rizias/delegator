@@ -2,7 +2,7 @@
 name: delegator
 description: Dispatch well-specified coding tasks to a separate-pool worker via the delegator CLI (dlg) instead of burning your own tokens. Use when the user says "delegator", "delegate this", "hand it to a worker", asks to save tokens on a mechanical or standard coding task, or a well-specified task needs no conversation context. Do not use for trivial one-off edits, tasks needing conversation context, or security-sensitive code.
 metadata:
-  delegator-skill-version: "2026-07-27T00:00:00Z"
+  delegator-skill-version: "2026-09-22T21:42:38Z"
 ---
 
 # Delegator — dispatch work to a separate-pool worker
@@ -199,15 +199,41 @@ them yourself when the answers come back; that is the step you were going to do 
 out of scope is fine (a file, a subsystem) — it is filtering by *importance* that silently costs you
 findings.
 
+## Stopping a run
+
+- `dlg kill <id>` ends the run as `killed-manual`: the partial patch is kept, nothing is retried or
+  failed over. It reports `terminated: true|false` (false = exit 1). On a run that already finished it
+  sends no signal and says so. Treat it as your own stop, not a worker failure.
+- Ctrl-C / SIGTERM on a running `dlg run` does the same: worker tree killed, partial patch saved,
+  status `killed-manual`.
+- A hard kill of the `dlg` process (End task, `taskkill /F`, `kill -9`) is covered by the run's
+  guardian: a separate `node` process (command line contains `dist/guardian.js`) that watches this
+  run's `dlg` pid, kills only this run's worker tree when `dlg` vanishes, writes `kill-request.json`
+  with reason `owner-died`, and exits on its own when the worker ends. A power loss or reboot kills
+  the guardian too — then nothing is running; `dlg status` may still say `running` until the orphan
+  is closed, and `dlg kill <id>` reports `terminated: false`.
+- `dlg clean --worktrees` leaves runs in progress alone. Finished runs are never deleted on their own
+  (`keepRuns: 0` by default); `dlg clean` is the only way they go.
+
 ## Reading the envelope
 
+Nothing in it is cut: `events.jsonl` holds every worker line complete, `messages` lists every
+assistant message of the final attempt in order (`summary` is only the last one — or the worker's
+whole output when the runtime has no structured final message), `errors[].detail` carries the
+complete error text and all of a crashed worker's stderr, and `verification.<step>.outputFile` is the
+full build/test/lint log (`outputTail` is a 2000-character preview). The first `spawn:` line of
+`events.jsonl` is the exact worker command line (an API key shows as `<secret>`).
+
 - `completed` + patch → review `patch.diff` (path in the envelope), then `dlg apply <id>`.
-- `partial` / `requires-review` → work may be **finished**; review the patch
-  before re-running.
-- `killed-*` → read `stopReason` + last worker output; apply useful partial work or re-dispatch with
-  the previous run id and remaining work.
+  `dlg apply` changes working files only and never touches the git index; a patch that no longer
+  applies exactly is refused (`patch-conflict`), not merged. Each git work area got its own full copy
+  of the repo root's `node_modules`, so a worker's `npm ci` cannot touch the project's install.
+- `partial` / `requires-review` → work may be **finished**; review the patch before re-running.
+- `killed-timeout` / `killed-no-progress` → read `stopReason` and `messages`; apply useful partial
+  work or re-dispatch with the previous run id and remaining work.
+- `killed-manual` → you stopped it (see Stopping a run); decide afresh, nothing was retried.
 - `rejected` → inspect `stopReason` and `errors`; do not assume unconfigured.
-- `failed` → stderr tail is in `errors[].detail`; one retry on a fallback is reasonable, then
+- `failed` → `errors[].detail` has the full error; one retry on a fallback is reasonable, then
   escalate to the user.
 - Never trust worker claims over the envelope's verification block.
 

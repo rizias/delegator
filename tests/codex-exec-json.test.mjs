@@ -86,7 +86,8 @@ test('assessSandbox catches an outside path even when the file_change line excee
     type: 'item.completed',
     item: { id: 'item_1', type: 'file_change', status: 'completed', note: padding, changes: [{ path: outside, kind: 'add' }] },
   });
-  assert.ok(event.raw.length <= 4000, 'precondition: raw is truncated, so re-parsing it would fail');
+  assert.ok(event.raw.length > 5000, 'raw keeps the complete line');
+  assert.doesNotThrow(() => JSON.parse(event.raw), 'a complete raw line re-parses');
   const result = codexExecJsonParser.assessSandbox([event], worktree);
   assert.equal(result.confined, false, 'a long file_change must NOT slip past the escape guard');
   assert.match(result.detail, /dlg-codex-json-escape\.txt/);

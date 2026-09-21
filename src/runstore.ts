@@ -119,6 +119,17 @@ export function updateMeta(id: string, patch: Partial<RunMeta>): RunMeta {
   return updated;
 }
 
+const killRequestPath = (id: string): string =>
+  path.join(resolveRunDir(id), 'kill-request.json');
+
+export function requestKill(id: string): void {
+  fs.writeFileSync(killRequestPath(id), JSON.stringify({ requestedAt: new Date().toISOString() }), 'utf8');
+}
+
+export function killRequested(id: string): boolean {
+  return fs.existsSync(killRequestPath(id));
+}
+
 // ---------- events ----------
 
 export function appendEvent(id: string, ev: WorkerEvent): void {
@@ -173,13 +184,9 @@ export function writePatch(id: string, patch: string): string {
  * delegator (semaphore). A recycled owner PID is the known, accepted limit of that model: it can keep
  * one orphan visible an extra window; it is never a false close of a live run.
  *
- * KNOWN LIMITATION (spawn-runtime worker leak): this closes the run RECORD but does NOT terminate a
- * worker CHILD that outlived its owner (a spawn runtime is detached on POSIX, so it survives an owner
- * crash and keeps burning compute / holding the worktree). We deliberately do NOT kill by `m.pid`
- * here: unlike the explicit `dlg kill`, the reaper runs automatically on every listing, so a recycled
- * PID would make it signal an unrelated process — and `m.pid` can be 0 (spawn-with-no-pid), where
- * `killTree(0)` would signal the reaper's OWN process group. Safely reclaiming the child needs
- * process-birth identity (creation time / token), not just a PID — tracked as future work.
+ * This closes the run RECORD only. Stopping a worker that outlived its owner is the guardian's job
+ * (guardian.ts), never the reaper's: the reaper runs on every listing and must not signal by a PID
+ * that may have been recycled.
  */
 function reapIfOrphaned(m: RunMeta): void {
   if (m.state === 'done') return;
@@ -291,9 +298,10 @@ export function pruneRuns(keep: number): string[] {
  *  (any state — including killed/crashed runs retention never reaches), keeping each run's
  *  lightweight receipt (envelope + patch.diff + logs) so `gain`/`result`/`apply` still work.
  *  Returns how many heavy dirs were removed and the bytes freed. */
-export function reapWorktrees(): { dropped: number; freedBytes: number } {
+export function reapWorktrees(): { dropped: number; freedBytes: number; skippedActive: number } {
   let dropped = 0;
   let freedBytes = 0;
+  let skippedActive = 0;
   const repos = new Set<string>();
   // Lock-tolerant fallback delete for a single heavy dir. Never follows a reparse point out of the
   // tree (fs.rm removes junctions/symlinks AS links) and never throws — a persistent lock leaves the
@@ -302,6 +310,10 @@ export function reapWorktrees(): { dropped: number; freedBytes: number } {
     try { fs.rmSync(p, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch { /* locked — leave it */ }
   };
   for (const m of listRuns()) {
+    if (m.state !== 'done' && m.ownerPid !== undefined && pidAlive(m.ownerPid)) {
+      skippedActive += 1;
+      continue;
+    }
     const cwd = m.request?.cwd;
     if (!cwd) {
       // Legacy/no-cwd run: only the recorded worktree path is known.
@@ -335,7 +347,7 @@ export function reapWorktrees(): { dropped: number; freedBytes: number } {
     repos.add(cwd);
   }
   for (const repo of repos) pruneWorktreeAdmin(repo);
-  return { dropped, freedBytes };
+  return { dropped, freedBytes, skippedActive };
 }
 
 // ---------- journal ----------

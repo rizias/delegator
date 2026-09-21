@@ -131,7 +131,7 @@ export function directApiRuntimeFromDescriptor(
             failure,
           };
         }
-        const snippet = bodyText.trim().slice(0, 300);
+        const snippet = bodyText.trim();
         return {
           status: 'failed',
           summary: `${base} returned HTTP ${resp.status}${snippet ? `: ${snippet}` : ''}`,

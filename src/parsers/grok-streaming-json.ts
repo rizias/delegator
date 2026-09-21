@@ -3,7 +3,7 @@ import type { ParserPreset } from './registry.js';
 
 export const grokStreamingJsonParser: ParserPreset = {
   parseLine(line: string, stream: 'stdout' | 'stderr'): WorkerEvent {
-    const raw = line.length > 4000 ? line.slice(0, 4000) : line;
+    const raw = line;
 
     if (stream === 'stderr') {
       const kind: WorkerEvent['kind'] =
@@ -69,7 +69,7 @@ export const grokStreamingJsonParser: ParserPreset = {
     }
 
     const lines = stdoutTail.split('\n').filter((l) => l.trim().length > 0);
-    return lines.slice(-30).join('\n');
+    return lines.join('\n');
   },
 
   finalUsage(events: WorkerEvent[]): { tokens?: TokenUsage; iterations?: number } {

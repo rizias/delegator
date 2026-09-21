@@ -246,3 +246,10 @@ test('retryPlan never retries when the per-class retry cap is exceeded', () => {
   assert.equal(plan.retry, false);
   assert.equal(plan.delayMs, 0);
 });
+
+test('classification evidence carries the complete matching line', () => {
+  const line = 'HTTP 429 too many requests ' + 'detail '.repeat(100) + 'END-OF-LINE';
+  const v = classifyFailure(['noise before', line, 'noise after'].join('\n'));
+  assert.equal(v.class, 'rate-limit');
+  assert.equal(v.evidence, line);
+});

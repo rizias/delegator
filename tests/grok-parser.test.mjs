@@ -51,7 +51,7 @@ test('a text delta longer than the raw clip keeps its FULL text in the summary',
   const data = 'x'.repeat(5000);
   const ev = grokStreamingJsonParser.parseLine(JSON.stringify({ type: 'text', data }), 'stdout');
 
-  assert.equal(ev.raw.length, 4000, 'raw is clipped for the log');
+  assert.equal(ev.raw, JSON.stringify({ type: 'text', data }), 'raw keeps the complete line');
   assert.equal(ev.text, data, 'text is captured from the FULL line');
   assert.equal(grokStreamingJsonParser.finalSummary('', [ev]), data);
 });

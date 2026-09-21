@@ -71,11 +71,24 @@ test('UNDO: an auto-applied run can be rolled back, restoring the main tree', as
   assert.equal(env.status, 'completed', env.stopReason);
   assert.equal(env.changes.applied, true, 'clean patch should auto-apply under policy=auto');
   assert.ok(fs.existsSync(path.join(repo, 'feature.js')), 'applied file is in the main tree');
+  const gitOut = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' });
+  assert.equal(gitOut('diff', '--cached', '--name-only'), '', 'apply stages nothing');
 
   // Undo it.
   const undone = undoRun(env.runId);
   assert.equal(undone.changes.applied, false, 'envelope no longer reads as applied');
   assert.ok(!fs.existsSync(path.join(repo, 'feature.js')), 'the file is gone — main tree restored to baseline');
+  assert.equal(gitOut('status', '--porcelain'), '', 'undo leaves both the working tree and the index clean');
+});
+
+test('APPLY keeps what the user had staged and stages nothing of its own', async () => {
+  const repo = makeRepo();
+  fs.writeFileSync(path.join(repo, 'mine.txt'), 'staged by the user\n');
+  execFileSync('git', ['add', '--', 'mine.txt'], { cwd: repo });
+  const env = await executeRun({ tier: 't', brief: BRIEF, cwd: repo, policy: 'auto' }, autoConfig(), cleanStub());
+  assert.equal(env.changes.applied, true, env.stopReason);
+  const staged = execFileSync('git', ['diff', '--cached', '--name-only'], { cwd: repo, encoding: 'utf8' });
+  assert.equal(staged.trim(), 'mine.txt');
 });
 
 test('UNDO: refuses a run that was never applied', async () => {

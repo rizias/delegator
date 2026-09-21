@@ -15,7 +15,11 @@ import type {
   AnyRuntime, InProcessRuntime,
 } from './types.js';
 import { createHash } from 'node:crypto';
-import { pristineDir, tailOf } from './paths.js';
+import path from 'node:path';
+import { copyNodeModules } from './deps.js';
+import { workerMessages } from './messages.js';
+import { startGuardian } from './guardian.js';
+import { pristineDir } from './paths.js';
 import { assertWorkerEnabled, resolveRunPlan, resolveCandidate } from './registry.js';
 import { initProject } from './scaffold.js';
 import {
@@ -23,7 +27,7 @@ import {
   assertGitRepo, countDiffLines, createDirtySnapshot, createWorkspace, createWorktree, currentCommit, diffHash,
   extractPatch, extractWorkspacePatch, removeDirtySnapshot, removeWorkspace, removeWorktree, workspaceDiffHash,
 } from './worktree.js';
-import { spawnStreaming, killTree, type SpawnedProc } from './proc.js';
+import { describeSpawn, spawnStreaming, killTree, type SpawnedProc } from './proc.js';
 import { acquireSlot, type SlotHandle } from './semaphore.js';
 import { Checkpointer } from './control.js';
 import { classifyFailure, retryPlan, type FailureVerdict } from './classify.js';
@@ -154,11 +158,11 @@ function attemptsForEnvelope(attempts: AttemptRecord[]): AttemptRecord[] | undef
 }
 
 interface KillInfo {
-  reason: 'timeout' | 'no-progress';
+  reason: 'timeout' | 'no-progress' | 'manual-kill';
   diagnosis: string;
 }
 
-/** All of the worker's output (both streams), tail-bounded, for failure classification.
+/** All of the worker's output (both streams) for failure classification.
  *  Provider errors land on stdout (claude's stream-json result) OR stderr (codex),
  *  and codex tags some stderr and even its error items as `noise` — so we scan every
  *  line, including noise. The ONE exclusion is `synthetic` events: lines the worker CLI
@@ -175,7 +179,7 @@ export function failureText(events: WorkerEvent[]): string {
     .filter((e) => !e.synthetic)
     .filter((e) => !(e.kind === 'result' && e.resultText !== undefined && syntheticTexts.has(e.resultText)))
     .map((e) => e.raw).join('\n');
-  return tailOf(joined, 12000);
+  return joined;
 }
 
 /** Runtime-parsed fatal/error events. These are stronger than generic output text:
@@ -183,7 +187,7 @@ export function failureText(events: WorkerEvent[]): string {
  *  line as an actual worker/provider error. */
 function errorSignalText(events: WorkerEvent[]): string {
   const joined = events.filter((e) => e.kind === 'error').map((e) => e.raw).join('\n');
-  return tailOf(joined, 12000);
+  return joined;
 }
 
 function genericErrorSignal(text: string): FailureVerdict {
@@ -193,7 +197,7 @@ function genericErrorSignal(text: string): FailureVerdict {
     errType: 'server',
     transient: true,
     reason: 'worker emitted a structured runtime error event',
-    evidence: evidence.length > 300 ? evidence.slice(0, 300) + '…' : evidence,
+    evidence,
   };
 }
 
@@ -205,8 +209,10 @@ interface AttemptOutcome {
   status: TerminalStatus;
   stopReason: string;
   errors: ErrorEntry[];
+  externalLinks: string[];
   verification: VerificationResult;
   summary: string;
+  messages: string[];
   wallClockMs: number;           // this attempt's own wall clock
   tokens?: TokenUsage;
   iterations?: number;
@@ -499,7 +505,7 @@ async function runInProcessAttempt(
   // Record the reply / diagnosis as the run's result event (so `dlg log` shows it).
   store.appendEvent(id, {
     ts: Date.now(), stream: 'stdout', kind: 'result',
-    raw: result.summary.length > 4000 ? result.summary.slice(0, 4000) : result.summary,
+    raw: result.summary,
     ...(result.tokens ? { tokens: result.tokens } : {}),
   });
 
@@ -542,8 +548,10 @@ async function runInProcessAttempt(
     status: result.status === 'completed' ? 'completed' : 'failed',
     stopReason: result.stopReason,
     errors,
+    externalLinks: [],
     verification: SKIPPED,
     summary: result.summary,
+    messages: result.status === 'completed' ? [result.summary] : [],
     wallClockMs: Date.now() - attemptStart,
     ...(result.tokens ? { tokens: result.tokens } : {}),
     iterations: 1,
@@ -576,6 +584,7 @@ async function runWorkerAttempt(
   cfg: DelegatorConfig,
 ): Promise<AttemptOutcome> {
   const attemptStart = Date.now();
+  let externalLinks: string[] = [];
 
   const reject = (
     status: TerminalStatus,
@@ -588,8 +597,8 @@ async function runWorkerAttempt(
   ): AttemptOutcome => {
     slot?.release();
     return {
-      ran: false, status, stopReason, errors: errs, verification: SKIPPED,
-      summary: stopReason, wallClockMs: Date.now() - attemptStart,
+      ran: false, status, stopReason, errors: errs, externalLinks, verification: SKIPPED,
+      summary: stopReason, messages: [], wallClockMs: Date.now() - attemptStart,
       diffStat: '', filesTouched: [], patch: '', worktree, pristine, noGit,
       dirty: req.dirty === true, shouldFallback: false,
     };
@@ -701,6 +710,26 @@ async function runWorkerAttempt(
     const wt = dirty
       ? createDirtySnapshot(req.cwd, id, { includeUntracked: req.includeUntracked === true })
       : gitIsolation ? createWorktree(req.cwd, id) : createWorkspace(req.cwd, id);
+    if (gitIsolation && !dirty) {
+      try {
+        ({ externalLinks } = await copyNodeModules(req.cwd, wt.dir));
+      } catch (e) {
+        try { removeWorktree(req.cwd, wt.dir); } catch {}
+        return reject(
+          'rejected',
+          'dependency copy failed: ' + String(e instanceof Error ? e.message : e),
+          [{ type: 'internal', message: 'dependency copy failed', detail: String(e) }],
+          '',
+          slot,
+        );
+      }
+      for (const entry of externalLinks) {
+        store.appendEvent(id, {
+          ts: Date.now(), stream: 'system', kind: 'output',
+          raw: 'dependency link points outside the repository: ' + entry,
+        });
+      }
+    }
     worktree = wt.dir;
     noGit = !gitIsolation;
     pristine = noGit ? pristineDir(req.cwd, id) : '';
@@ -746,7 +775,12 @@ async function runWorkerAttempt(
     let lastEventTs = Date.now();
     let iterations = 0;
     let killInfo: KillInfo | null = null;
+    let killing: Promise<unknown> | null = null;
     let proc: SpawnedProc;
+    store.appendEvent(id, {
+      ts: Date.now(), stream: 'system', kind: 'output',
+      raw: describeSpawn(spec, resolved.apiKey),
+    });
     try {
       proc = spawnStreaming(spec, (line, stream) => {
         const ev = runtime.parseLine(line, stream);
@@ -755,17 +789,6 @@ async function runWorkerAttempt(
         // Count top-level model turns for the run's statistics (envelope.usage.iterations).
         // The terminal 'result' is not a turn.
         if (ev.kind === 'turn') iterations += 1;
-        // Keep the first 2500 AND the last 2500 events (drop the middle once over 5000):
-        // the head holds startup signals and the tail
-        // holds late provider errors — a 429 arriving after thousands of events — plus
-        // the final result. A flat "drop everything after 5000" silently lost late 429s,
-        // so they never classified as provider failures (no fallover / retry).
-        // A delta-streaming runtime (grok) emits ONE event PER TOKEN, so a long answer blows past the
-        // cap above and the drop-the-middle rule silently reassembles the final message with HOLES.
-        // Coalesce adjacent deltas into a single in-memory event (parsers opt in via `delta`), so a
-        // token stream can no longer fill the ring. MERGED_DELTA_CAP bounds one event's text; past it
-        // the next delta starts a fresh event, so nothing is dropped — it just occupies another slot.
-        // The persisted trace below still records every original line.
         const prev = events[events.length - 1];
         if (
           ev.delta === true && prev?.delta === true &&
@@ -776,10 +799,9 @@ async function runWorkerAttempt(
           prev.ts = ev.ts;
         } else {
           events.push(ev);
-          if (events.length > 5000) events.splice(2500, 1);
         }
         store.appendEvent(id, ev);
-        if (stream === 'stdout' && ev.kind !== 'noise') stdoutBuf = tailOf(stdoutBuf + line + '\n', 16000);
+        if (stream === 'stdout' && ev.kind !== 'noise') stdoutBuf += line + '\n';
       });
     } catch (e) {
       const msg = String(e instanceof Error ? e.message : e);
@@ -787,6 +809,7 @@ async function runWorkerAttempt(
     }
 
     store.updateMeta(id, { state: 'running', pid: proc.pid });
+    if (proc.pid) startGuardian(process.pid, proc.pid, path.dirname(store.eventsPath(id)));
 
     const checkpointer = new Checkpointer({
       checkpointMs: cfg.defaults.checkpointSeconds * 1000,
@@ -797,18 +820,30 @@ async function runWorkerAttempt(
       getLastEventTs: () => lastEventTs,
       onKill: (reason, diagnosis) => {
         if (killInfo === null) killInfo = { reason, diagnosis };
-        void killTree(proc.pid);
+        killing = killTree(proc.pid);
       },
     });
     checkpointer.start();
+    const stopSignals: NodeJS.Signals[] = ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGBREAK'];
+    const onStop = (signal: NodeJS.Signals): void => {
+      if (!killInfo) killInfo = { reason: 'manual-kill', diagnosis: `delegator was stopped (${signal})` };
+      killing = killTree(proc.pid);
+    };
+    for (const signal of stopSignals) process.on(signal, onStop);
     try {
       const res = await proc.wait();
       checkpointer.stop();
+      if (killing) await killing;
+      if (!killInfo && store.killRequested(id)) {
+        killInfo = { reason: 'manual-kill', diagnosis: 'killed manually (dlg kill)' };
+      }
       return { ok: true, exitCode: res.exitCode, events, stdoutBuf, iterations, killInfo };
     } catch (e) {
       checkpointer.stop();
       const msg = String(e instanceof Error ? e.message : e);
       return { ok: false, msg, isEnoent: msg.includes('ENOENT') };
+    } finally {
+      for (const signal of stopSignals) process.off(signal, onStop);
     }
   };
 
@@ -895,7 +930,7 @@ async function runWorkerAttempt(
   const verification = dirty
     ? skippedAll('dirty review snapshot — verification disabled')
     : patch.trim()
-    ? runVerification(cfg.verify, worktree)
+    ? runVerification(cfg.verify, worktree, path.dirname(store.eventsPath(id)))
     : skippedAll('no patch produced — nothing to verify');
   const verifyFailed = [verification.build, verification.test, verification.lint]
     .some((c) => c.status === 'failed');
@@ -904,7 +939,7 @@ async function runWorkerAttempt(
   }
 
   const usage = runtime.finalUsage(events);
-  const workerSummary = runtime.finalSummary(tailOf(stdoutBuf, 8000), events);
+  const workerSummary = runtime.finalSummary(stdoutBuf, events);
 
   const ki = killInfo;
   const retrySuffix = retries > 0 ? ` after ${retries} retr${retries === 1 ? 'y' : 'ies'}` : '';
@@ -912,6 +947,7 @@ async function runWorkerAttempt(
   let stopReason: string;
   if (ki) {
     if (ki.reason === 'timeout') status = 'killed-timeout';
+    else if (ki.reason === 'manual-kill') status = 'killed-manual';
     else status = 'killed-no-progress';
     stopReason = ki.diagnosis;
     errors.push({ type: ki.reason, message: ki.diagnosis });
@@ -930,8 +966,8 @@ async function runWorkerAttempt(
   } else if (exitCode !== 0) {
     status = 'failed';
     stopReason = 'worker exited with code ' + String(exitCode);
-    const stderrTail = events.filter((e) => e.stream === 'stderr').slice(-5).map((e) => e.raw).join('\n');
-    errors.push({ type: 'worker-crash', message: stopReason, detail: stderrTail });
+    const stderr = events.filter((e) => e.stream === 'stderr').map((e) => e.raw).join('\n');
+    errors.push({ type: 'worker-crash', message: stopReason, detail: stderr });
   } else if (verifyFailed) {
     status = 'partial';
     stopReason = 'worker finished but verification failed';
@@ -1018,8 +1054,10 @@ async function runWorkerAttempt(
     status,
     stopReason,
     errors,
+    externalLinks,
     verification,
     summary: ki ? ki.diagnosis + '\n---\nlast worker output:\n' + workerSummary : workerSummary,
+    messages: runtime.messages ? runtime.messages(events) : workerMessages(events),
     wallClockMs: Date.now() - attemptStart,
     ...(usage.tokens ? { tokens: usage.tokens } : {}),
     iterations: usage.iterations ?? (iterations > 0 ? iterations : undefined),
@@ -1071,7 +1109,7 @@ function finalizeAttempt(
       } catch (e) {
         errors.push({
           type: 'patch-conflict',
-          message: baseCommit === 'no-git' ? 'git apply failed' : 'git apply --3way failed',
+          message: 'git apply failed',
           detail: String(e),
         });
       }
@@ -1103,9 +1141,13 @@ function finalizeAttempt(
   const finalErrors: ErrorEntry[] = cleanupWarning
     ? [...errors, { type: 'internal', message: cleanupWarning }]
     : errors;
+  for (const entry of outcome.externalLinks) {
+    finalErrors.push({ type: 'internal', message: 'dependency link points outside the repository: ' + entry });
+  }
 
   return finalize(id, outcome.status, resolved.workerId, resolved.worker.model, normalizeRuntimeId(resolved.worker.runtime), {
     summary: outcome.summary,
+    messages: outcome.messages,
     stopReason: outcome.stopReason,
     errors: finalErrors,
     verification: outcome.verification,
@@ -1126,6 +1168,7 @@ function finalizeAttempt(
 
 interface FinalizeExtras {
   summary: string;
+  messages?: string[];
   stopReason: string;
   errors: ErrorEntry[];
   verification: VerificationResult;
@@ -1159,6 +1202,7 @@ function finalize(
     model,
     runtime,
     summary: x.summary,
+    ...(x.messages ? { messages: x.messages } : {}),
     changes: {
       diffStat: x.diffStat ?? '',
       filesTouched: x.filesTouched ?? [],

@@ -2,7 +2,7 @@
 name: delegator
 description: Dispatch well-specified coding tasks to a separate-pool worker via the delegator CLI (dlg) instead of burning your own tokens. Use when the user says "delegator", "delegate this", "hand it to a worker", asks to save tokens on a mechanical or standard coding task, or a well-specified task needs no conversation context. Do not use for trivial one-off edits, tasks needing conversation context, or security-sensitive code.
 metadata:
-  delegator-skill-version: "2026-07-27T00:00:00Z"
+  delegator-skill-version: "2026-09-22T21:42:38Z"
 ---
 
 # delegator — for a Codex orchestrator
@@ -158,12 +158,29 @@ Definition of done / Output / Forbidden) still wins. **In a review brief, ask fo
 confidence and severity and filter them yourself** — current models obey "only high-severity" or "be
 conservative" literally, investigating as thoroughly as ever and then withholding what they judge below
 the bar, so you never learn what was dropped. Naming an out-of-scope file or subsystem is fine; filtering
-by importance is what costs you findings. On the envelope: `completed` → review
-`patch.diff` then `dlg apply`; `partial`/`requires-review` → work may be finished,
-review before re-running; `killed-*` → read `stopReason`, inspect logs/result, then apply partial
-work or re-dispatch;
-`rejected` → inspect `stopReason` and `errors`; do not assume unconfigured. `failed` → one retry on a fallback, then
-escalate. Trust the envelope's verification block, not the worker's claims.
+by importance is what costs you findings. On the envelope — nothing in it is cut: `events.jsonl` holds every worker line
+complete (its first `spawn:` line is the exact worker command line, an API key shows as `<secret>`),
+`messages` lists every assistant message of the final attempt in order (`summary` is only the last
+one, or the whole output when the runtime has no structured final message), `errors[].detail` has the
+full error text and all stderr, `verification.<step>.outputFile` is the full build/test/lint log
+(`outputTail` is a 2000-character preview). `completed` → review `patch.diff` then `dlg apply`
+(working files only, the git index is never touched; an inexact patch is refused as `patch-conflict`;
+the work area had its own full `node_modules` copy, so a worker's `npm ci` cannot touch the project);
+`partial`/`requires-review` → work may be finished, review before re-running;
+`killed-timeout`/`killed-no-progress` → read `stopReason` and `messages`, apply partial work or
+re-dispatch; `killed-manual` → you stopped it, decide afresh; `rejected` → inspect `stopReason` and
+`errors`; `failed` → one retry on a fallback, then escalate. Trust the envelope's verification block,
+not the worker's claims.
+
+**Stopping a run.** `dlg kill <id>` ends it as `killed-manual` (partial patch kept, nothing retried)
+and reports `terminated: true|false` (false = exit 1); on a finished run it sends no signal and says
+so. Ctrl-C / SIGTERM on `dlg run` does the same. A hard kill of `dlg` (End task, `taskkill /F`,
+`kill -9`) is covered by the run's guardian — a separate `node` process (command line contains
+`dist/guardian.js`) that kills only this run's worker tree when `dlg` vanishes and writes
+`kill-request.json` with reason `owner-died`; a power loss or reboot kills it too, then nothing runs,
+`dlg status` may still say `running` until the orphan is closed, and `dlg kill` reports
+`terminated: false`. `dlg clean --worktrees` leaves runs in progress alone; finished runs are never
+deleted on their own (`keepRuns: 0` by default).
 
 **Filing a bug (optional):** if the user wants to report a failure, collect facts only — **don't
 narrate the logs** — into a paste-ready block for https://github.com/rizias/delegator/issues:

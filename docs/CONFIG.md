@@ -375,7 +375,7 @@ Accepted compatibility/operations fields in the zod schema:
 | Field | Status |
 |---|---|
 | `isolation` | Tolerated input field; current shipped isolation is worktree-based. |
-| `keepRuns` | How many finished-run receipts (envelope + `patch.diff` + logs — light, KB each) are kept per project; oldest pruned. |
+| `keepRuns` | How many finished-run receipts (envelope + `patch.diff` + logs) are kept per project, oldest pruned. Default `0`: keep every run, nothing is deleted on its own; remove runs yourself with `dlg clean`. |
 | `worktreeRetention` | Fate of a run's heavy git checkout (often 100s of MB). A non-empty extracted patch is kept as `patch.diff`, so `dlg apply` works when that file exists. `keep-unfinished` (default): drop it for completed runs, keep it for killed/failed/partial so their work stays recoverable. `on-finish`: always drop when the run ends. `keep`: never auto-drop (only `keepRuns` prunes it). Reclaim existing piles with `dlg clean --worktrees`. |
 | `queueTimeoutSeconds` | Queue wait timeout. |
 | `queuePollSeconds` | Queue poll interval. |

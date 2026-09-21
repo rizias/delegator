@@ -3,7 +3,7 @@ import type { ParserPreset } from './registry.js';
 
 export const claudeStreamJsonParser: ParserPreset = {
   parseLine(line: string, stream: 'stdout' | 'stderr'): WorkerEvent {
-    const raw = line.length > 4000 ? line.slice(0, 4000) : line;
+    const raw = line;
 
     if (stream === 'stderr') {
       const kind: WorkerEvent['kind'] =
@@ -72,8 +72,8 @@ export const claudeStreamJsonParser: ParserPreset = {
             };
           }
         }
-        // Capture the final answer and error diagnostics from the FULL line now — `raw` is
-        // truncated for the log, so finalSummary must not re-parse it (see finalSummary/tokens).
+        // Capture the final answer and error diagnostics from the FULL line now so later steps
+        // read parsed values instead of re-parsing the line (see finalSummary/tokens).
         const rawResult = obj['result'];
         const resultText = typeof rawResult === 'string' ? rawResult : undefined;
         const isError = obj['is_error'] === true ? true : undefined;
@@ -102,8 +102,8 @@ export const claudeStreamJsonParser: ParserPreset = {
     for (let i = events.length - 1; i >= 0; i--) {
       const ev = events[i]!;
       if (ev.kind === 'result') {
-        // Read the fields captured at parse time from the FULL line — never re-parse `ev.raw`,
-        // which is truncated to 4000 chars and is invalid JSON for a long answer.
+        // Read fields captured at parse time from the FULL line, so finalSummary uses parsed
+        // values instead of re-parsing the line.
         if (typeof ev.resultText === 'string' && ev.resultText.trim() !== '') return ev.resultText;
         if (ev.isError === true) {
           const subtype = ev.subtype ?? 'error';
@@ -119,15 +119,21 @@ export const claudeStreamJsonParser: ParserPreset = {
     if (assistant) return assistant;
     const lines = stdoutTail.split('\n');
     const nonEmpty = lines.filter(l => l.trim().length > 0);
-    return nonEmpty.slice(-30).join('\n');
+    return nonEmpty.join('\n');
+  },
+
+  messages(events: WorkerEvent[]): string[] {
+    return events
+      .filter((ev) => ev.kind === 'turn' && typeof ev.text === 'string' && ev.text.trim().length > 0)
+      .map((ev) => ev.text as string);
   },
 
   finalUsage(events: WorkerEvent[]): { tokens?: TokenUsage; iterations?: number } {
     for (let i = events.length - 1; i >= 0; i--) {
       const ev = events[i]!;
       if (ev.kind === 'result') {
-        // Read the tokens and iteration count captured at parse time from the FULL line — never
-        // re-parse ev.raw, which is truncated to 4000 chars (see parseLine / finalSummary).
+        // Read tokens and iteration count captured at parse time from the FULL line, so finalUsage
+        // uses parsed values instead of re-parsing the line (see parseLine / finalSummary).
         return { tokens: ev.tokens, iterations: ev.iterations };
       }
     }
@@ -151,11 +157,11 @@ export function lastAssistantText(events: WorkerEvent[]): string {
   for (let i = events.length - 1; i >= 0; i--) {
     if (events[i]!.kind !== 'turn') continue;
     const captured = events[i]!.text;
-    if (captured) return captured.slice(0, 4000);
+    if (captured) return captured;
     try {
       const parsed = JSON.parse(events[i]!.raw) as Record<string, unknown>;
       const text = extractAssistantText(parsed);
-      if (text) return text.slice(0, 4000);
+      if (text) return text;
     } catch {
       // keep scanning
     }
@@ -164,7 +170,7 @@ export function lastAssistantText(events: WorkerEvent[]): string {
   // the only human-readable explanation of why claude stopped — surface it in the summary.
   for (let i = events.length - 1; i >= 0; i--) {
     const ev = events[i]!;
-    if (ev.synthetic && ev.text) return ev.text.slice(0, 4000);
+    if (ev.synthetic && ev.text) return ev.text;
   }
   return '';
 }

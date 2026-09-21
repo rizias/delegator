@@ -61,7 +61,7 @@ export function binaryOnPath(name: string): boolean {
   const cached = _binaryCache.get(name);
   if (cached !== undefined) return cached;
   const cmd = process.platform === 'win32' ? 'where' : 'which';
-  const result = spawnSync(cmd, [name], { encoding: 'utf8' });
+  const result = spawnSync(cmd, [name], { encoding: 'utf8', windowsHide: true });
   const found = result.status === 0;
   _binaryCache.set(name, found);
   return found;
@@ -409,7 +409,7 @@ function buildFallbackChain(
   const seen = new Set<string>();
   const queue = [head];
 
-  while (queue.length > 0 && candidates.length < 12) {
+  while (queue.length > 0) {
     const handle = queue.shift()!;
     const worker = resolveWorkerHandle(handle, cfg);
     if (worker === undefined) continue;

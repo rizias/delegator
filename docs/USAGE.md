@@ -110,6 +110,7 @@ either way, so `dlg apply <id>` can apply it regardless.
 | `requires-review` | Patch exists; verification not trustworthy (judge-tampered) | Yes |
 | `failed` | No usable patch, or a hard error | Yes |
 | `killed-timeout` / `killed-no-progress` | Killed by a control bound | Yes |
+| `killed-manual` | You stopped it with `dlg kill`; the partial patch is kept, nothing is retried | Yes |
 | `rejected` | Terminal result before completion | May be kept if work already started |
 
 ## Run statistics

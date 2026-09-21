@@ -131,6 +131,7 @@ export function descriptorToAdapter(
     parseLine: parser.parseLine,
     finalSummary: parser.finalSummary,
     finalUsage: parser.finalUsage,
+    ...(parser.messages ? { messages: parser.messages } : {}),
     ...(parser.classifyExit ? { classifyExit: parser.classifyExit } : {}),
     ...(parser.assessSandbox ? { assessSandbox: parser.assessSandbox } : {}),
   };

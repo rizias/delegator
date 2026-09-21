@@ -230,3 +230,14 @@ test('claude tools precedence uses cli then worker/model then tier then defaults
   const argsWithDefaults = adapter.buildSpawn(defaultsCtx).args;
   assert.equal(argsWithDefaults[argsWithDefaults.indexOf('--allowedTools') + 1], 'Default');
 });
+
+test('a fallback chain longer than 12 workers is followed to its end', () => {
+  const names = Array.from({ length: 15 }, (_, i) => 'm' + i);
+  const models = names.map((n, i) => `      ${n}: ${i + 1 < names.length ? `{ fallback: p/${names[i + 1]} }` : '{}'}`);
+  const cfg = loadYaml(baseYaml([
+    'providers:', '  p:', '    protocol: openai', '    auth: none', '    models:',
+    ...models,
+    'workers: {}', 'tiers: {}',
+  ]));
+  assert.deepEqual(candidateIds(resolveRunPlan(cfg, { workerId: 'p/m0' })), names.map((n) => 'p/' + n));
+});

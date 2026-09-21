@@ -2,17 +2,19 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { configHome, ensureDir, pristineDir, tailOf, workspaceDir, worktreeDir } from './paths.js';
+import { depsPathspec } from './deps.js';
+import { configHome, ensureDir, pristineDir, workspaceDir, worktreeDir } from './paths.js';
 
 function runGit(args: string[], cwd: string): string {
   const result = spawnSync('git', args, {
     cwd,
     encoding: 'utf8',
     maxBuffer: 64 * 1024 * 1024,
+    windowsHide: true,
   });
   if (result.status !== 0) {
     const stderr = result.stderr ?? '';
-    throw new Error(`git ${args[0]} failed: ${tailOf(stderr, 500)}`);
+    throw new Error(`git ${args[0]} failed: ${stderr}`);
   }
   return result.stdout ?? '';
 }
@@ -22,10 +24,11 @@ function runGitNoIndex(args: string[], cwd: string): string {
     cwd,
     encoding: 'utf8',
     maxBuffer: 64 * 1024 * 1024,
+    windowsHide: true,
   });
   if (result.status !== 0 && result.status !== 1) {
     const stderr = result.stderr ?? '';
-    throw new Error(`git ${args[0]} failed: ${tailOf(stderr, 500)}`);
+    throw new Error(`git ${args[0]} failed: ${stderr}`);
   }
   return result.stdout ?? '';
 }
@@ -61,9 +64,8 @@ export function createWorktree(
 ): { dir: string; baseCommit: string } {
   const dir = worktreeDir(repo, runId);
   ensureDir(path.dirname(dir));
-  runGit(['worktree', 'add', '--detach', dir, 'HEAD'], repo);
-  linkNodeModules(repo, dir);
   const baseCommit = currentCommit(repo);
+  runGit(['worktree', 'add', '--detach', dir, baseCommit], repo);
   return { dir, baseCommit };
 }
 
@@ -111,25 +113,6 @@ export function createDirtySnapshot(
   return { dir, baseCommit: 'dirty' };
 }
 
-/** Make the repo's installed deps available in a fresh worktree so verify commands (`npm test`,
- *  etc.) can actually run there. `node_modules` is gitignored → absent from a `git worktree`; we
- *  LINK (junction on Windows, symlink on POSIX) the main repo's copy. Teardown (removeWorktree)
- *  scrubs every junction/symlink first and never follows one, so removing a worktree can never touch
- *  the real node_modules. Best-effort: if linking fails, verify may skip/fail — never crash setup. */
-function linkNodeModules(repo: string, worktree: string): void {
-  try {
-    // MUST be absolute: a junction with a relative target is resolved relative to the LINK's own
-    // directory (the worktree), which would make node_modules point at itself. (repo can arrive as
-    // ".", e.g. `dlg run --cwd .`.)
-    const src = path.resolve(repo, 'node_modules');
-    const dest = path.resolve(worktree, 'node_modules');
-    if (!fs.existsSync(src) || fs.existsSync(dest)) return;
-    fs.symlinkSync(src, dest, process.platform === 'win32' ? 'junction' : 'dir');
-  } catch {
-    // best-effort
-  }
-}
-
 /** Remove a single reparse point (Windows junction / dir-symlink / POSIX symlink) AS a link, never
  *  following it to its target. A junction / dir-symlink is removed with rmdir; a file symlink with
  *  unlink — we try both. Best-effort: a stray link left behind is harmless; following one is not. */
@@ -170,9 +153,10 @@ function scrubReparsePoints(dir: string): void {
 
 export function diffHash(wt: string): string {
   try {
-    const status = runGit(['status', '--porcelain'], wt);
-    const unstaged = runGit(['diff'], wt);
-    const staged = runGit(['diff', '--cached'], wt); // staged edits are invisible to plain `git diff`
+    const pathspec = depsPathspec(wt);
+    const status = runGit(['status', '--porcelain', '--', '.', ...pathspec], wt);
+    const unstaged = runGit(['diff', '--', '.', ...pathspec], wt);
+    const staged = runGit(['diff', '--cached', '--', '.', ...pathspec], wt);
     const h = createHash('sha1')
       .update(status).update('\0')
       .update(unstaged).update('\0')
@@ -180,7 +164,7 @@ export function diffHash(wt: string): string {
     // `status --porcelain` lists untracked files by NAME only — a worker editing an untracked
     // file's content (same name) would otherwise look idle and trip a false no-progress kill.
     // Fold in each untracked file's size+mtime (cheap, no full read) so edits register.
-    const others = runGit(['ls-files', '--others', '--exclude-standard', '-z'], wt).split('\0').filter(Boolean);
+    const others = runGit(['ls-files', '--others', '--exclude-standard', '-z', '--', '.', ...pathspec], wt).split('\0').filter(Boolean);
     for (const f of others) {
       try {
         const st = fs.statSync(path.join(wt, f));
@@ -201,16 +185,17 @@ export function extractPatch(wt: string): {
   diffStat: string;
   filesTouched: string[];
 } {
-  runGit(['add', '-A'], wt);
-  const patch = runGit(['diff', '--cached', '--binary', 'HEAD'], wt);
-  const rawStat = runGit(['diff', '--cached', '--stat', 'HEAD'], wt);
+  const pathspec = depsPathspec(wt);
+  runGit(['add', '-A', '--', '.', ...pathspec], wt);
+  const patch = runGit(['diff', '--cached', '--binary', 'HEAD', '--', '.', ...pathspec], wt);
+  const rawStat = runGit(['diff', '--cached', '--stat', 'HEAD', '--', '.', ...pathspec], wt);
   const statLines = rawStat
     .split(/\r?\n/)
     .filter((l) => l.trim().length > 0);
   const diffStat = statLines.length > 0
     ? statLines[statLines.length - 1]!.trim()
     : '';
-  const nameOnly = runGit(['diff', '--cached', '--name-only', 'HEAD'], wt);
+  const nameOnly = runGit(['diff', '--cached', '--name-only', 'HEAD', '--', '.', ...pathspec], wt);
   const filesTouched = nameOnly
     .split(/\r?\n/)
     .filter((l) => l.trim().length > 0);
@@ -430,8 +415,7 @@ export function removeWorkspace(pristine: string, workspace: string): void {
 }
 
 export function applyPatch(repo: string, patchFile: string): void {
-  // Let the error propagate — caller wraps as patch-conflict
-  runGit(['apply', '--3way', patchFile], repo);
+  runGit(['apply', patchFile], repo);
 }
 
 export function applyWorkspacePatch(dir: string, patchFile: string): void {

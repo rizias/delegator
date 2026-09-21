@@ -105,3 +105,18 @@ test('executeRun: skipPrune lets fan-out callers gather sibling results before r
     assert.equal(fs.existsSync(path.dirname(second.logsPath)), true, 'second sibling survives deferred prune');
   }
 });
+
+test('executeRun: keepRuns 0 deletes nothing, however many runs finish', async () => {
+  const repo = makeRepo();
+  const envs = [];
+  for (let i = 0; i < 3; i++) {
+    envs.push(await executeRun(
+      { workerId: 'echoer', brief: 'write one file', cwd: repo, policy: 'review' },
+      baseConfig(0),
+    ));
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  for (const env of envs) {
+    assert.equal(fs.existsSync(path.dirname(env.logsPath)), true, `${env.runId} is kept`);
+  }
+});

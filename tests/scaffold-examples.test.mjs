@@ -81,7 +81,7 @@ test('scaffold providers.yaml is an EMPTY registry that loads cleanly with no de
   assert.equal(cfg.defaults.checkpointSeconds, 90);
   assert.equal(cfg.defaults.stallSeconds, 300);
   assert.equal(cfg.defaults.silenceKillSeconds, 600);
-  assert.equal(cfg.defaults.keepRuns, 30);
+  assert.equal(cfg.defaults.keepRuns, 0);
   assert.equal(cfg.defaults.worktreeRetention, 'keep-unfinished');
   assert.equal(cfg.defaults.retries.rateLimit, 3);
   assert.equal(cfg.defaults.retries.server, 2);

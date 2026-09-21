@@ -195,6 +195,9 @@ function printEnvelope(env: Envelope): void {
   console.log(`stop reason: ${env.stopReason}`);
   console.log('summary:');
   console.log(env.summary.split('\n').map((l) => '  ' + l).join('\n'));
+  if (env.messages && env.messages.length > 1) {
+    console.log(`worker messages: ${env.messages.length} - all of them are in "dlg result ${env.runId} --json" under "messages"`);
+  }
   if (env.changes.patchFile && !env.changes.applied) console.log(`next: dlg apply ${env.runId}`);
 }
 
@@ -807,11 +810,21 @@ defineCommand('kill <id>')
     try {
       store.setRunsProject(opts.cwd);
       const meta = store.readMeta(id);
+      if (meta.state === 'done') {
+        emit({ runId: id, alreadyFinished: true, signalSent: false }, () => {
+          console.log(`run ${id} already finished - nothing to kill`);
+        }, opts.json);
+        return;
+      }
       if (!meta.pid) { console.error(`run ${id}: no pid recorded`); process.exit(1); }
-      await killTree(meta.pid);
-      emit({ runId: id, pid: meta.pid, signalSent: true }, () => {
-        console.log(`kill signal sent to ${id} (pid ${meta.pid})`);
+      store.requestKill(id);
+      const { terminated } = await killTree(meta.pid);
+      emit({ runId: id, pid: meta.pid, signalSent: true, terminated }, () => {
+        console.log(terminated
+          ? `killed ${id} (pid ${meta.pid})`
+          : `kill signal sent to ${id} (pid ${meta.pid}) but the process did not terminate`);
       }, opts.json);
+      if (!terminated) process.exit(1);
     } catch (e) { fail(e); }
   });
 
@@ -1000,7 +1013,7 @@ defineCommand('gain')
 defineCommand('clean [id]')
   .description('reclaim run disk: drop heavy worktrees and/or whole run dirs, prune stale git worktree entries')
   .option('--all', 'remove every finished (done) run entirely, receipts included')
-  .option('--worktrees', 'free disk: drop the heavy checkouts of ALL runs (any state) but keep receipts so gain/result/apply still work')
+  .option('--worktrees', 'free disk: drop the heavy checkouts of every run that is not in progress, keeping receipts so gain/result/apply still work')
   .action((id: string | undefined, opts: { all?: boolean; worktrees?: boolean; json?: boolean }) => {
     try {
       if (!id && !opts.all && !opts.worktrees) {
@@ -1009,8 +1022,9 @@ defineCommand('clean [id]')
       }
       if (opts.worktrees) {
         const r = store.reapWorktrees();
-        emit({ runId: id, dropped: r.dropped, freedMB: Math.round(r.freedBytes / 1048576), receiptsKept: true }, () => {
+        emit({ runId: id, dropped: r.dropped, freedMB: Math.round(r.freedBytes / 1048576), skippedActive: r.skippedActive, receiptsKept: true }, () => {
           console.log(`dropped ${r.dropped} heavy dir(s); freed ~${Math.round(r.freedBytes / 1048576)} MB; receipts kept`);
+          if (r.skippedActive > 0) console.log(`left alone: ${r.skippedActive} run(s) still in progress`);
         }, opts.json);
         return;
       }

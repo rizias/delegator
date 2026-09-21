@@ -1,5 +1,5 @@
 import { spawnSync, spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import type { SpawnSpec } from './types.js';
 
@@ -9,7 +9,7 @@ const binaryCache = new Map<string, string | null>();
 export function resolveBinary(name: string): string | null {
   if (binaryCache.has(name)) return binaryCache.get(name)!;
   const cmd = process.platform === 'win32' ? 'where' : 'which';
-  const result = spawnSync(cmd, [name], { encoding: 'utf8' });
+  const result = spawnSync(cmd, [name], { encoding: 'utf8', windowsHide: true });
   const lines = result.status === 0
     ? result.stdout.split(/\r?\n/).map(l => l.trim()).filter(l => l.length > 0)
     : [];
@@ -80,6 +80,11 @@ export function workerEnv(
     for (const name of clearEnv ?? []) delete merged[name];
   }
   return merged;
+}
+
+export function describeSpawn(spec: SpawnSpec, secret?: string): string {
+  const args = secret ? spec.args.map((a) => a.split(secret).join('<secret>')) : spec.args;
+  return `spawn: ${[spec.command, ...args].join(' ')} (cwd: ${spec.cwd})`;
 }
 
 export function spawnStreaming(
@@ -181,12 +186,31 @@ export function spawnStreaming(
   return proc;
 }
 
-export async function killTree(pid: number): Promise<void> {
+function isZombie(pid: number): boolean {
+  if (process.platform !== 'linux') return false;
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+    return stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3) === 'Z';
+  } catch {
+    return false;
+  }
+}
+
+export function processAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return !isZombie(pid);
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+export async function killTree(pid: number): Promise<{ terminated: boolean }> {
   if (process.platform === 'win32') {
     // Graceful first, then forced
-    spawnSync('taskkill', ['/PID', String(pid), '/T'], { encoding: 'utf8' });
+    spawnSync('taskkill', ['/PID', String(pid), '/T'], { encoding: 'utf8', windowsHide: true });
     await new Promise<void>((r) => setTimeout(r, 3000));
-    spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { encoding: 'utf8' });
+    spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { encoding: 'utf8', windowsHide: true });
   } else {
     // POSIX: kill the entire process group (requires detached:true on spawn)
     const tryKill = (sig: NodeJS.Signals): void => {
@@ -210,4 +234,8 @@ export async function killTree(pid: number): Promise<void> {
     await new Promise<void>((r) => setTimeout(r, 5000));
     tryKill('SIGKILL');
   }
+  for (let i = 0; i < 20 && processAlive(pid); i++) {
+    await new Promise<void>((r) => setTimeout(r, 100));
+  }
+  return { terminated: !processAlive(pid) };
 }

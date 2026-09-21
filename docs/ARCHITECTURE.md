@@ -229,7 +229,55 @@ queued -> preparing -> running -> collecting -> verifying -> done
 `awaiting-approval` also exists in the state vocabulary but is never entered today — see §8.
 
 Terminal statuses include `completed`, `partial`, `requires-review`, `failed`, `killed-timeout`,
-`killed-no-progress`, and `rejected`.
+`killed-no-progress`, `killed-manual`, and `rejected`.
+
+**Trace fidelity.** `events.jsonl` holds every line the worker wrote, each one complete: delegator
+never shortens a line and never drops an event, neither in the file nor in the in-memory list the run
+is judged from. The summary, token usage, failure classification and the sandbox check are computed
+over all of the run's events. (Measured: the largest observed run — 29 214 events, 6.2 MB on disk —
+costs 9.7 MB of memory held in full.)
+
+The same rule covers everything derived from a run. Each verification command's complete output is
+written to `verify-build.log` / `verify-test.log` / `verify-lint.log` in the run directory; the
+envelope names that file in `outputFile` and keeps `outputTail` only as a 2000-character preview of
+it, and a verify command is never killed for printing too much. An error entry's `detail` carries the
+complete provider or worker error text, and a worker crash carries all of the worker's stderr. A
+model's fallback chain is followed to its end, however long it is. When a parser has no structured
+final message to report, the summary is the worker's whole standard output, not its last lines. A
+failed git command reports its complete error output. Finished runs are never deleted on their own:
+retention prunes only when `keepRuns` is set to a positive number. Failure classification reads the
+run's whole output, not a tail of it.
+
+**Worker messages.** Besides `summary` (the final message), the envelope carries `messages`: every
+assistant message the worker produced during the final attempt, complete and in order — so a run
+stopped by its budget or by `dlg kill` still hands over everything the worker had already said. A
+runtime whose stream has no message boundaries (grok, opencode, generic lines) yields its text as it
+arrived: one entry per uninterrupted stretch of text.
+
+**Manual kill.** `dlg kill <runId>` first records the kill request in the run's directory and only
+then terminates the worker's process tree, so the runner reports the run as `killed-manual` (never
+as a worker crash), keeps the partial patch, and neither retries nor falls over to another worker.
+On a run that has already finished, `dlg kill` sends no signal and says so. After killing, it checks
+that the worker process is really gone and reports `terminated: true` or `false`; `false` exits 1.
+
+**Interrupt.** When the delegator process itself is asked to stop while a worker is running — Ctrl-C,
+Ctrl-Break, `SIGTERM` or `SIGHUP` — it terminates the worker's process tree, keeps the partial
+patch, and ends the run as `killed-manual` with the signal named in `stopReason`; nothing is retried.
+This covers a stop the process can observe.
+
+**Guardian.** A hard kill of the delegator process (Task Manager "End task", `taskkill /F`,
+`kill -9`) runs no handler, and on Windows a worker started through a `.cmd` shim outlives it
+(measured). So every worker spawn gets a guardian: a small separate `node` process that knows only
+this run's delegator pid and this run's worker pid, checks twice a second that the delegator is
+alive, and when it is gone kills the worker's process tree — on Windows including the descendants
+of an already-dead shell — and records `kill-request.json` with reason `owner-died`. It exits on its
+own when the worker exits. It never touches any other run, session or council member. If the
+delegator and its guardian are killed together, the worker survives.
+
+**Spawn record.** Every worker spawn is recorded in `events.jsonl` as a `system` event
+`spawn: <command> <args…> (cwd: <dir>)`, written before the process starts and repeated on each
+retry. The value substituted for `{{secret}}` appears as `<secret>`; every other argument is written
+verbatim.
 
 **Finalization guarantee.** Once the run record exists, it always reaches a terminal state. Any
 unexpected throw is recorded as a terminal `rejected` envelope rather than leaving the run stranded
@@ -240,10 +288,8 @@ candidate, not a crash.
 **Orphan reaping.** Every run is stamped with its owning delegator process id at creation. If that
 process exits before the run finishes (crash, Ctrl-C, a killed `dlg council` parent), the next run
 listing (`dlg status`) closes the run as `failed` (reason: orphaned), so a dead process never leaves
-a run stuck in a non-terminal state. Known limitation: reaping closes the run *record* only. A
-spawned worker that outlived its owner is deliberately **not** killed — liveness here is judged by
-PID, and a recycled (or zero) PID would mean signalling an unrelated process. Reclaiming such a
-worker safely needs process-birth identity and is not implemented.
+a run stuck in a non-terminal state. Reaping closes the run *record* only; stopping a worker that
+outlived its owner is the guardian's job (above).
 
 ### Council fan-out
 
@@ -277,7 +323,10 @@ A spawned run works in an isolated copy of the target directory, never in the us
 - a **copied workspace** plus a `pristine` baseline when it is not; the patch is the diff between the
   two.
 
-`dlg apply` is the path back to the user's tree. A `direct-api` run is one HTTP call with no work
+`dlg apply` is the path back to the user's tree. It applies the saved patch to the working tree only
+and never touches the git index: nothing is staged, and whatever was staged stays staged. If the
+tree has moved so that the patch no longer applies exactly, apply changes nothing and reports
+`patch-conflict`. `dlg undo` reverses the same patch the same way. A `direct-api` run is one HTTP call with no work
 area and no patch.
 
 Verification is core-owned. Project config may declare:
@@ -299,6 +348,17 @@ is not an offline or network-sandbox guarantee.
 Codex sandbox handling fails closed: codex runs with `--sandbox workspace-write`, and structured
 file-change events are checked so paths outside the work area fail the run as isolation-unverified.
 The runtime adapter does not own this policy; it is core safety behavior.
+
+**Dependencies.** A git worktree has no `node_modules` (it is gitignored), so delegator gives the
+work area its own **full copy** of the repository root's `node_modules` — never a link to it. Nothing
+a worker or a verify command does inside the work area (`npm ci`, `rm -rf node_modules`, editing a
+dependency file) can reach the project's installation. Links inside `node_modules` that point within
+it are recreated to point within the copy; links that point into the repository are recreated to
+point at the same path inside the work area; a link that points outside the repository (a pnpm
+global store, `npm link`) is recreated as-is and named in a run warning. The copy is made before the
+worker starts; if it fails, the partial work area is removed and the run is `rejected` with the
+reason `dependency copy failed: <error>`. The copied `node_modules` never enters the patch. Only the
+repository root's `node_modules` is copied; nested `node_modules` of workspace packages are not.
 
 **Teardown safety.** Removing a work area must never follow a link out of it. Git-for-Windows
 `git worktree remove --force` walks junctions and symlinks — a linked or pnpm-materialized

@@ -20,7 +20,7 @@ test('claude parseLine parses tokens from the FULL result line (not the truncate
   assert.ok(resultLine.length > 4000, 'result line must be long enough to truncate');
   const ev = p.parseLine(resultLine, 'stdout');
   assert.equal(ev.kind, 'result');
-  assert.ok(ev.raw.length <= 4000, 'stored raw is truncated to 4000');
+  assert.equal(ev.raw, resultLine, 'stored raw is the complete line');
   assert.equal(ev.tokens?.input, 29429);
   assert.equal(ev.tokens?.output, 5072);
   assert.equal(ev.tokens?.total, 34501);

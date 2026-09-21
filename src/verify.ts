@@ -1,7 +1,11 @@
 import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
 import os from 'node:os';
+import path from 'node:path';
 
 import type { VerifySpec, VerifyCommand, VerificationResult, CmdResult } from './types.js';
+
+const PREVIEW_CHARS = 2000;
 
 /** Skipped with a human-readable reason — "skipped" alone reads as a bug. */
 export function skippedBecause(reason: string): CmdResult {
@@ -19,73 +23,58 @@ function resolveCommand(
   return spec.posix ?? spec.command;
 }
 
+function shellInvocation(cmd: string, shell?: string): { file: string; args: string[] } {
+  if (os.platform() !== 'win32') return { file: shell ?? 'sh', args: ['-c', cmd] };
+  const sh = shell ?? 'powershell';
+  const usePosix = !!shell && !/(?:^|[\\/])(?:pwsh|powershell)(?:\.exe)?$/i.test(sh);
+  return { file: sh, args: usePosix ? ['-c', cmd] : ['-NoProfile', '-Command', cmd] };
+}
+
 function runCmd(
   cmd: string,
   wt: string,
   timeoutMs: number,
+  logFile: string,
   shell?: string,
 ): CmdResult {
   const start = Date.now();
+  const { file, args } = shellInvocation(cmd, shell);
+  const fd = fs.openSync(logFile, 'w');
   let result: ReturnType<typeof spawnSync>;
-
-  if (os.platform() === 'win32') {
-    // Honor a configured shell on Windows too (was always powershell). powershell/pwsh take
-    // -Command; an explicit POSIX shell (bash/sh on Git-bash/WSL) takes -c.
-    const sh = shell ?? 'powershell';
-    const usePosix = !!shell && !/(?:^|[\\/])(?:pwsh|powershell)(?:\.exe)?$/i.test(sh);
-    result = spawnSync(sh, usePosix ? ['-c', cmd] : ['-NoProfile', '-Command', cmd], {
-      cwd: wt,
-      encoding: 'utf8',
-      timeout: timeoutMs,
-      maxBuffer: 16 * 1024 * 1024,
-    });
-  } else {
-    result = spawnSync(shell ?? 'sh', ['-c', cmd], {
-      cwd: wt,
-      encoding: 'utf8',
-      timeout: timeoutMs,
-      maxBuffer: 16 * 1024 * 1024,
-    });
+  try {
+    result = spawnSync(file, args, { cwd: wt, timeout: timeoutMs, stdio: ['ignore', fd, fd], windowsHide: true });
+  } finally {
+    fs.closeSync(fd);
   }
 
   const durationMs = Date.now() - start;
-  const combined = String(result.stdout ?? '') + String(result.stderr ?? '');
-  const outputTail =
-    combined.length > 2000
-      ? combined.slice(combined.length - 2000)
-      : combined;
-
+  const output = fs.readFileSync(logFile, 'utf8');
   const exitCode = result.status ?? (result.error ? 1 : 0);
-  const status: CmdResult['status'] = exitCode === 0 ? 'passed' : 'failed';
 
   return {
-    status,
+    status: exitCode === 0 ? 'passed' : 'failed',
     exitCode,
-    outputTail,
+    outputTail: output.length > PREVIEW_CHARS ? output.slice(output.length - PREVIEW_CHARS) : output,
+    outputFile: logFile,
     durationMs,
   };
 }
 
-const SKIPPED: CmdResult = { status: 'skipped' };
-
 export function runVerification(
   spec: VerifySpec | undefined,
   wt: string,
+  logDir: string,
 ): VerificationResult {
   const timeoutMs = spec?.timeoutMs ?? 300_000;
   const noConfig = skippedBecause(
     'no verify.* commands configured — add build/test/lint to .delegator.yaml to verify patches',
   );
 
-  function runStep(raw: string | VerifyCommand | undefined): CmdResult {
-    const cmd = resolveCommand(raw);
+  function runStep(step: 'build' | 'test' | 'lint'): CmdResult {
+    const cmd = resolveCommand(spec?.[step]);
     if (cmd === undefined) return noConfig;
-    return runCmd(cmd, wt, timeoutMs, spec?.shell);
+    return runCmd(cmd, wt, timeoutMs, path.join(logDir, `verify-${step}.log`), spec?.shell);
   }
 
-  const build = runStep(spec?.build);
-  const test = runStep(spec?.test);
-  const lint = runStep(spec?.lint);
-
-  return { build, test, lint };
+  return { build: runStep('build'), test: runStep('test'), lint: runStep('lint') };
 }

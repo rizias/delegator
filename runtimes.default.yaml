@@ -153,7 +153,11 @@ runtimes:
       - --permission-mode
       - bypassPermissions
       # Workers never spawn workers (delegator keeps orchestration depth at one).
+      # `--no-subagents` is ignored in `--prompt-file` mode (grok 1.0.34, verified);
+      # `--disallowed-tools Agent` is what actually removes sub-agent spawning.
       - --no-subagents
+      - --disallowed-tools
+      - Agent
     prompt:
       mode: file
     parser: builtin:grok-streaming-json-events

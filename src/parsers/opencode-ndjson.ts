@@ -3,7 +3,7 @@ import type { ParserPreset } from './registry.js';
 
 export const opencodeNdjsonParser: ParserPreset = {
   parseLine(line: string, stream: 'stdout' | 'stderr'): WorkerEvent {
-    const raw = line.length > 4000 ? line.slice(0, 4000) : line;
+    const raw = line;
 
     if (stream === 'stderr') {
       const kind: WorkerEvent['kind'] =
@@ -38,8 +38,8 @@ export const opencodeNdjsonParser: ParserPreset = {
       return { ts: Date.now(), stream, kind: 'usage', raw, tokens: tokensFromStepFinish(part) };
     }
     if (partType === 'text') {
-      // Capture the text from the FULL parsed part now — `raw` is truncated to 4000 chars below,
-      // and finalSummary must not re-parse a clipped line or a long final message is lost.
+      // Capture the text from the parsed part now so finalSummary later reads the parsed value
+      // instead of re-parsing the line.
       const text = part && typeof part['text'] === 'string' ? part['text'] : undefined;
       return { ts: Date.now(), stream, kind: 'output', raw, ...(text ? { text } : {}) };
     }
@@ -50,8 +50,7 @@ export const opencodeNdjsonParser: ParserPreset = {
     const texts: string[] = [];
     for (const ev of events) {
       if (ev.stream !== 'stdout') continue;
-      // Use ev.text (captured from the FULL line at parse time). Re-parsing the truncated ev.raw
-      // (textPartOf) drops a long final message — the same truncation bug fixed for codex.
+      // Use ev.text captured from the FULL line at parse time instead of re-parsing the line.
       if (ev.text) texts.push(ev.text);
     }
     const msg = texts.join('').trim();
@@ -61,7 +60,7 @@ export const opencodeNdjsonParser: ParserPreset = {
     if (lastTool) return lastTool;
 
     const lines = stdoutTail.split('\n').filter((l) => l.trim().length > 0);
-    return lines.slice(-30).join('\n');
+    return lines.join('\n');
   },
 
   finalUsage(events: WorkerEvent[]): { tokens?: TokenUsage; iterations?: number } {

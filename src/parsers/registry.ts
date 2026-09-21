@@ -12,6 +12,7 @@ export interface ParserPreset {
   parseLine(line: string, stream: 'stdout' | 'stderr'): WorkerEvent;
   finalSummary(stdoutTail: string, events: WorkerEvent[]): string;
   finalUsage(events: WorkerEvent[]): { tokens?: TokenUsage; iterations?: number };
+  messages?(events: WorkerEvent[]): string[];
   classifyExit?: WorkerRuntimeAdapter['classifyExit'];
   assessSandbox?: WorkerRuntimeAdapter['assessSandbox'];
 }
