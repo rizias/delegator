@@ -63,7 +63,7 @@ test('startup version check does not break a normal json command', () => {
   const out = execFileSync(process.execPath, ['dist/cli.js', 'status', '--json'], {
     cwd: root,
     encoding: 'utf8',
-    env: { ...process.env, DELEGATOR_HOME: home },
+    env: { ...process.env, CI: '1', DELEGATOR_HOME: home },
   });
   assert.deepEqual(JSON.parse(out), []);
 });

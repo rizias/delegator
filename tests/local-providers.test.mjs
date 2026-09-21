@@ -154,7 +154,7 @@ test('dlg providers output has no trust column', () => {
   const out = execFileSync(process.execPath, ['dist/cli.js', 'providers', '--cwd', home], {
     cwd: path.resolve('.'),
     encoding: 'utf8',
-    env: { ...process.env, DELEGATOR_HOME: home },
+    env: { ...process.env, CI: '1', DELEGATOR_HOME: home },
   });
   assert.match(out, /^w\s+available\s+api\s+qwen/m);
   assert.doesNotMatch(out, /\b(native|external-cloud|local)\b/);
