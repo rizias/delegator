@@ -34,7 +34,7 @@ your config:
 version: 1
 
 defaults:
-  model: anthropic/claude-opus-5
+  model: anthropic/claude-opus-5-5
   policy: review
   budget: { wallClock: 15m }
 
@@ -46,8 +46,8 @@ providers:
     protocol: anthropic
     auth: subscription
     models:
-      claude-opus-5:
-        fallback: openai/gpt-5.6-luna
+      claude-opus-5-5:
+        fallback: openai/gpt-6-luna
 ```
 
 Models live under providers and are addressed as `[runtime/]provider/model`. Routing fallback is a
@@ -60,10 +60,10 @@ providers:
     auth: api-key
     keyEnv: OPENAI_API_KEY
     models:
-      gpt-5.6-luna:
+      gpt-6-luna:
         fallback:
           - opencode/opencode/north-mini-code-free
-          - local/gpt-5.6-luna
+          - local/gpt-6-luna
 ```
 
 New docs, examples, and scaffolds use provider/model handles plus `defaults.model`. The older
@@ -87,7 +87,7 @@ providers:
       glm-5.2: {}
   openai-codex:
     models:
-      gpt-5.3-codex-spark:
+      gpt-6-astra:
         disabled: true        # one model parked, siblings stay live
 ```
 
@@ -187,7 +187,7 @@ Handle resolution is provider-greedy so slash-bearing model ids address directly
 ```text
 opencode/opencode/north-mini-code-free
 lmstudio/liquid/lfm2.5-1.2b
-pi/openai-codex/gpt-5.6-luna
+pi/openai-codex/gpt-6-luna
 grok/grok-4.5
 ```
 

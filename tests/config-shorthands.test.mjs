@@ -55,17 +55,17 @@ test('models list normalizes to a model map and remains resolvable as a provider
     '  openai:',
     '    protocol: openai',
     '    auth: api-key',
-    '    models: [gpt-5.6-luna, gpt-5-mini]',
+    '    models: [gpt-6-luna, gpt-5-mini]',
     'workers: {}',
     'tiers: {}',
     '',
   ].join('\n'));
 
-  assert.deepEqual(cfg.providers.openai.models, { 'gpt-5.6-luna': {}, 'gpt-5-mini': {} });
+  assert.deepEqual(cfg.providers.openai.models, { 'gpt-6-luna': {}, 'gpt-5-mini': {} });
   // The model declares no reasoningEffort, so it inherits the api runtime's effortLevels catalog.
-  assert.deepEqual(resolveWorkerHandle('openai/gpt-5.6-luna', cfg), {
+  assert.deepEqual(resolveWorkerHandle('openai/gpt-6-luna', cfg), {
     provider: 'openai',
-    model: 'gpt-5.6-luna',
+    model: 'gpt-6-luna',
     runtime: 'api',
     reasoningEffort: 'medium',
     reasoningEffortLevels: ['minimal', 'low', 'medium', 'high'],
@@ -99,9 +99,9 @@ test('runtimes block and modelCatalog descriptors load without wiring dispatch t
     '        parser: builtin:openai-models-list',
     '        itemsPath: data',
     '        idPath: id',
-    '    models: { gpt-5.6-luna: {} }',
+    '    models: { gpt-6-luna: {} }',
     'workers:',
-    '  gpt-via-codex: { runtime: codex, provider: openai, model: gpt-5.6-luna }',
+    '  gpt-via-codex: { runtime: codex, provider: openai, model: gpt-6-luna }',
     'tiers: {}',
     '',
   ].join('\n'));
@@ -124,18 +124,18 @@ test('tier chains accept declared worker ids and provider/model handles without 
     '  openai:',
     '    protocol: openai',
     '    auth: api-key',
-    '    models: [gpt-5.6-luna]',
+    '    models: [gpt-6-luna]',
     'workers:',
-    '  gpt-via-codex: { runtime: codex, provider: openai, model: gpt-5.6-luna }',
+    '  gpt-via-codex: { runtime: codex, provider: openai, model: gpt-6-luna }',
     'tiers:',
-    '  standard-code: { chain: [gpt-via-codex, openai/gpt-5.6-luna], fallback: auto }',
+    '  standard-code: { chain: [gpt-via-codex, openai/gpt-6-luna], fallback: auto }',
     '',
   ].join('\n'));
 
   assert.equal(cfg.warnings, undefined);
-  assert.deepEqual(resolveWorkerHandle('openai/gpt-5.6-luna', cfg), {
+  assert.deepEqual(resolveWorkerHandle('openai/gpt-6-luna', cfg), {
     provider: 'openai',
-    model: 'gpt-5.6-luna',
+    model: 'gpt-6-luna',
     runtime: 'openai-responses',
   });
 });
@@ -146,7 +146,7 @@ test('unresolved tier chain entries become load warnings, not config errors', ()
     'runtimes:',
     '  api-oneshot: { mode: direct-api, protocol: openai, auth: api-key, request: { method: POST, path: /responses }, output: { parser: builtin:openai-responses } }',
     'providers:',
-    '  openai: { protocol: openai, auth: api-key, models: [gpt-5.6-luna] }',
+    '  openai: { protocol: openai, auth: api-key, models: [gpt-6-luna] }',
     'workers: {}',
     'tiers:',
     '  standard-code: { chain: [missing-worker], fallback: auto }',
@@ -166,18 +166,18 @@ test('a bare provider/model handle inherits the provider per-model defaults', ()
     '    auth: subscription',
     '    defaultRuntime: codex',
     '    models:',
-    '      gpt-5.6-luna:',
+    '      gpt-6-luna:',
     '        reasoningEffort: high',
     '        contextWindow: 400000',
     '        budget: { wallClock: 25m }',
     '        card: { goodFor: [reasoning], notes: "flagship" }',
     'workers: {}',
     'tiers:',
-    '  reasoning-code: { chain: [openai-codex/gpt-5.6-luna], fallback: report }',
+    '  reasoning-code: { chain: [openai-codex/gpt-6-luna], fallback: report }',
     '',
   ].join('\n'));
 
-  const w = resolveWorkerHandle('openai-codex/gpt-5.6-luna', cfg);
+  const w = resolveWorkerHandle('openai-codex/gpt-6-luna', cfg);
   assert.equal(w.runtime, 'codex');
   assert.equal(w.reasoningEffort, 'high', 'handle must inherit reasoningEffort from the model');
   assert.equal(w.contextWindow, 400000, 'handle must inherit contextWindow');
@@ -340,14 +340,14 @@ test('the full config shape example loads cleanly', () => {
     '  gpt-via-codex:',
     '    runtime: codex',
     '    provider: openai',
-    '    model: gpt-5.6-luna',
+    '    model: gpt-6-luna',
     '    equip:',
     '      profile: inherit',
     '      tools: [Read, Edit, Write, Bash]',
     '',
     'tiers:',
     '  standard-code:',
-    '    chain: [gpt-via-codex, openai/gpt-5.6-luna]',
+    '    chain: [gpt-via-codex, openai/gpt-6-luna]',
     '    fallback: auto',
     '',
   ].join('\n'));
@@ -356,9 +356,9 @@ test('the full config shape example loads cleanly', () => {
   assert.equal(cfg.runtimes.codex.mode, 'command');
   assert.equal(cfg.providers.openai.apiKeyEnv, 'OPENAI_API_KEY');
   assert.deepEqual(cfg.providers.openai.models, {});
-  assert.deepEqual(resolveWorkerHandle('openai/gpt-5.6-luna', cfg), {
+  assert.deepEqual(resolveWorkerHandle('openai/gpt-6-luna', cfg), {
     provider: 'openai',
-    model: 'gpt-5.6-luna',
+    model: 'gpt-6-luna',
     runtime: 'openai-responses',
   });
 });

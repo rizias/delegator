@@ -57,7 +57,7 @@ providers:
     protocol: openai
     auth: subscription
     defaultRuntime: codex
-    models: { gpt-5.6-luna: {} }
+    models: { gpt-6-luna: {} }
 ```
 
 **API-key worker** — declare it and put the key in `secrets.yaml`:
@@ -96,7 +96,7 @@ The **provider** carries the credentials: an API key in `secrets.yaml`, or a CLI
 subscription. **The key belongs to the provider, not the runtime.**
 
 - `zai/glm-5.2` → the **claude** runtime, hitting z.ai's anthropic-compatible endpoint with your zai key.
-- `openai-codex/gpt-5.6-luna` → the **codex** CLI on your ChatGPT plan (its own login, no key).
+- `openai-codex/gpt-6-luna` → the **codex** CLI on your ChatGPT plan (its own login, no key).
 
 Because the key is per-provider, one upstream service can be wired through **several** runtimes — e.g.
 z.ai also exposes an OpenAI-compatible endpoint, so you can add a second provider that reuses the same key:
@@ -117,9 +117,9 @@ Give a task, a time budget (`--budget`, the only limit you set), and a reasoning
 ```bash
 dlg run -w zai/glm-5.2 --task "Add a --version flag to src/cli.ts" --budget 10m --effort medium
 # …or from a brief file:
-dlg run -w openai-codex/gpt-5.6-luna -f brief.md --budget 15m --effort high
+dlg run -w openai-codex/gpt-6-luna -f brief.md --budget 15m --effort high
 # …or review your UNCOMMITTED working tree instead of HEAD (review-only, no patch):
-dlg run -w openai-codex/gpt-5.6-luna --dirty -f brief.md
+dlg run -w openai-codex/gpt-6-luna --dirty -f brief.md
 ```
 
 For a CLI/agentic worker, Delegator isolates the work in a fresh git worktree, runs it bounded, verifies
@@ -143,7 +143,7 @@ For an open-ended question with no single right answer — a design decision, a 
 few DIFFERENT models in parallel and let them cross-check:
 
 ```bash
-dlg council -w openai-codex/gpt-5.6-luna,zai/glm-5.2,opencode/opencode/north-mini-code-free -m "Which retry strategy fits an unattended CLI?" --budget 10m
+dlg council -w openai-codex/gpt-6-luna,zai/glm-5.2,opencode/opencode/north-mini-code-free -m "Which retry strategy fits an unattended CLI?" --budget 10m
 ```
 
 You get every model's full answer plus a synthesis `bundle` to combine them yourself (a headless caller

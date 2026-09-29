@@ -110,19 +110,19 @@ test('initConfigHome creates providers.yaml and runtimes.yaml in the configured 
 test('examples/providers.example.yaml loads cleanly with default model handles and fallback chain', () => {
   const example = fs.readFileSync(path.resolve('examples/providers.example.yaml'), 'utf8');
   assertCleanFinalConfigLoads(example, {
-    defaultModel: 'anthropic/claude-opus-5',
-    fallbackHead: 'openai/gpt-5.6-luna',
-    fallbackChain: ['openai/gpt-5.6-luna', 'opencode/opencode/north-mini-code-free', 'local/gpt-5.6-luna'],
+    defaultModel: 'anthropic/claude-opus-5-5',
+    fallbackHead: 'openai/gpt-6-luna',
+    fallbackChain: ['openai/gpt-6-luna', 'opencode/opencode/north-mini-code-free', 'local/gpt-6-luna'],
     handles: {
-      'anthropic/claude-opus-5': { provider: 'anthropic', model: 'claude-opus-5', runtime: 'claude' },
-      'anthropic/claude-sonnet-5': { provider: 'anthropic', model: 'claude-sonnet-5', runtime: 'claude' },
+      'anthropic/claude-opus-5-5': { provider: 'anthropic', model: 'claude-opus-5-5', runtime: 'claude' },
+      'anthropic/claude-sonnet-5-5': { provider: 'anthropic', model: 'claude-sonnet-5-5', runtime: 'claude' },
       'anthropic/claude-haiku-4-5': { provider: 'anthropic', model: 'claude-haiku-4-5', runtime: 'claude' },
       'zai/glm-5.2': { provider: 'zai', model: 'glm-5.2', runtime: 'claude' },
       'zai/glm-5.2[1m]': { provider: 'zai', model: 'glm-5.2[1m]', runtime: 'claude' },
-      'openai-codex/gpt-5.6-luna': { provider: 'openai-codex', model: 'gpt-5.6-luna', runtime: 'codex' },
-      'openai/gpt-5.6-luna': {
+      'openai-codex/gpt-6-luna': { provider: 'openai-codex', model: 'gpt-6-luna', runtime: 'codex' },
+      'openai/gpt-6-luna': {
         provider: 'openai',
-        model: 'gpt-5.6-luna',
+        model: 'gpt-6-luna',
         runtime: 'api',
         reasoningEffort: 'medium',
         reasoningEffortLevels: ['minimal', 'low', 'medium', 'high'],
@@ -132,7 +132,7 @@ test('examples/providers.example.yaml loads cleanly with default model handles a
         model: 'opencode/north-mini-code-free',
         runtime: 'opencode',
       },
-      'local/gpt-5.6-luna': { provider: 'local', model: 'gpt-5.6-luna', runtime: 'api' },
+      'local/gpt-6-luna': { provider: 'local', model: 'gpt-6-luna', runtime: 'api' },
     },
   });
 });

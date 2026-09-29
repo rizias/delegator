@@ -14,7 +14,7 @@ delegator has **no router model**: the orchestrator (you) chooses a worker; the 
 dispatches, bounds, isolates, and verifies. Two ways to choose:
 
 - **A handle** — `dlg run -w <handle>`, where a handle is `[runtime/]provider/model`
-  (e.g. `zai/glm-5.2`, `openai-codex/gpt-5.6-luna`, `pi/openai-codex/gpt-5.6-luna`, `anthropic/claude-sonnet-5`). This is
+  (e.g. `zai/glm-5.2`, `openai-codex/gpt-6-luna`, `pi/openai-codex/gpt-6-luna`, `anthropic/claude-sonnet-5-5`). This is
   the primary path.
 - **Per-model `fallback:`** — a model can declare `fallback: <handle>` (or a list). If the primary
   can't run (missing key, binary absent, disabled, out of scope for this project) the core transparently
@@ -29,10 +29,10 @@ not config you must create:
 
 | Task shape | Examples | Reach for |
 |---|---|---|
-| Mechanical, fully specified | scaffolding, DTOs, renames across files, tests from a written spec, format migrations | a fast mechanical worker (a GLM / MiMo / codex-spark-style handle) |
-| Standard implementation from a clean brief | a function/class to spec, CRUD endpoints, doc edits, a bugfix with a repro | a solid mid worker (e.g. `zai/glm-5.2`, `openai-codex/gpt-5.6-luna`) at `policy: review` |
-| The same, but the mid worker struggled | a larger multi-step change, a refactor that spans more than it looked | one rung up, not straight to the top (e.g. `openai-codex/gpt-5.6-terra`) |
-| Hard but delegable reasoning | cross-file refactor, bounded debugging with a repro, perf work with a profile | a strong worker at higher `--effort` (e.g. `openai-codex/gpt-5.6-sol` high) |
+| Mechanical, fully specified | scaffolding, DTOs, renames across files, tests from a written spec, format migrations | a fast mechanical worker (a GLM / MiMo-style handle) |
+| Standard implementation from a clean brief | a function/class to spec, CRUD endpoints, doc edits, a bugfix with a repro | a solid mid worker (e.g. `zai/glm-5.2`, `openai-codex/gpt-6-luna`) at `policy: review` |
+| The same, but the mid worker struggled | a larger multi-step change, a refactor that spans more than it looked | one rung up, not straight to the top (e.g. `openai-codex/gpt-6.1-sol`) |
+| Hard but delegable reasoning | cross-file refactor, bounded debugging with a repro, perf work with a profile | a strong worker at higher `--effort` (e.g. `openai-codex/gpt-6-astra` high) |
 | Cross-vendor second opinion | review my diff, critique this design | a worker from a *different vendor* than the orchestrator — different blind spots |
 | Long-context digestion | analyze a giant log, summarize a whole module, repo-wide inventory | a large-context handle; output a summary, never a diff |
 | Context-free one-shot | boilerplate config, regex, SQL from a schema, sample data | a `mode: direct-api` handle (one HTTP call, no agent loop) |
@@ -127,7 +127,7 @@ is a separate pool and genuinely buys back the orchestrator's own window.
   Codex.
 
 Claude Code and Codex both use **OAuth subscription logins** (website login, no key in `secrets.yaml`): a native
-`anthropic/claude-sonnet-5` worker rides your installed `claude` CLI's subscription exactly the way an
+`anthropic/claude-sonnet-5-5` worker rides your installed `claude` CLI's subscription exactly the way an
 `openai-codex/*` worker rides your ChatGPT/Codex login. Only API-key providers (GLM, MiMo, DeepSeek,
 NVIDIA, local) read a key from `secrets.yaml`.
 
@@ -148,17 +148,16 @@ config; calibrate with `gain`.
   second mechanical/standard option.
 - **DeepSeek** — a solid standard fallback (Flash) and the reasoning / long-context worker (Pro,
   large context). Keep hard budgets on long agentic runs.
-- **Codex family (ChatGPT subscription, `codex` runtime, model set by the handle)** — a four-rung
-  ladder, and the rung matters more than the vendor: `*-codex-spark` is the speed lane
-  (mechanical/rapid edits, weak on architecture); `gpt-5.6-luna` is the standard worker for a clean
-  brief; `gpt-5.6-terra` is the escalation to reach for when luna visibly struggles or the task grows
-  multi-step; `gpt-5.6-sol` at high `--effort` is the heavy cross-vendor brain for hard debugging and
+- **Codex family (ChatGPT subscription, `codex` runtime, model set by the handle)** — a three-rung
+  ladder, and the rung matters more than the vendor: `gpt-6-luna` is the standard worker for a clean
+  brief; `gpt-6.1-sol` is the escalation to reach for when luna visibly struggles or the task grows
+  multi-step; `gpt-6-astra` at high `--effort` is the heavy cross-vendor brain for hard debugging and
   complex refactors. Climb one rung at a time — the top rung costs several times the bottom one and
   buys nothing on work a lower rung already finishes. A different vendor's distinct failure modes are
   the whole point of keeping Codex for second opinions. **Note:** the `codex` runtime speaks only the OpenAI
   Responses API — it runs only OpenAI/Codex models; a Chat-Completions-only vendor (z.ai/GLM, MiMo
   over OpenAI, …) cannot be routed through `codex`, so reach those via the `claude` or `api` runtime.
-- **Native Claude (`anthropic/claude-haiku-4-5`, `anthropic/claude-sonnet-5`, `anthropic/claude-opus-5`)** — no API key;
+- **Native Claude (`anthropic/claude-haiku-4-5`, `anthropic/claude-sonnet-5-5`, `anthropic/claude-opus-5-5`)** — no API key;
   they authenticate through your installed `claude` CLI subscription. Subject to the pool rule above.
 - **Grok (`grok/grok-4.5`)** — runs the `grok` CLI on that CLI's own grok.com login; no API key is
   stored, and it is a separate usage pool from both Claude and Codex. 500k context;

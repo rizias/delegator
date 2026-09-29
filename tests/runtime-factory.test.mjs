@@ -66,7 +66,7 @@ test('built-in claude descriptor builds the claude spawn spec', () => {
 });
 
 test('built-in codex descriptor builds the codex spawn spec', () => {
-  const c = ctx('codex', { model: 'gpt-5.6-luna' }, { kind: 'codex-cli' });
+  const c = ctx('codex', { model: 'gpt-6-luna' }, { kind: 'codex-cli' });
   const spec = descriptorToAdapter('codex', runtimeDescriptors.codex).buildSpawn(c);
   assert.equal(spec.command, 'codex');
   assert.equal(spec.stdinData, c.brief);
@@ -83,11 +83,11 @@ test('built-in opencode descriptor builds the opencode spawn spec', () => {
 });
 
 test('built-in pi descriptor builds the pi spawn spec', () => {
-  const c = ctx('pi', { model: 'gpt-5.6-luna' }, { id: 'openai-codex', kind: 'codex-cli' });
+  const c = ctx('pi', { model: 'gpt-6-luna' }, { id: 'openai-codex', kind: 'codex-cli' });
   const spec = descriptorToAdapter('pi', runtimeDescriptors.pi).buildSpawn(c);
   assert.equal(spec.command, 'pi');
   assert.equal(spec.stdinData, c.brief);
-  assert.equal(spec.args[spec.args.indexOf('--model') + 1], 'openai-codex/gpt-5.6-luna');
+  assert.equal(spec.args[spec.args.indexOf('--model') + 1], 'openai-codex/gpt-6-luna');
 });
 
 test('buildRuntimeRegistry uses built-ins and cfg.runtimes overrides', () => {

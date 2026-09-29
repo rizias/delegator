@@ -130,7 +130,7 @@ test('auto fallback: opencode type:error with exit 0 is classified as provider a
   const repo = makeRepo();
   const cfg = baseConfig({ t: { chain: ['oc1', 'w2'], fallback: 'auto' } });
   cfg.providers.oc = { kind: 'opencode', auth: 'subscription' };
-  cfg.workers.oc1 = { provider: 'oc', model: 'github-copilot/gpt-5.6-luna', runtime: 'opencode' };
+  cfg.workers.oc1 = { provider: 'oc', model: 'github-copilot/gpt-6-luna', runtime: 'opencode' };
   const runtimes = {
     opencode: opencodeErrorRuntime(OPENCODE_401),
     codex: stubRuntime('w2', { writeFile: 'out.txt', stdout: 'done\n', exit: 0 }),
