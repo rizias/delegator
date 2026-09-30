@@ -112,7 +112,7 @@ test('examples/providers.example.yaml loads cleanly with default model handles a
   assertCleanFinalConfigLoads(example, {
     defaultModel: 'anthropic/claude-opus-5-5',
     fallbackHead: 'openai/gpt-6-luna',
-    fallbackChain: ['openai/gpt-6-luna', 'opencode/opencode/north-mini-code-free', 'local/gpt-6-luna'],
+    fallbackChain: ['openai/gpt-6-luna', 'opencode/opencode/big-pickle', 'local/gpt-6-luna'],
     handles: {
       'anthropic/claude-opus-5-5': { provider: 'anthropic', model: 'claude-opus-5-5', runtime: 'claude' },
       'anthropic/claude-sonnet-5-5': { provider: 'anthropic', model: 'claude-sonnet-5-5', runtime: 'claude' },
@@ -127,9 +127,9 @@ test('examples/providers.example.yaml loads cleanly with default model handles a
         reasoningEffort: 'medium',
         reasoningEffortLevels: ['minimal', 'low', 'medium', 'high'],
       },
-      'opencode/opencode/north-mini-code-free': {
+      'opencode/opencode/big-pickle': {
         provider: 'opencode',
-        model: 'opencode/north-mini-code-free',
+        model: 'opencode/big-pickle',
         runtime: 'opencode',
       },
       'local/gpt-6-luna': { provider: 'local', model: 'gpt-6-luna', runtime: 'api' },

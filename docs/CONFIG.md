@@ -157,7 +157,7 @@ providers:
           levels: [minimal, low, medium, high]
           default: medium
         fallback:
-          - opencode/opencode/north-mini-code-free
+          - opencode/opencode/big-pickle
           - local/gpt-6-luna
 ```
 
@@ -235,15 +235,15 @@ providers:
     protocol: opencode
     auth: subscription
     models:
-      opencode/north-mini-code-free: {}
+      opencode/big-pickle: {}
 ```
 
 - `provider/model` lets delegator infer the runtime from the provider's `protocol` and `auth`.
 - `runtime/provider/model` forces a runtime, for example `pi/openai-codex/gpt-6-luna`.
-- Resolution is provider-greedy: if `opencode/opencode/north-mini-code-free` matches provider
-  `opencode` and model id `opencode/north-mini-code-free`, it is treated as that provider/model, not
+- Resolution is provider-greedy: if `opencode/opencode/big-pickle` matches provider
+  `opencode` and model id `opencode/big-pickle`, it is treated as that provider/model, not
   as runtime `opencode`.
-- Slash-bearing model ids such as `opencode/north-mini-code-free` and `liquid/lfm2.5-1.2b` are valid.
+- Slash-bearing model ids such as `opencode/big-pickle` and `liquid/lfm2.5-1.2b` are valid.
 
 **Council takes a list of handles, with no config of its own.** `dlg council -w h1,h2,h3` accepts a
 comma-separated list of these same handles; the line-up is chosen per invocation (there is no council

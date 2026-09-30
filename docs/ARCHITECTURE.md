@@ -62,7 +62,7 @@ providers:
     models:
       gpt-6-luna:
         fallback:
-          - opencode/opencode/north-mini-code-free
+          - opencode/opencode/big-pickle
           - local/gpt-6-luna
 ```
 
@@ -185,10 +185,10 @@ runtime/provider/model
 Handle resolution is provider-greedy so slash-bearing model ids address directly:
 
 ```text
-opencode/opencode/north-mini-code-free
+opencode/opencode/big-pickle
 lmstudio/liquid/lfm2.5-1.2b
 pi/openai-codex/gpt-6-luna
-grok/grok-4.5
+grok/grok-4.7
 ```
 
 Per-model `fallback` expands into an ordered candidate chain. The chain is transitive and cycle-safe;

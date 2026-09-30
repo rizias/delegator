@@ -62,7 +62,7 @@ providers:
         fallback:
           - openai/gpt-6-luna
           # an opencode handle: provider "opencode" + a slash-bearing model id (explained at the opencode provider below)
-          - opencode/opencode/north-mini-code-free
+          - opencode/opencode/big-pickle
       claude-sonnet-5-5:
         contextWindow: 1000000
       claude-haiku-4-5:
@@ -117,7 +117,7 @@ providers:
         limits:
           concurrent: 1  # at most 1 concurrent run of THIS model (nested under the provider's maxConcurrent)
         fallback:
-          - opencode/opencode/north-mini-code-free
+          - opencode/opencode/big-pickle
           - local/gpt-6-luna
 
   # → runtime: codex   (the codex CLI on your ChatGPT / Codex login — no key stored here)
@@ -151,20 +151,20 @@ providers:
 
   # → runtime: opencode
   # Uses your logged-in OpenCode subscription. OpenCode model ids carry a slash
-  # (e.g. opencode/north-mini-code-free), so the full handle doubles the word:
-  #   provider "opencode" + model "opencode/north-mini-code-free"
-  #   = handle  opencode/opencode/north-mini-code-free   (the fallback target used above)
+  # (e.g. opencode/big-pickle), so the full handle doubles the word:
+  #   provider "opencode" + model "opencode/big-pickle"
+  #   = handle  opencode/opencode/big-pickle   (the fallback target used above)
   opencode:
     protocol: opencode
     auth: subscription
     maxConcurrent: 1
     models:
-      opencode/north-mini-code-free:
-        contextWindow: 64000
+      opencode/big-pickle:
+        contextWindow: 200000
         fallback: local/gpt-6-luna
 
   # → runtime: grok
-  # Handle: grok/grok-4.5. The grok CLI owns its grok.com login (`grok login`), so no key belongs in
+  # Handle: grok/grok-4.7. The grok CLI owns its grok.com login (`grok login`), so no key belongs in
   # secrets.yaml. `protocol: none` describes wire compatibility (`anthropic`/`openai`/`opencode`/`none`):
   # grok is addressed directly by its CLI, rather than through one of those APIs; defaultRuntime pins it.
   grok:
@@ -173,5 +173,5 @@ providers:
     defaultRuntime: grok
     maxConcurrent: 1
     models:
-      grok-4.5:
+      grok-4.7:
         contextWindow: 500000  # from the grok CLI's own model metadata

@@ -29,7 +29,7 @@ function ctxFor(model, brief = 'multi\nline\nbrief') {
 
 test('brief travels via argv (last positional), NEVER stdin', () => {
   const brief = 'line one\nline two\nline three';
-  const spec = opencodeRuntime.buildSpawn(ctxFor('opencode/north-mini-code-free', brief));
+  const spec = opencodeRuntime.buildSpawn(ctxFor('opencode/big-pickle', brief));
   // opencode ignores stdin (verified live) — unlike claude/codex there is no stdinData.
   assert.equal(spec.stdinData, undefined);
   // The multiline brief is the final argv argument, intact.
@@ -60,7 +60,7 @@ test('spawns headless: json format, clean profile, skip-permissions; root via cw
 });
 
 test('extraArgs are appended verbatim before the brief', () => {
-  const ctx = ctxFor('opencode/north-mini-code-free', 'BRIEF');
+  const ctx = ctxFor('opencode/big-pickle', 'BRIEF');
   ctx.resolved.worker.extraArgs = ['--variant', 'high'];
   const spec = opencodeRuntime.buildSpawn(ctx);
   const v = spec.args.indexOf('--variant');
@@ -135,7 +135,7 @@ test('runtime is INFERRED from provider kind opencode (worker entry needs no run
     'workers:',
     '  oc-free:',
     '    provider: opencode',
-    '    model: opencode/north-mini-code-free',
+    '    model: opencode/big-pickle',
     'tiers: {}',
     '',
   ].join('\n'), 'utf8');
@@ -144,17 +144,17 @@ test('runtime is INFERRED from provider kind opencode (worker entry needs no run
 });
 
 test('equip.profile inherit lets opencode load the host profile by dropping --pure', () => {
-  const ctx = ctxFor('opencode/north-mini-code-free');
+  const ctx = ctxFor('opencode/big-pickle');
   ctx.resolved.worker.equip = { profile: 'inherit' };
   const spec = opencodeRuntime.buildSpawn(ctx);
   assert.ok(!spec.args.includes('--pure'));
 });
 
 test('equip.profile clean and absent keep opencode --pure', () => {
-  const cleanCtx = ctxFor('opencode/north-mini-code-free');
+  const cleanCtx = ctxFor('opencode/big-pickle');
   cleanCtx.resolved.worker.equip = { profile: 'clean' };
   assert.ok(opencodeRuntime.buildSpawn(cleanCtx).args.includes('--pure'));
 
-  const absentCtx = ctxFor('opencode/north-mini-code-free');
+  const absentCtx = ctxFor('opencode/big-pickle');
   assert.ok(opencodeRuntime.buildSpawn(absentCtx).args.includes('--pure'));
 });

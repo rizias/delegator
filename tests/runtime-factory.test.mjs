@@ -74,7 +74,7 @@ test('built-in codex descriptor builds the codex spawn spec', () => {
 });
 
 test('built-in opencode descriptor builds the opencode spawn spec', () => {
-  const c = ctx('opencode', { model: 'opencode/north-mini-code-free' }, { id: 'opencode', kind: 'opencode' });
+  const c = ctx('opencode', { model: 'opencode/big-pickle' }, { id: 'opencode', kind: 'opencode' });
   const spec = descriptorToAdapter('opencode', runtimeDescriptors.opencode).buildSpawn(c);
   assert.equal(spec.command, 'opencode');
   assert.equal(spec.stdinData, undefined);

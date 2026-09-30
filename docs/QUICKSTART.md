@@ -143,7 +143,7 @@ For an open-ended question with no single right answer — a design decision, a 
 few DIFFERENT models in parallel and let them cross-check:
 
 ```bash
-dlg council -w openai-codex/gpt-6-luna,zai/glm-5.2,opencode/opencode/north-mini-code-free -m "Which retry strategy fits an unattended CLI?" --budget 10m
+dlg council -w openai-codex/gpt-6-luna,zai/glm-5.2,opencode/opencode/big-pickle -m "Which retry strategy fits an unattended CLI?" --budget 10m
 ```
 
 You get every model's full answer plus a synthesis `bundle` to combine them yourself (a headless caller

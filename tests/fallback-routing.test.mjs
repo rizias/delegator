@@ -116,7 +116,7 @@ test('parseHandle greedily preserves slash-bearing provider model ids', () => {
     '    auth: subscription',
     '    defaultRuntime: opencode',
     '    models:',
-    '      opencode/north-mini-code-free: {}',
+    '      opencode/big-pickle: {}',
     '  lmstudio:',
     '    protocol: openai',
     '    auth: none',
@@ -136,9 +136,9 @@ test('parseHandle greedily preserves slash-bearing provider model ids', () => {
     'tiers: {}',
   ]));
 
-  assert.deepEqual(parseHandle('opencode/opencode/north-mini-code-free', cfg), {
+  assert.deepEqual(parseHandle('opencode/opencode/big-pickle', cfg), {
     provider: 'opencode',
-    model: 'opencode/north-mini-code-free',
+    model: 'opencode/big-pickle',
   });
   assert.deepEqual(parseHandle('lmstudio/liquid/lfm2.5-1.2b', cfg), {
     provider: 'lmstudio',

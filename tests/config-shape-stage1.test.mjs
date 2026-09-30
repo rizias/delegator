@@ -80,7 +80,7 @@ test('old flat shape still loads through the compatibility shim', () => {
     'workers:',
     '  oc-free:',
     '    provider: opencode',
-    '    model: opencode/north-mini-code-free',
+    '    model: opencode/big-pickle',
     'tiers: {}',
     '',
   ].join('\n'));
@@ -105,9 +105,9 @@ test('old opencode-family handles surface one identity-drift warning on cfg.warn
       '  opencode:',
       '    kind: opencode',
       'workers:',
-      '  opencode/north-mini-code-free:',
+      '  opencode/big-pickle:',
       '    provider: opencode',
-      '    model: opencode/north-mini-code-free',
+      '    model: opencode/big-pickle',
       'tiers: {}',
       '',
     ].join('\n'));
@@ -116,8 +116,8 @@ test('old opencode-family handles surface one identity-drift warning on cfg.warn
   }
   const warnings = cfg.warnings ?? [];
   assert.match(warnings.join('\n'), /identity-drift/i);
-  assert.match(warnings.join('\n'), /opencode\/north-mini-code-free/);
-  assert.equal(warnings.filter((w) => /north-mini-code-free/.test(w)).length, 1, 'one warning per handle, deduped');
+  assert.match(warnings.join('\n'), /opencode\/big-pickle/);
+  assert.equal(warnings.filter((w) => /big-pickle/.test(w)).length, 1, 'one warning per handle, deduped');
   assert.doesNotMatch(stderr, /identity-drift/i, 'load must NOT write the warning to stderr');
 });
 

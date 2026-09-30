@@ -2,7 +2,7 @@
 name: delegator
 description: Dispatch well-specified coding tasks to a separate-pool worker via the delegator CLI (dlg) instead of burning your own tokens. Use when the user says "delegator", "delegate this", "hand it to a worker", asks to save tokens on a mechanical or standard coding task, or a well-specified task needs no conversation context. Do not use for trivial one-off edits, tasks needing conversation context, or security-sensitive code.
 metadata:
-  delegator-skill-version: "2026-09-29T23:38:55Z"
+  delegator-skill-version: "2026-09-30T00:35:42Z"
 ---
 
 # delegator — for a Codex orchestrator
@@ -53,9 +53,9 @@ removes `secrets.yaml`, so the user re-adds keys).
 
 **Selection = the handle.** `dlg run -w [runtime/]provider/model`:
 - `-w openai-codex/gpt-6-luna` — runtime inferred from the provider's `protocol` + `auth`.
-- `-w opencode/opencode/north-mini-code-free` — slash-bearing model ids are valid.
+- `-w opencode/opencode/big-pickle` — slash-bearing model ids are valid.
 - `-w pi/openai-codex/gpt-6-luna` — force a runtime.
-- `-w grok/grok-4.5` — use the Grok CLI's own login.
+- `-w grok/grok-4.7` — use the Grok CLI's own login.
 - Bare `dlg run --task "..."` (no `-w`) uses `defaults.model`.
 
   Resolution is **provider-greedy**: `a/b/c` is provider `a` + model `b/c` when that model exists,
@@ -87,7 +87,7 @@ via `claude` (its anthropic endpoint) or `api` (chat/completions) instead.
 You are the orchestrator: you plan, write briefs, and verify. Delegate the **volume** to a worker in
 a **separate usage pool** from your own — a worker on the same subscription as you gives zero relief.
 Under a Codex orchestrator that means Claude / GLM / Grok / local / API-key models — **not** `codex/*` (same
-OAuth pool). Grok uses its own grok.com login, so `grok/grok-4.5` is a separate usage pool from both
+OAuth pool). Grok uses its own grok.com login, so `grok/grok-4.7` is a separate usage pool from both
 Claude and Codex. Keep ≤2–3 parallel runs; sequential work = one worker; state the batch cost before
 fanning out; workers never spawn workers. Never read `secrets.yaml`; never copy anyone's auth tokens.
 
