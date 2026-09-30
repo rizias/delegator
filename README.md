@@ -71,7 +71,7 @@ providers:
     protocol: openai
     auth: subscription
     defaultRuntime: codex
-    models: { gpt-6-luna: {} }
+    models: { gpt-6.1-sol: {} }
 
   anthropic:                    # native Claude Code on your subscription
     protocol: anthropic
@@ -133,8 +133,8 @@ each other:
 
 ```shell
 dlg run -w local/qwen3-coder -f brief.md
-dlg run -w api/openai/gpt-6-luna -f brief.md --effort high
-dlg run -w api/openai/gpt-6-luna --dirty -f brief.md   # review your uncommitted working tree, not HEAD
+dlg run -w api/openai/gpt-6.1-sol -f brief.md --effort high
+dlg run -w api/openai/gpt-6.1-sol --dirty -f brief.md   # review your uncommitted working tree, not HEAD
 dlg compare-runs <id1> <id2>
 ```
 
@@ -146,7 +146,7 @@ parallel** and returns every full answer plus a ready synthesis prompt (the `bun
 **not** pick a winner: the agent (or you) reads the candidates and synthesizes the final answer.
 
 ```shell
-dlg council -w openai-codex/gpt-6-luna,zai/glm-5.2,opencode/opencode/big-pickle -m "Which retry strategy fits an unattended CLI?" --budget 10m
+dlg council -w openai-codex/gpt-6.1-sol,zai/glm-5.2,opencode/opencode/big-pickle -m "Which retry strategy fits an unattended CLI?" --budget 10m
 ```
 
 - Models are passed per invocation — there is no council config. Different tasks, different line-ups.

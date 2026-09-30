@@ -59,7 +59,7 @@ For open-ended questions with no test to prove the answer (design calls, reviews
 task out to several workers in parallel and let the calling agent synthesize the final answer:
 
 ```shell
-dlg council -w openai-codex/gpt-6-luna,zai/glm-5.2,opencode/opencode/big-pickle \
+dlg council -w openai-codex/gpt-6.1-sol,zai/glm-5.2,opencode/opencode/big-pickle \
   -m "Which retry strategy fits an unattended CLI?" --budget 10m --json
 ```
 
@@ -78,7 +78,7 @@ Drop a `.delegator.yaml` in the repo root (config-first; or run `dlg restrict`):
 ```yaml
 # Only these worker handles may run in this repo
 restrict:
-  workers: [openai-codex/gpt-6-luna, zai/glm-5.2]   # entries are [runtime/]provider/model handles
+  workers: [openai-codex/gpt-6.1-sol, zai/glm-5.2]   # entries are [runtime/]provider/model handles
 ```
 
 Now `dlg providers` reports every other worker as `restricted`, and any attempt to run one is refused with a message naming the allowed set. This is the "open the project in Codex and say *use only your own models*" case: the allow-list is the hard cap — the global registry can only be narrowed here, never widened. Pin a repo to a chosen vendor in three lines. (`restrict.tiers` does the same if you still use the optional legacy `tiers:` block.)

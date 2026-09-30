@@ -962,7 +962,7 @@ function mergeCards(base?: WorkerConfig['card'], override?: WorkerConfig['card']
  * (see the workers loop in loadConfig); a model addressed straight from a tier chain as
  * `provider/model` has no profile, so it inherits the model's config here. Without this,
  * provider-first data under `providers.<p>.models.<m>` would be invisible to handle addressing —
- * e.g. `openai-codex/gpt-6-luna` would silently lose its `reasoningEffort: high`.
+ * e.g. `openai-codex/gpt-6.1-sol` would silently lose its `reasoningEffort: high`.
  */
 export function withModelDefaults(base: WorkerConfig, provider: ProviderConfig | undefined): WorkerConfig {
   const modelDefaults = base.model !== undefined ? provider?.models?.[base.model] : undefined;

@@ -2,7 +2,7 @@
 name: delegator
 description: Dispatch well-specified coding tasks to a separate-pool worker via the delegator CLI (dlg) instead of burning your own tokens. Use when the user says "delegator", "delegate this", "hand it to a worker", asks to save tokens on a mechanical or standard coding task, or a well-specified task needs no conversation context. Do not use for trivial one-off edits, tasks needing conversation context, or security-sensitive code.
 metadata:
-  delegator-skill-version: "2026-09-30T00:35:42Z"
+  delegator-skill-version: "2026-09-30T01:37:13Z"
 ---
 
 # Delegator — dispatch work to a separate-pool worker
@@ -61,9 +61,9 @@ removes `secrets.yaml`, so the user re-adds their keys).
 ## How delegator works (the model you must hold)
 
 **Selection = the handle.** `dlg run -w [runtime/]provider/model`:
-- `-w openai-codex/gpt-6-luna` — runtime inferred from the provider's `protocol` + `auth`.
+- `-w openai-codex/gpt-6.1-sol` — runtime inferred from the provider's `protocol` + `auth`.
 - `-w opencode/opencode/big-pickle` — slash-bearing model ids are valid.
-- `-w pi/openai-codex/gpt-6-luna` — force a specific runtime.
+- `-w pi/openai-codex/gpt-6.1-sol` — force a specific runtime.
 - `-w grok/grok-4.7` — use the Grok CLI's own login.
 - Bare `dlg run --task "..."` (no `-w`) uses `defaults.model`.
 

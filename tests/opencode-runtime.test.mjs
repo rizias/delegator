@@ -37,10 +37,10 @@ test('brief travels via argv (last positional), NEVER stdin', () => {
 });
 
 test('model is passed through as -m provider/model', () => {
-  const spec = opencodeRuntime.buildSpawn(ctxFor('github-copilot/gpt-6-luna'));
+  const spec = opencodeRuntime.buildSpawn(ctxFor('github-copilot/gpt-6.1-sol'));
   const i = spec.args.indexOf('-m');
   assert.notEqual(i, -1);
-  assert.equal(spec.args[i + 1], 'github-copilot/gpt-6-luna');
+  assert.equal(spec.args[i + 1], 'github-copilot/gpt-6.1-sol');
 });
 
 test('spawns headless: json format, clean profile, skip-permissions; root via cwd, NOT --dir', () => {

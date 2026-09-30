@@ -92,7 +92,7 @@ providers:
     concurrencyGroup: paid-openai
     rateLimit: { rps: 1 }
     models:
-      gpt-6-luna:
+      gpt-6.1-sol:
         contextWindow: 128000
 ```
 
@@ -146,7 +146,7 @@ providers:
     auth: api-key
     keyEnv: OPENAI_API_KEY
     models:
-      gpt-6-luna:
+      gpt-6.1-sol:
         contextWindow: 128000
         budget:
           wallClock: 15m
@@ -158,7 +158,7 @@ providers:
           default: medium
         fallback:
           - opencode/opencode/big-pickle
-          - local/gpt-6-luna
+          - local/gpt-6.1-sol
 ```
 
 Current model fields:
@@ -206,14 +206,14 @@ providers:
     auth: subscription
     models:
       claude-opus-5-5:
-        fallback: openai/gpt-6-luna
+        fallback: openai/gpt-6.1-sol
   openai:
     protocol: openai
     auth: api-key
     keyEnv: OPENAI_API_KEY
     models:
-      gpt-6-luna:
-        fallback: local/gpt-6-luna
+      gpt-6.1-sol:
+        fallback: local/gpt-6.1-sol
 ```
 
 ## Handles
@@ -239,7 +239,7 @@ providers:
 ```
 
 - `provider/model` lets delegator infer the runtime from the provider's `protocol` and `auth`.
-- `runtime/provider/model` forces a runtime, for example `pi/openai-codex/gpt-6-luna`.
+- `runtime/provider/model` forces a runtime, for example `pi/openai-codex/gpt-6.1-sol`.
 - Resolution is provider-greedy: if `opencode/opencode/big-pickle` matches provider
   `opencode` and model id `opencode/big-pickle`, it is treated as that provider/model, not
   as runtime `opencode`.
@@ -288,7 +288,7 @@ providers:
     auth: subscription
     defaultRuntime: codex
     models:
-      gpt-6-luna: {}          # inherits codex's [minimal…xhigh]; default medium
+      gpt-6.1-sol: {}          # inherits codex's [minimal…xhigh]; default medium
 ```
 
 A model MAY narrow the catalog with its own `reasoningEffort: { levels, default }`. It must be a
@@ -297,7 +297,7 @@ error:
 
 ```yaml
     models:
-      gpt-6-luna:
+      gpt-6.1-sol:
         reasoningEffort:
           levels: [minimal, low, medium, high]   # narrows codex's catalog (drops xhigh)
           default: low                            # overrides the runtime default of medium

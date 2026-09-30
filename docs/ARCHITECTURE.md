@@ -47,7 +47,7 @@ providers:
     auth: subscription
     models:
       claude-opus-5-5:
-        fallback: openai/gpt-6-luna
+        fallback: openai/gpt-6.1-sol
 ```
 
 Models live under providers and are addressed as `[runtime/]provider/model`. Routing fallback is a
@@ -60,10 +60,10 @@ providers:
     auth: api-key
     keyEnv: OPENAI_API_KEY
     models:
-      gpt-6-luna:
+      gpt-6.1-sol:
         fallback:
           - opencode/opencode/big-pickle
-          - local/gpt-6-luna
+          - local/gpt-6.1-sol
 ```
 
 New docs, examples, and scaffolds use provider/model handles plus `defaults.model`. The older
@@ -187,7 +187,7 @@ Handle resolution is provider-greedy so slash-bearing model ids address directly
 ```text
 opencode/opencode/big-pickle
 lmstudio/liquid/lfm2.5-1.2b
-pi/openai-codex/gpt-6-luna
+pi/openai-codex/gpt-6.1-sol
 grok/grok-4.7
 ```
 

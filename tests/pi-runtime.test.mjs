@@ -18,7 +18,7 @@ function ctx(workerOver = {}) {
     resolved: {
       workerId: 'pi-gpt',
       providerId: 'openai-codex',
-      worker: { provider: 'openai-codex', model: 'gpt-6-luna', runtime: 'pi', ...workerOver },
+      worker: { provider: 'openai-codex', model: 'gpt-6.1-sol', runtime: 'pi', ...workerOver },
       provider: { kind: 'codex-cli', protocol: 'openai', auth: 'subscription' },
     },
   };
@@ -34,7 +34,7 @@ test('buildSpawn sends the brief via stdinData, not argv', () => {
 test('buildSpawn maps provider/model and reasoningEffort to pi flags', () => {
   const spec = piRuntime.buildSpawn(ctx({ reasoningEffort: 'xhigh' }));
   assert.equal(spec.args[spec.args.indexOf('--provider') + 1], 'openai-codex');
-  assert.equal(spec.args[spec.args.indexOf('--model') + 1], 'openai-codex/gpt-6-luna');
+  assert.equal(spec.args[spec.args.indexOf('--model') + 1], 'openai-codex/gpt-6.1-sol');
   assert.equal(spec.args[spec.args.indexOf('--thinking') + 1], 'xhigh');
 });
 

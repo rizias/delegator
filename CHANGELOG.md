@@ -7,7 +7,7 @@ All notable changes to Delegator are documented here. This project adheres to
 ## [Unreleased]
 
 ### Changed
-- Docs, examples, the `dlg init` scaffold and the bundled skill now name models you can run today (Claude Opus 5.5 / Sonnet 5.5, Codex `gpt-6-luna` → `gpt-6.1-sol` → `gpt-6-astra`), so copied commands no longer point at retired ones.
+- Docs, examples, the `dlg init` scaffold and the bundled skill now name models you can run today (Claude Opus 5.5 / Sonnet 5.5; Codex `gpt-6.1-sol` as the main worker, `gpt-6-luna` for mechanical edits, `gpt-6-astra` to escalate), so copied commands no longer point at retired ones.
 - Nothing is cut or deleted any more: run logs, summaries, error details and verification output are kept complete (full log in `outputFile`, every worker message in `messages`), finished runs stay unless you set `keepRuns`, and `dlg apply` no longer stages the patch.
 
 ### Fixed
