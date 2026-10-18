@@ -11,6 +11,7 @@ All notable changes to Delegator are documented here. This project adheres to
 - Nothing is cut or deleted any more: run logs, summaries, error details and verification output are kept complete (full log in `outputFile`, every worker message in `messages`), finished runs stay unless you set `keepRuns`, and `dlg apply` no longer stages the patch.
 
 ### Fixed
+- Fixed manual cancellation reporting a failure on macOS after the worker had already exited.
 - A worker can no longer damage your project or outlive `dlg`: it gets its own `node_modules` copy, is stopped when `dlg` is interrupted, killed (`killed-manual`) or force-killed, grok workers cannot spawn sub-agents, and no console windows flash.
 
 ## [0.6.0] — 2026-07-27

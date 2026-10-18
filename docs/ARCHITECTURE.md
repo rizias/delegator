@@ -259,6 +259,7 @@ then terminates the worker's process tree, so the runner reports the run as `kil
 as a worker crash), keeps the partial patch, and neither retries nor falls over to another worker.
 On a run that has already finished, `dlg kill` sends no signal and says so. After killing, it checks
 that the worker process is really gone and reports `terminated: true` or `false`; `false` exits 1.
+On Linux and macOS, an exited process awaiting reaping by its parent is treated as terminated; a live process is not.
 
 **Interrupt.** When the delegator process itself is asked to stop while a worker is running — Ctrl-C,
 Ctrl-Break, `SIGTERM` or `SIGHUP` — it terminates the worker's process tree, keeps the partial

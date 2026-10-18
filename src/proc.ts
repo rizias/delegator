@@ -187,13 +187,28 @@ export function spawnStreaming(
 }
 
 function isZombie(pid: number): boolean {
-  if (process.platform !== 'linux') return false;
-  try {
-    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
-    return stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3) === 'Z';
-  } catch {
-    return false;
+  if (process.platform === 'linux') {
+    try {
+      const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+      return stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3) === 'Z';
+    } catch {
+      return false;
+    }
   }
+  if (process.platform === 'darwin') {
+    try {
+      const result = spawnSync('/bin/ps', ['-p', String(pid), '-o', 'state='], {
+        encoding: 'utf8',
+        windowsHide: true,
+        shell: false,
+      });
+      if (result.status !== 0 || result.error || typeof result.stdout !== 'string') return false;
+      return /^Z[+<>AELNSsVWX]*$/.test(result.stdout.trim());
+    } catch {
+      return false;
+    }
+  }
+  return false;
 }
 
 export function processAlive(pid: number): boolean {
