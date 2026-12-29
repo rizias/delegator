@@ -2,14 +2,20 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import os from 'node:os';
-import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
-import { spawn, spawnSync } from 'node:child_process';
 import { Command } from 'commander';
 import { stringify as stringifyYaml } from 'yaml';
 import type { CouncilEnvelope, CouncilModelRef, DepsMode, Envelope, Policy, ReasoningEffort } from './types.js';
-import { globalConfigPath, runsJournalPath, tailOf, updateCheckPath, dirSizeBytes } from './paths.js';
+import { globalConfigPath, runsJournalPath, dirSizeBytes } from './paths.js';
+import {
+  HOST_MAPPINGS,
+  bundledSkillPath,
+  installSkillForHost,
+  keepInstalledSkillsFresh,
+  packageMeta,
+  runInteractiveSkillInstall,
+  runUpdate,
+} from './skills/setup.js';
 import {
   ConfigError,
   loadConfig,
@@ -32,16 +38,7 @@ import { assertGitRepo, removeWorktree, pruneWorktreeAdmin } from './worktree.js
 import * as store from './runstore.js';
 
 const program = new Command();
-const VERSION = (() => {
-  try {
-    const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as {
-      version?: string;
-    };
-    return pkg.version ?? '0.0.0';
-  } catch {
-    return '0.0.0';
-  }
-})();
+const VERSION = packageMeta().version;
 program
   .name('dlg')
   .description(
@@ -59,13 +56,6 @@ function emit(data: unknown, human: () => void, json: boolean | undefined): void
   else human();
 }
 
-const UPDATE_PACKAGE = '@rizias/delegator';
-const UPDATE_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
-
-function npmCommand(): string {
-  return process.platform === 'win32' ? 'npm.cmd' : 'npm';
-}
-
 function compareSemver(a: string, b: string): number {
   const pa = a.split(/[.-]/).map((p) => Number.parseInt(p, 10));
   const pb = b.split(/[.-]/).map((p) => Number.parseInt(p, 10));
@@ -74,106 +64,6 @@ function compareSemver(a: string, b: string): number {
     if (d !== 0) return d;
   }
   return 0;
-}
-
-function readUpdateCheck(): {
-  checkedAt?: number;
-  latest?: string;
-  skillCheckedAt?: number;
-  skillCheckedVersion?: string;
-} {
-  try {
-    return JSON.parse(fs.readFileSync(updateCheckPath(), 'utf8'));
-  } catch {
-    return {};
-  }
-}
-function writeUpdateCheck(patch: Record<string, unknown>): void {
-  try {
-    fs.mkdirSync(path.dirname(updateCheckPath()), { recursive: true });
-    fs.writeFileSync(updateCheckPath(), JSON.stringify({ ...readUpdateCheck(), ...patch }), 'utf8');
-  } catch {}
-}
-
-function spawnUpdateCheck(cachePath: string): void {
-  const script = `
-const fs = require('node:fs');
-const path = require('node:path');
-const { spawnSync } = require('node:child_process');
-try {
-  const cachePath = process.argv[1];
-  const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-  const r = spawnSync(npm, ['view', '${UPDATE_PACKAGE}', 'version'], {
-    encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'ignore'],
-    windowsHide: true,
-    shell: process.platform === 'win32',
-  });
-  const latest = String(r.stdout || '').trim().split(/\\s+/).pop();
-  if (r.status === 0 && /^\\d+\\.\\d+\\.\\d+/.test(latest || '')) {
-    fs.mkdirSync(path.dirname(cachePath), { recursive: true });
-    let cur = {};
-    try { cur = JSON.parse(fs.readFileSync(cachePath, 'utf8')); } catch {}
-    fs.writeFileSync(cachePath, JSON.stringify({ ...cur, checkedAt: Date.now(), latest }), 'utf8');
-  }
-} catch {}
-`;
-  const child = spawn(process.execPath, ['-e', script, cachePath], {
-    detached: true,
-    stdio: 'ignore',
-    windowsHide: true,
-  });
-  child.unref();
-}
-
-function maybeCheckForUpdate(): void {
-  try {
-    const skip =
-      process.env.CI ||
-      process.argv.includes('--json') ||
-      process.argv.includes('--version') ||
-      process.argv.includes('-v') ||
-      process.argv[2] === 'update';
-    if (skip) return;
-    const cachePath = updateCheckPath();
-    const cached = readUpdateCheck();
-    const latest = typeof cached.latest === 'string' ? cached.latest : undefined;
-    const checkedAt = typeof cached.checkedAt === 'number' ? cached.checkedAt : 0;
-    const stale = Date.now() - checkedAt > UPDATE_CACHE_TTL_MS;
-    if (stale) spawnUpdateCheck(cachePath);
-    if (!stale && latest && compareSemver(latest, VERSION) > 0) {
-      process.stderr.write(`\x1b[2mdelegator ${latest} available (you have ${VERSION}) — run: dlg update\x1b[0m\n`);
-    }
-  } catch {}
-}
-
-function maybeAutoUpdateSkills(): void {
-  try {
-    if (process.env.CI || process.argv.includes('--version') || process.argv.includes('-v')) return;
-    const cached = readUpdateCheck();
-    const fresh =
-      cached.skillCheckedVersion === VERSION &&
-      typeof cached.skillCheckedAt === 'number' &&
-      Date.now() - cached.skillCheckedAt <= UPDATE_CACHE_TTL_MS;
-    if (fresh) return;
-    let refreshed = 0;
-    let failed = false;
-    for (const s of scanInstalledSkills()) {
-      if (!s.stale) continue;
-      try {
-        fs.copyFileSync(adapterPath(...s.template), s.path);
-        refreshed++;
-      } catch {
-        failed = true;
-      }
-    }
-    if (!failed) writeUpdateCheck({ skillCheckedAt: Date.now(), skillCheckedVersion: VERSION });
-    if (refreshed && !process.argv.includes('--json')) {
-      process.stderr.write(
-        `\x1b[2mdelegator: refreshed ${refreshed} installed skill(s) to the current version\x1b[0m\n`,
-      );
-    }
-  } catch {}
 }
 
 function fail(e: unknown): never {
@@ -318,7 +208,7 @@ function printCouncilEnvelope(env: CouncilEnvelope): void {
 
 defineCommand('init')
   .description('one-time setup: create ~/.delegator (registry + secrets templates)')
-  .action((opts: { json?: boolean }) => {
+  .action(async (opts: { json?: boolean }) => {
     const r = initConfigHome();
     initProject(process.cwd());
     emit(
@@ -348,20 +238,18 @@ defineCommand('init')
       },
       opts.json,
     );
+    if (process.stdin.isTTY && !opts.json) {
+      await runInteractiveSkillInstall(process.cwd());
+    }
   });
 
 defineCommand('update')
   .description('self-update: npm i -g @rizias/delegator@latest')
   .action((opts: { json?: boolean }) => {
-    const r = spawnSync(npmCommand(), ['i', '-g', `${UPDATE_PACKAGE}@latest`], {
-      stdio: ['inherit', opts.json ? 'ignore' : 'inherit', 'pipe'],
-      encoding: 'utf8',
-      windowsHide: false,
-      shell: process.platform === 'win32',
-    });
-    if (r.status === 0) {
+    const status = runUpdate(opts);
+    if (status === 0) {
       emit(
-        { updated: true, package: UPDATE_PACKAGE },
+        { updated: true, package: packageMeta().name },
         () => {
           console.log('updated; restart dlg');
         },
@@ -369,10 +257,7 @@ defineCommand('update')
       );
       return;
     }
-    const stderr = String(r.stderr ?? '').trim();
-    if (stderr) console.error(tailOf(stderr, 4000));
-    else if (r.error) console.error(r.error.message);
-    process.exit(r.status ?? 1);
+    process.exit(status);
   });
 
 defineCommand('providers')
@@ -1289,11 +1174,6 @@ defineCommand('kill <id>')
     }
   });
 
-function adapterPath(...segments: string[]): string {
-  const here = path.dirname(fileURLToPath(import.meta.url));
-  return path.join(here, '..', 'adapters', ...segments);
-}
-
 const skillCmd = program
   .command('skill')
   .description(
@@ -1301,82 +1181,13 @@ const skillCmd = program
       'NOT the per-worker equip.skills CLI toggles',
   );
 
-type SkillHost = { host: string; aliases?: string[]; template: string[]; dir: string[]; installedMsg: string };
-const SKILL_HOSTS: SkillHost[] = [
-  {
-    host: 'claude-code',
-    template: ['claude-code', 'skills', 'delegator', 'SKILL.md'],
-    dir: ['.claude', 'skills', 'delegator'],
-    installedMsg: 'new Claude Code sessions now know when and how to use delegator (/delegator).',
-  },
-  {
-    host: 'codex',
-    template: ['codex', 'skills', 'delegator', 'SKILL.md'],
-    dir: ['.codex', 'skills', 'delegator'],
-    installedMsg: 'new Codex sessions now know when and how to use delegator (/delegator).',
-  },
-  {
-    host: 'agent-skills',
-    aliases: ['agents-skills'],
-    template: ['generic', 'skills', 'delegator', 'SKILL.md'],
-    dir: ['.agents', 'skills', 'delegator'],
-    installedMsg: 'any Agent Skills-compatible agent now discovers the delegator skill.',
-  },
-];
-const findSkillHost = (host: string): SkillHost | undefined =>
-  SKILL_HOSTS.find((h) => h.host === host || (h.aliases?.includes(host) ?? false));
-const skillDest = (h: SkillHost): string => path.join(os.homedir(), ...h.dir, 'SKILL.md');
-function skillVersion(text: string): string {
-  const norm = text.replace(/\r\n/g, '\n');
-  const fm = norm.match(/^---\n([\s\S]*?)\n---/);
-  const m = (fm?.[1] ?? '').match(/^\s*delegator-skill-version:\s*["']?([^"'\n]+?)["']?\s*$/m);
-  return m?.[1]?.trim() ?? 'unknown';
-}
-type ScannedSkill = {
-  host: string;
-  path: string;
-  installed: string;
-  shipped: string;
-  stale: boolean;
-  template: string[];
-};
-function scanInstalledSkills(): ScannedSkill[] {
-  const out: ScannedSkill[] = [];
-  for (const skillHost of SKILL_HOSTS) {
-    const p = path.join(os.homedir(), ...skillHost.dir, 'SKILL.md');
-    if (!fs.existsSync(p)) continue;
-    try {
-      const shipped = skillVersion(fs.readFileSync(adapterPath(...skillHost.template), 'utf8'));
-      const installed = skillVersion(fs.readFileSync(p, 'utf8'));
-      out.push({
-        host: skillHost.host,
-        path: p,
-        installed,
-        shipped,
-        stale: installed !== shipped,
-        template: skillHost.template,
-      });
-    } catch {
-      out.push({
-        host: skillHost.host,
-        path: p,
-        installed: 'unreadable',
-        shipped: '',
-        stale: true,
-        template: skillHost.template,
-      });
-    }
-  }
-  return out;
-}
-
 skillCmd
   .command('show')
-  .description('print the generic delegator SKILL.md (paste into any agent that has no installer)')
+  .description('print the delegator SKILL.md (paste into any agent that has no installer)')
   .option('--json', 'output machine-readable JSON')
   .action((opts: { json?: boolean }) => {
     try {
-      const text = fs.readFileSync(adapterPath('generic', 'skills', 'delegator', 'SKILL.md'), 'utf8');
+      const text = fs.readFileSync(bundledSkillPath(), 'utf8');
       emit(
         { text },
         () => {
@@ -1395,21 +1206,23 @@ skillCmd
   .option('--json', 'output machine-readable JSON')
   .action((host: string, opts: { json?: boolean }) => {
     try {
-      const skillHost = findSkillHost(host);
-      if (!skillHost) {
-        console.error(`unknown host "${host}". Supported hosts: ${SKILL_HOSTS.map((h) => h.host).join(', ')}.`);
+      const outcome = installSkillForHost(host);
+      if (!outcome.ok) {
+        const supported = HOST_MAPPINGS.map((h) => h.host).join(', ');
+        console.error(`unknown host "${host}". Supported hosts: ${supported}.`);
         console.error('For any other agent: dlg skill show   # then paste the skill into its instruction file');
         process.exit(2);
-        return;
       }
-      const dest = skillDest(skillHost);
-      fs.mkdirSync(path.dirname(dest), { recursive: true });
-      fs.copyFileSync(adapterPath(...skillHost.template), dest);
+      if (!outcome.result.installed) {
+        console.error(outcome.result.message);
+        process.exit(1);
+      }
+      const { mapping, result } = outcome;
       emit(
-        { host: skillHost.host, installed: true, path: dest },
+        { host: mapping.host, installed: true, path: result.path },
         () => {
-          console.log(`installed skill: ${dest}`);
-          console.log(skillHost.installedMsg);
+          console.log(`installed skill: ${result.path}`);
+          console.log(mapping.installedMsg);
           console.log('delegator keeps it up to date automatically when you update dlg.');
         },
         opts.json,
@@ -1738,7 +1551,18 @@ defineCommand('clean [id]')
     }
   });
 
-store.setRunsProject(process.cwd());
-maybeCheckForUpdate();
-maybeAutoUpdateSkills();
-program.parseAsync(process.argv).catch(fail);
+async function main(): Promise<void> {
+  store.setRunsProject(process.cwd());
+  const isVersionFlag = process.argv.includes('--version') || process.argv.includes('-v');
+  const skipNotifier =
+    Boolean(process.env.CI) || process.argv.includes('--json') || isVersionFlag || process.argv[2] === 'update';
+  const skipRefresh = Boolean(process.env.CI) || isVersionFlag;
+  await keepInstalledSkillsFresh({
+    quiet: process.argv.includes('--json'),
+    skipNotifier,
+    skipRefresh,
+  });
+  await program.parseAsync(process.argv);
+}
+
+main().catch(fail);

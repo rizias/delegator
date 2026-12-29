@@ -35,6 +35,7 @@ const processTests = [
   'tests/runner-lifecycle.test.ts',
   'tests/runtime-factory.test.ts',
   'tests/session-capture.test.ts',
+  'tests/skill-updater.test.ts',
   'tests/spawn-record.test.ts',
   'tests/trace-fidelity.test.ts',
   'tests/turn-done.test.ts',

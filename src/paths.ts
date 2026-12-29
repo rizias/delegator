@@ -11,7 +11,6 @@ export const globalConfigPath = (): string => path.join(configHome(), 'providers
 export const runtimesConfigPath = (): string => path.join(configHome(), 'runtimes.yaml');
 export const secretsPath = (): string => path.join(configHome(), 'secrets.yaml');
 export const stateFilePath = (): string => path.join(configHome(), 'state.json');
-export const updateCheckPath = (): string => path.join(configHome(), 'update-check.json');
 export const runsJournalPath = (): string => path.join(configHome(), 'runs.jsonl');
 export const projectsRoot = (): string => path.join(configHome(), 'projects');
 export const gcStatePath = (): string => path.join(configHome(), 'gc-state.json');

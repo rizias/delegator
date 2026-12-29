@@ -1,6 +1,6 @@
 # Using delegator from any host (and several at once)
 
-The core insight: **delegator is one CLI on your machine.** Every orchestrator — Claude Code, Codex, OpenCode, Pi — drives the *same* `dlg` binary (`delegator` is the same command) and the *same* `~/.delegator/` config. The host is just the brain that decides; the dispatch, isolation, and bounding are identical everywhere.
+The core insight: **delegator is one CLI on your machine.** Every orchestrator — Claude Code, Codex, OpenCode, Pi — drives the _same_ `dlg` binary (`delegator` is the same command) and the _same_ `~/.delegator/` config. The host is just the brain that decides; the dispatch, isolation, and bounding are identical everywhere.
 
 See [GLOSSARY.md](GLOSSARY.md) for the public terms used here.
 
@@ -37,18 +37,18 @@ limits, tools, fallback, and other model defaults; explicit profile values take 
 Two levels of integration, both optional:
 
 1. **Bare CLI** — works in any agent today, zero setup. The brain runs `dlg …` like any tool.
-2. **Host adapter (skill)** — teaches that specific host *when* and *how* to delegate, in its native format. Same CLI underneath.
+2. **Host adapter (skill)** — teaches that specific host _when_ and _how_ to delegate, in its native format. Same CLI underneath.
 
-| Target | Command | Where it goes |
-|---|---|---|
-| Claude Code | `dlg skill install claude-code` | `~/.claude/skills/delegator/` |
-| Codex | `dlg skill install codex` | `~/.codex/skills/delegator/` |
-| **Any Agent Skills-compatible agent** | `dlg skill install agent-skills` | `~/.agents/skills/delegator/` |
-| **Literally anything else** | `dlg skill show` | prints the skill — paste it into that agent's instruction file (rules, system prompt, …) |
+| Target                                | Command                          | Where it goes                                                                            |
+| ------------------------------------- | -------------------------------- | ---------------------------------------------------------------------------------------- |
+| Claude Code                           | `dlg skill install claude-code`  | `~/.claude/skills/delegator/`                                                            |
+| Codex                                 | `dlg skill install codex`        | `~/.codex/skills/delegator/`                                                             |
+| **Any Agent Skills-compatible agent** | `dlg skill install agent-skills` | `~/.agents/skills/delegator/`                                                            |
+| **Literally anything else**           | `dlg skill show`                 | prints the skill — paste it into that agent's instruction file (rules, system prompt, …) |
 
-So "I have 50 different agents" needs no 50 integrations: one `dlg skill install agent-skills` writes a host-neutral skill into `~/.agents/skills/` that every Agent Skills-compatible agent discovers, and the escape hatch `dlg skill show` covers every other format by copy-paste. The adapter is just text. The guarantee that delegator *works* comes from the CLI; the adapter only improves *when the brain reaches for it*.
+So "I have 50 different agents" needs no 50 integrations: one `dlg skill install agent-skills` writes a host-neutral skill into `~/.agents/skills/` that every Agent Skills-compatible agent discovers, and the escape hatch `dlg skill show` covers every other format by copy-paste. The adapter is just text. The guarantee that delegator _works_ comes from the CLI; the adapter only improves _when the brain reaches for it_.
 
-**Skills stay current on their own.** Each installed skill carries a version stamp (`metadata.delegator-skill-version`, a UTC timestamp). When you update the `dlg` binary, the next `dlg` command refreshes the installed global skill to the version this `dlg` ships and writes a stderr notice when it changes one — no command, no flag (so don't hand-edit the installed global copy; the next update overwrites it). To customize the skill for one project, drop your own `SKILL.md` into that project's skills folder: on Codex/Pi a project skill overrides the global one, but on Claude Code the global (personal) skill wins, so there it can't be overridden per-project.
+**Skills stay current on their own.** Installed skills are tracked in `~/.delegator/skills-registry.json` and carry a version stamp (`delegator-skill-version`) matching the package version. When you update the `dlg` binary, the next `dlg` command refreshes registered copies (and adopts existing global copies from earlier releases that contain a `delegator-skill-version` frontmatter stamp) without touching user files in the skill folder. Existing user files that conflict with shipped filenames are skipped instead of overwritten. To customize the skill for one project, keep your own notes alongside `SKILL.md` or place a project skill in that project's skills folder.
 
 ## Several agents at once
 
@@ -56,7 +56,7 @@ Open Claude Code, Codex, and OpenCode in the same repo simultaneously — all th
 
 - They share `~/.delegator/` (providers, secrets, key pools) — one place to configure.
 - Runs are grouped per project: spawned CLI runs in git projects get their own worktree, non-git CLI runs get a workspace copy, and direct-API runs have neither.
-- A *provider* runs **unbounded by default** — cap it with `maxConcurrent` (e.g. `maxConcurrent: 1` for one run at a time; a model can also cap itself with `limits.concurrent` — see [verification-model.md](verification-model.md) §1). Dispatches past a cap queue rather than overlap. Parallelism across *different* providers/hosts is always free.
+- A _provider_ runs **unbounded by default** — cap it with `maxConcurrent` (e.g. `maxConcurrent: 1` for one run at a time; a model can also cap itself with `limits.concurrent` — see [verification-model.md](verification-model.md) §1). Dispatches past a cap queue rather than overlap. Parallelism across _different_ providers/hosts is always free.
 - A run id is global; `dlg status` from any host sees all runs for that project. Listing reaps a run whose owner PID is dead into terminal `failed`; it does not kill a worker process that outlived its owner.
 
 So "I want each of them to use delegator" = install each host's adapter once (or just rely on the bare CLI). No per-host servers, no coordination.
@@ -86,10 +86,10 @@ Drop a `.delegator.yaml` in the repo root (config-first; or run `dlg restrict`):
 ```yaml
 # Only these worker handles may run in this repo
 restrict:
-  workers: [openai-codex/gpt-6.1-sol, zai/glm-5.2]   # entries are [runtime/]provider/model handles
+  workers: [openai-codex/gpt-6.1-sol, zai/glm-5.2] # entries are [runtime/]provider/model handles
 ```
 
-Now `dlg providers` reports every other worker as `restricted`, and any attempt to run one is refused with a message naming the allowed set. This is the "open the project in Codex and say *use only your own models*" case: the allow-list is the hard cap — the global registry can only be narrowed here, never widened. Pin a repo to a chosen vendor in three lines. (`restrict.tiers` does the same if you still use the optional legacy `tiers:` block.)
+Now `dlg providers` reports every other worker as `restricted`, and any attempt to run one is refused with a message naming the allowed set. This is the "open the project in Codex and say _use only your own models_" case: the allow-list is the hard cap — the global registry can only be narrowed here, never widened. Pin a repo to a chosen vendor in three lines. (`restrict.tiers` does the same if you still use the optional legacy `tiers:` block.)
 
 ## Continue a worker session
 
@@ -156,14 +156,14 @@ receipt chains as whole units.
 
 An impossible continuation creates a rejected child and exits `3`:
 
-| Error type | Meaning |
-|---|---|
-| `continue-worktree-gone` | The worktree was removed; start a new run. |
-| `continue-no-session` | No backend session id was saved. |
-| `continue-unsupported` | The message names the reason: unconfigured runtime, in-process execution, missing `session.resumeArgs`, dirty/non-Git run, or rejected parent. |
-| `continue-worker-unavailable` | The parent's actual worker cannot run now. |
-| `continue-locked` | A continuation holds the chain's admission slot, or a chain member is still active. Retry after it finishes. |
-| `continue-not-chain-head` | Continue the head id named in the message. |
+| Error type                    | Meaning                                                                                                                                        |
+| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `continue-worktree-gone`      | The worktree was removed; start a new run.                                                                                                     |
+| `continue-no-session`         | No backend session id was saved.                                                                                                               |
+| `continue-unsupported`        | The message names the reason: unconfigured runtime, in-process execution, missing `session.resumeArgs`, dirty/non-Git run, or rejected parent. |
+| `continue-worker-unavailable` | The parent's actual worker cannot run now.                                                                                                     |
+| `continue-locked`             | A continuation holds the chain's admission slot, or a chain member is still active. Retry after it finishes.                                   |
+| `continue-not-chain-head`     | Continue the head id named in the message.                                                                                                     |
 
 If the backend no longer knows the session, the child starts and fails with exit `4`. A matching
 runtime `notFoundPattern` classifies it as `continue-session-not-found`; otherwise normal worker
@@ -174,13 +174,13 @@ stops configuration loading at `runtimes.<id>.session.notFoundPattern`. It never
 
 `dlg run` and `dlg continue` (blocking) exit with:
 
-| Exit code | Meaning |
-|---|---|
-| `0` | Run completed; under `auto`, it is applied only when eligible |
-| `1` | Internal CLI error |
-| `2` | Usage / config error |
-| `3` | Terminal `rejected` result before completion (for example, no available worker or validation) |
-| `4` | Run finished with a NON-success status — `partial`, `requires-review`, `failed`, or `killed-*` (the envelope is still valid) |
+| Exit code | Meaning                                                                                                                      |
+| --------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `0`       | Run completed; under `auto`, it is applied only when eligible                                                                |
+| `1`       | Internal CLI error                                                                                                           |
+| `2`       | Usage / config error                                                                                                         |
+| `3`       | Terminal `rejected` result before completion (for example, no available worker or validation)                                |
+| `4`       | Run finished with a NON-success status — `partial`, `requires-review`, `failed`, or `killed-*` (the envelope is still valid) |
 
 **`requires-review` (exit 4):** the patch is kept but is **never auto-applied**. This happens when the worker edited a judge file — test sources, test config, CI workflows, snapshots, or fixtures — making the verification result untrustworthy (see judge-path detection in [verification-model.md](verification-model.md)). Under `policy: auto` the apply is refused. Inspect the kept worktree/patch, then `dlg apply <id>` to apply manually after review.
 
@@ -190,15 +190,15 @@ Whether the heavy git checkout survives is governed by `defaults.worktreeRetenti
 (default `keep-unfinished`); when extraction produces a non-empty patch, `patch.diff` is persisted
 either way, so `dlg apply <id>` can apply it regardless.
 
-| Status | What it means | Worktree kept? (default `keep-unfinished`) |
-|---|---|---|
-| `completed` | Worker finished; auto-apply needs a saved patch and eligibility | Continuable git sessions: kept until the continuation TTL permits cleanup. Other runs: checkout dropped, non-empty `patch.diff` kept. |
-| `partial` | Worker exited but verification failed | Yes — kept for inspection/recovery |
-| `requires-review` | Patch exists; verification not trustworthy (judge-tampered) | Yes |
-| `failed` | No usable patch, or a hard error | Yes |
-| `killed-timeout` / `killed-no-progress` | Killed by a control bound | Yes |
-| `killed-manual` | You stopped it with `dlg kill`; the partial patch is kept, nothing is retried | Yes |
-| `rejected` | Terminal result before completion | May be kept if work already started |
+| Status                                  | What it means                                                                 | Worktree kept? (default `keep-unfinished`)                                                                                            |
+| --------------------------------------- | ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `completed`                             | Worker finished; auto-apply needs a saved patch and eligibility               | Continuable git sessions: kept until the continuation TTL permits cleanup. Other runs: checkout dropped, non-empty `patch.diff` kept. |
+| `partial`                               | Worker exited but verification failed                                         | Yes — kept for inspection/recovery                                                                                                    |
+| `requires-review`                       | Patch exists; verification not trustworthy (judge-tampered)                   | Yes                                                                                                                                   |
+| `failed`                                | No usable patch, or a hard error                                              | Yes                                                                                                                                   |
+| `killed-timeout` / `killed-no-progress` | Killed by a control bound                                                     | Yes                                                                                                                                   |
+| `killed-manual`                         | You stopped it with `dlg kill`; the partial patch is kept, nothing is retried | Yes                                                                                                                                   |
+| `rejected`                              | Terminal result before completion                                             | May be kept if work already started                                                                                                   |
 
 ## Run statistics
 
@@ -209,11 +209,11 @@ model turns (`iterations`, when available), and token usage (`tokens.total`, inc
 
 ## Can a host refuse to use the skill?
 
-Honestly: a model *can* ignore a skill — skill/MCP invocation is probabilistic. Delegator mitigates this in layers, strongest last:
+Honestly: a model _can_ ignore a skill — skill/MCP invocation is probabilistic. Delegator mitigates this in layers, strongest last:
 
 1. **The CLI is always there.** Even with no skill, the brain can run `dlg` — and the user can say "use delegator" explicitly.
 2. **Adapter instruction** raises the odds the brain reaches for it on the right tasks.
 3. **Project rule** (`CLAUDE.md` / `AGENTS.md` line: "for mechanical/standard coding, delegate via `dlg run`") makes it a standing instruction, not a suggestion.
-4. **Hook (hard guarantee, Claude Code).** A `PreToolUse`/prompt hook can *require* delegation for matching tasks — the harness enforces it, not the model. This is the only true guarantee and is the M3 deliverable for hosts that support hooks.
+4. **Hook (hard guarantee, Claude Code).** A `PreToolUse`/prompt hook can _require_ delegation for matching tasks — the harness enforces it, not the model. This is the only true guarantee and is the M3 deliverable for hosts that support hooks.
 
 Pick the level you want per host; the CLI floor means delegator is never unavailable, only under-used at worst.

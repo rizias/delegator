@@ -33,7 +33,7 @@
   },
   "files": [
     "dist",
-    "adapters",
+    "skills",
     "CHANGELOG.md",
     "docs/logo.png",
     "docs/QUICKSTART.md",
@@ -46,32 +46,35 @@
     "docs/architecture.svg",
     "examples",
     "runtimes.default.yaml",
-    "README.md"
+    "README.md",
+    "LICENSE"
   ],
   "scripts": {
     "build": "node scripts/clean.mjs && tsc -p tsconfig.build.json",
-    "format": "prettier --write src tests eslint.config.mjs vitest.config.ts scripts/gitleaks-if-present.mjs scripts/clean.mjs .oxlintrc.json .prettierrc.json knip.json lefthook.yml tsconfig.json tsconfig.build.json package.json",
-    "format:check": "prettier --check src tests eslint.config.mjs vitest.config.ts scripts/gitleaks-if-present.mjs scripts/clean.mjs .oxlintrc.json .prettierrc.json knip.json lefthook.yml tsconfig.json tsconfig.build.json package.json",
-    "lint": "oxlint src tests eslint.config.mjs vitest.config.ts scripts/gitleaks-if-present.mjs scripts/clean.mjs --deny-warnings",
+    "format": "prettier --write src tests eslint.config.mjs vitest.config.ts scripts/gitleaks-if-present.mjs scripts/clean.mjs scripts/changelog-release.mjs scripts/skill-version.mjs .oxlintrc.json .prettierrc.json knip.json lefthook.yml tsconfig.json tsconfig.build.json package.json",
+    "format:check": "prettier --check src tests eslint.config.mjs vitest.config.ts scripts/gitleaks-if-present.mjs scripts/clean.mjs scripts/changelog-release.mjs scripts/skill-version.mjs .oxlintrc.json .prettierrc.json knip.json lefthook.yml tsconfig.json tsconfig.build.json package.json",
+    "lint": "oxlint src tests eslint.config.mjs vitest.config.ts scripts/gitleaks-if-present.mjs scripts/clean.mjs scripts/changelog-release.mjs scripts/skill-version.mjs --deny-warnings",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "knip": "knip",
     "check": "npm run format:check && npm run lint && npm run typecheck && npm run knip && npm test",
     "prepack": "npm run build",
-    "prepublishOnly": "npm test",
+    "prepublishOnly": "npm run check",
     "test": "npm run build && vitest run",
-    "version": "node scripts/changelog-release.mjs"
+    "version": "node scripts/changelog-release.mjs && node scripts/skill-version.mjs"
   },
   "publishConfig": {
     "access": "public"
   },
   "dependencies": {
     "commander": "^13.1.0",
+    "update-notifier": "^7.3.1",
     "yaml": "^2.7.0",
     "zod": "^3.24.0"
   },
   "devDependencies": {
     "@stylistic/eslint-plugin": "^5.10.0",
     "@types/node": "^22.10.0",
+    "@types/update-notifier": "^6.0.9",
     "knip": "^6.58.0",
     "lefthook": "^2.3.3",
     "oxlint": "^1.99.0",

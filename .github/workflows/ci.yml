@@ -4,31 +4,29 @@ on:
   push:
     branches: [main]
   pull_request:
-  workflow_dispatch:  # allow manual "Run workflow" from the Actions tab (no push/PR needed)
+  workflow_dispatch:
 
 jobs:
-  test:
+  check:
     runs-on: ${{ matrix.os }}
     strategy:
-      # Run EVERY OS/node cell to completion — don't cancel siblings on the first failure. A
-      # platform-specific flake then surfaces the full picture in one run instead of one-per-push.
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
-        node: ['22', '24']
+        node: ['22.18', '22', '24']
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: ${{ matrix.node }}
           cache: npm
       - run: npm ci
-      - run: npm test
+      - run: npm run check
 
   secret-scan:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 0
       - name: gitleaks

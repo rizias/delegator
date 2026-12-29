@@ -23,12 +23,14 @@ Claude Code, Codex, OpenCode (1.x and 2.x), Grok, GLM, MiMo, DeepSeek, LM Studio
 
 ```shell
 npm install -g @rizias/delegator   # the dlg CLI
-dlg init                           # scaffold ~/.delegator/
-dlg skill install claude-code      # or: codex | agent-skills (universal — any Agent Skills-compatible agent)
+dlg init                           # scaffold ~/.delegator/ (and optionally install the skill interactively)
+dlg skill install claude-code      # or: codex | agent-skills (one harness at a time)
 ```
 
-`dlg skill show` prints the skill for any other instruction format. Or tell your agent *"set up
-Delegator for this project"* — it runs these and drafts `providers.yaml`.
+`dlg skill show` prints the bundled skill (`skills/delegator/SKILL.md`). Or tell your agent
+_"set up Delegator for this project"_ — it runs these and drafts `providers.yaml`.
+When `dlg` notifies you of a newer version in a terminal, run `dlg update`; registered skill
+copies refresh automatically on the next run while keeping your own files untouched.
 
 Each worker logs in itself (`claude` → `/login`, `codex login`, `opencode auth login`, `grok login`, …); Delegator
 spawns it, never logs in for it. API keys go in `~/.delegator/secrets.yaml`.
@@ -38,16 +40,16 @@ spawns it, never logs in for it. API keys go in `~/.delegator/secrets.yaml`.
 
 ## Why use it
 
-Delegator runs *alongside* native subagents — it does not replace them:
+Delegator runs _alongside_ native subagents — it does not replace them:
 
-| You want to… | A native subagent… | A Delegator worker… |
-| --- | --- | --- |
-| Work off your own context window | runs in-process and **shares your session** | is a **separate process** with its own pool |
-| Not get burned by a multi-hour runaway | inherits your session's limits | runs under a **hard wall-clock + no-progress budget** |
-| Not trust a worker's "it's done" | is trusted by default | is **checked by your own build and tests** in a throwaway worktree |
-| Stay in control of your tree | edits your working tree directly | changes nothing until **`dlg apply`** (default policy); `dlg undo` reverses it |
+| You want to…                           | A native subagent…                          | A Delegator worker…                                                            |
+| -------------------------------------- | ------------------------------------------- | ------------------------------------------------------------------------------ |
+| Work off your own context window       | runs in-process and **shares your session** | is a **separate process** with its own pool                                    |
+| Not get burned by a multi-hour runaway | inherits your session's limits              | runs under a **hard wall-clock + no-progress budget**                          |
+| Not trust a worker's "it's done"       | is trusted by default                       | is **checked by your own build and tests** in a throwaway worktree             |
+| Stay in control of your tree           | edits your working tree directly            | changes nothing until **`dlg apply`** (default policy); `dlg undo` reverses it |
 
-A worker on a *different* subscription frees your usage window; one on the *same* shares it. Point it
+A worker on a _different_ subscription frees your usage window; one on the _same_ shares it. Point it
 at anything — a local model, a second account, a spare API key, an agent CLI. Each is one YAML entry.
 
 ## How it works
@@ -69,18 +71,18 @@ a local server:
 ```yaml
 version: 1
 providers:
-  openai-codex:                 # your ChatGPT/Codex plan
+  openai-codex: # your ChatGPT/Codex plan
     protocol: openai
     auth: subscription
     defaultRuntime: codex
     models: { gpt-6.1-sol: {} }
 
-  anthropic:                    # native Claude Code on your subscription
+  anthropic: # native Claude Code on your subscription
     protocol: anthropic
     auth: subscription
     models: { claude-sonnet-5-5: {} }
 
-  local:                        # a local server (LM Studio, Ollama, vLLM…)
+  local: # a local server (LM Studio, Ollama, vLLM…)
     protocol: openai
     auth: none
     baseUrl: http://localhost:1234/v1
@@ -117,9 +119,11 @@ Write a brief — a goal and a definition of done:
 
 ```markdown
 ## Goal
+
 Add tests for provider fallback behavior.
 
 ## Definition of done
+
 - Successful and exhausted fallback are both covered.
 - The project test command passes.
 ```
@@ -194,16 +198,16 @@ Delegator assumes workers are useful but not fully trusted.
 
 ## Documentation
 
-| Document | Purpose |
-| --- | --- |
-| [Quickstart](docs/QUICKSTART.md) | Install, add a worker, first run, reset |
-| [Config](docs/CONFIG.md) | Provider, model, runtime, secret, and project config |
-| [Usage](docs/USAGE.md) | Host integration and CLI workflows |
-| [Model guide](docs/MODEL-GUIDE.md) | Which model or provider for which kind of task |
-| [Architecture](docs/ARCHITECTURE.md) | Components, lifecycle, statuses, trust model |
-| [Verification model](docs/verification-model.md) | How verification stays separate from worker claims |
-| [Glossary](docs/GLOSSARY.md) | Orchestrator, worker, runtime, handle, envelope, receipt |
-| [Provider config recipe](examples/providers.example.yaml) | Annotated, copy-paste provider and secret config |
+| Document                                                  | Purpose                                                  |
+| --------------------------------------------------------- | -------------------------------------------------------- |
+| [Quickstart](docs/QUICKSTART.md)                          | Install, add a worker, first run, reset                  |
+| [Config](docs/CONFIG.md)                                  | Provider, model, runtime, secret, and project config     |
+| [Usage](docs/USAGE.md)                                    | Host integration and CLI workflows                       |
+| [Model guide](docs/MODEL-GUIDE.md)                        | Which model or provider for which kind of task           |
+| [Architecture](docs/ARCHITECTURE.md)                      | Components, lifecycle, statuses, trust model             |
+| [Verification model](docs/verification-model.md)          | How verification stays separate from worker claims       |
+| [Glossary](docs/GLOSSARY.md)                              | Orchestrator, worker, runtime, handle, envelope, receipt |
+| [Provider config recipe](examples/providers.example.yaml) | Annotated, copy-paste provider and secret config         |
 
 ## FAQ
 

@@ -1,14 +1,5 @@
 name: Release
 
-# One-button release. Actions tab → "Release" → Run workflow → pick patch / minor / major.
-# It runs tests, bumps the version, pushes the version commit + tag, then publishes to npm.
-#
-# npm auth uses OIDC Trusted Publishing (no NPM_TOKEN secret). One-time setup on npmjs.com:
-#   package → Settings → Trusted Publisher → GitHub Actions →
-#     owner: rizias   repo: delegator   workflow: release.yml
-# Alternative (token instead of OIDC): drop `id-token: write`, add a repo secret NPM_TOKEN,
-# and set `env: { NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }} }` on the `npm publish` step.
-
 on:
   workflow_dispatch:
     inputs:
@@ -19,11 +10,9 @@ on:
         default: patch
 
 permissions:
-  contents: write   # push the version commit + tag back to main
-  id-token: write   # OIDC Trusted Publishing to npm
+  contents: write
+  id-token: write
 
-# Serialize releases: two manual runs from the same HEAD would otherwise both bump to the
-# same next semver and race on publish/push. A second release waits for the first.
 concurrency:
   group: release
   cancel-in-progress: false
@@ -32,25 +21,28 @@ jobs:
   release:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
-          node-version: '22'
+          node-version: '24'
           registry-url: 'https://registry.npmjs.org'
           cache: npm
       - run: npm ci
-      - run: npm test                     # fail before bumping if anything is red
-      - run: npm install -g npm@latest     # npm >= 11.5, required for OIDC trusted publishing
+      - run: npm run check
+      - run: npm install -g npm@latest
       - name: Commit identity
         run: |
           git config user.name "rizias"
           git config user.email "42223893+rizias@users.noreply.github.com"
-      - run: npm version ${{ inputs.bump }}   # bumps package.json + lock; the `version` npm hook also
-                                              # promotes CHANGELOG [Unreleased] -> the new version + date
-                                              # and git-adds it; then commits all of it and tags vX.Y.Z
-      # Push the version commit + tag BEFORE publishing. If publish later fails, the tag is
-      # already in the repo and you can just re-run publish — recoverable. The other direction
-      # (publish succeeds, push fails) leaves npm with a version that has no matching tag, which
-      # is irreversible on the npm side, so push-first is the safer order.
+      - run: npm version ${{ inputs.bump }}
+      - name: Release notes
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          awk -v head="## [$version] " 'index($0, head) == 1 { found = 1; next } found && /^## \[/ { exit } found { print }' CHANGELOG.md > "$RUNNER_TEMP/release-notes.md"
+          grep -q '[^[:space:]]' "$RUNNER_TEMP/release-notes.md" || { echo "CHANGELOG.md: section [$version] is empty" >&2; exit 1; }
+          echo "RELEASE_TAG=v$version" >> "$GITHUB_ENV"
       - run: git push --follow-tags
-      - run: npm publish                       # OIDC; prepublishOnly reruns the tests
+      - run: npm publish
+      - run: gh release create "$RELEASE_TAG" --verify-tag --title "$RELEASE_TAG" --notes-file "$RUNNER_TEMP/release-notes.md"
+        env:
+          GH_TOKEN: ${{ github.token }}

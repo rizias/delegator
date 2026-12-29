@@ -6,9 +6,10 @@ import os from 'node:os';
 import { execFileSync, spawnSync, type SpawnSyncReturns } from 'node:child_process';
 import { stringify } from 'yaml';
 import { loadPackagedRuntimes } from '../src/config.ts';
-import { assertAll, createEnvWithoutCi, extractMatchGroup, mustExist } from './helpers/batch-a.ts';
+import { assertAll, createEnvWithoutCi, extractMatchGroup } from './helpers/batch-a.ts';
 
 const root = path.resolve('.');
+const shippedSkillPath = path.join(root, 'skills', 'delegator', 'SKILL.md');
 
 function runCli(args: string[], env: Record<string, string | undefined> = {}): SpawnSyncReturns<string> {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-cli-surface-'));
@@ -25,12 +26,15 @@ test('package is publishable and both bin names point at the CLI', () => {
     scripts: Record<string, string>;
     publishConfig: Record<string, string>;
     bin: Record<string, string>;
+    files: string[];
   };
   assert.equal(pkg.private, false);
-  assert.equal(pkg.scripts.prepublishOnly, 'npm test');
+  assert.equal(pkg.scripts.prepublishOnly, 'npm run check');
   assert.deepEqual(pkg.publishConfig, { access: 'public' });
   assert.equal(pkg.bin.dlg, './dist/cli.js');
   assert.equal(pkg.bin.delegator, './dist/cli.js');
+  assert.ok(pkg.files.includes('skills'));
+  assert.equal(pkg.files.includes('adapters'), false);
 });
 
 test('dlg update help exposes the self-update command', () => {
@@ -58,16 +62,8 @@ test('doctor discovers extra runtimes and API-key environment names only', () =>
   assert.doesNotMatch(r.stdout, new RegExp(secret));
 });
 
-test('startup version check does not break a normal json command', () => {
+test('startup version check stays silent in CI and non-TTY JSON commands', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-version-check-'));
-  fs.writeFileSync(
-    path.join(home, 'update-check.json'),
-    JSON.stringify({
-      checkedAt: Date.now(),
-      latest: '999.0.0',
-    }),
-    'utf8',
-  );
   const out = execFileSync(process.execPath, ['dist/cli.js', 'status', '--json'], {
     cwd: root,
     encoding: 'utf8',
@@ -110,30 +106,43 @@ test('skill help distinguishes a host skill from worker runtime equipment', () =
   assert.match(help, /NOT the per-worker equip\.skills CLI toggles/);
 });
 
-test('shipped codex adapter is a valid Codex skill (SKILL.md frontmatter)', () => {
-  const text = fs
-    .readFileSync(path.join(root, 'adapters', 'codex', 'skills', 'delegator', 'SKILL.md'), 'utf8')
-    .replace(/\r\n/g, '\n');
+test('single bundled skill is a valid host-neutral Agent Skill with top-level version stamp', () => {
+  assert.equal(fs.existsSync(path.join(root, 'adapters')), false);
+  const text = fs.readFileSync(shippedSkillPath, 'utf8').replace(/\r\n/g, '\n');
   assert.match(text, /^---\n/);
   assert.match(text, /^name: delegator$/m);
   assert.match(text, /^description: .+/m);
+  assert.match(text, /^delegator-skill-version: \d+\.\d+\.\d+$/m);
   assert.match(text, /\n---\n/);
+  assert.match(text, /User files may live in this skill folder/);
+  assertAll(['delegator', 'delegate', 'worker', 'save tokens'], (trig) => {
+    assert.match(text, new RegExp(trig, 'i'), `missing trigger word "${trig}"`);
+  });
+  assert.match(text, /never read[^\n]*secrets\.yaml/i);
+  assertAll(['dlg providers', 'dlg plan', 'dlg run', 'dlg result', 'dlg apply'], (cmd) => {
+    assert.ok(text.includes(cmd), `body missing command "${cmd}"`);
+  });
+  assertAll(
+    [
+      /for a Codex orchestrator/,
+      /Under a (Claude|Codex) orchestrator/,
+      /model_reasoning_effort/,
+      /Invoke this skill with \/delegator/,
+    ],
+    (leak) => {
+      assert.doesNotMatch(text, leak, `host-specific phrasing leaked: ${leak}`);
+    },
+  );
 });
 
-test('codex skill install copies the shipped adapter to ~/.codex/skills/delegator/SKILL.md, leaves AGENTS.md', () => {
-  const adapterFile = path.join(root, 'adapters', 'codex', 'skills', 'delegator', 'SKILL.md');
-  const shipped = fs.readFileSync(adapterFile, 'utf8');
+test('codex skill install copies the bundled skill to ~/.codex/skills/delegator/SKILL.md, leaves AGENTS.md', () => {
+  const shipped = fs.readFileSync(shippedSkillPath, 'utf8');
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-codex-home-'));
+  const dlgHome = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-codex-dlg-'));
   const r = spawnSync(process.execPath, [path.join(root, 'dist', 'cli.js'), 'skill', 'install', 'codex'], {
     cwd: home,
     encoding: 'utf8',
-    env: {
-      ...process.env,
-      CI: '1',
-      HOME: home,
-      USERPROFILE: home,
-      DELEGATOR_HOME: fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-codex-dlg-')),
-    },
+    env: { ...process.env, CI: '1', HOME: home, USERPROFILE: home, DELEGATOR_HOME: dlgHome },
   });
   assert.equal(r.status, 0, r.stderr);
   assert.equal(fs.readFileSync(path.join(home, '.codex', 'skills', 'delegator', 'SKILL.md'), 'utf8'), shipped);
@@ -186,47 +195,14 @@ test('skill install --help lists agent-skills and no longer mentions agents-md',
   assert.doesNotMatch(r.stdout, /agents-md/);
 });
 
-test('shipped generic adapter is a valid, host-neutral Agent Skill (SKILL.md)', () => {
-  const text = fs
-    .readFileSync(path.join(root, 'adapters', 'generic', 'skills', 'delegator', 'SKILL.md'), 'utf8')
-    .replace(/\r\n/g, '\n');
-  assert.match(text, /^---\n/);
-  assert.match(text, /^name: delegator$/m);
-  assert.match(text, /^description: .+/m);
-  assert.match(text, /\n---\n/);
-  assertAll(['delegator', 'delegate', 'worker', 'save tokens'], (trig) => {
-    assert.match(text, new RegExp(trig, 'i'), `missing trigger word "${trig}"`);
-  });
-  assert.match(text, /never read[^\n]*secrets\.yaml/i);
-  assertAll(['dlg providers', 'dlg plan', 'dlg run', 'dlg result', 'dlg apply'], (cmd) => {
-    assert.ok(text.includes(cmd), `body missing command "${cmd}"`);
-  });
-  assertAll(
-    [
-      /for a Codex orchestrator/,
-      /Under a (Claude|Codex) orchestrator/,
-      /model_reasoning_effort/,
-      /Invoke this skill with \/delegator/,
-    ],
-    (leak) => {
-      assert.doesNotMatch(text, leak, `host-specific phrasing leaked: ${leak}`);
-    },
-  );
-});
-
 test('agent-skills skill install writes ~/.agents/skills/delegator/SKILL.md; agents-skills alias works', () => {
   assertAll(['agent-skills', 'agents-skills'], (host) => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-agentskills-home-'));
+    const dlgHome = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-agentskills-dlg-'));
     const r = spawnSync(process.execPath, [path.join(root, 'dist', 'cli.js'), 'skill', 'install', host], {
       cwd: home,
       encoding: 'utf8',
-      env: {
-        ...process.env,
-        CI: '1',
-        HOME: home,
-        USERPROFILE: home,
-        DELEGATOR_HOME: fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-agentskills-dlg-')),
-      },
+      env: { ...process.env, CI: '1', HOME: home, USERPROFILE: home, DELEGATOR_HOME: dlgHome },
     });
     assert.equal(r.status, 0, r.stderr);
     const dest = path.join(home, '.agents', 'skills', 'delegator', 'SKILL.md');
@@ -244,7 +220,7 @@ test('removed agents-md host is rejected and lists the current hosts', () => {
   assert.match(r.stderr, /claude-code, codex, agent-skills/);
 });
 
-test('skill show prints the generic SKILL.md, not an AGENTS.md block', () => {
+test('skill show prints the bundled SKILL.md, not an AGENTS.md block', () => {
   const r = runCli(['skill', 'show']);
   assert.equal(r.status, 0);
   const text = r.stdout.replace(/\r\n/g, '\n');
@@ -253,33 +229,17 @@ test('skill show prints the generic SKILL.md, not an AGENTS.md block', () => {
   assert.doesNotMatch(text, /delegator:begin/);
 });
 
-test('shipped skills carry one global ISO-8601 timestamp version', () => {
-  const versions = [['claude-code'], ['codex'], ['generic']].map((seg) => {
-    const text = fs
-      .readFileSync(path.join(root, 'adapters', ...seg, 'skills', 'delegator', 'SKILL.md'), 'utf8')
-      .replace(/\r\n/g, '\n');
-    const m = mustExist(
-      text.match(/^\s*delegator-skill-version:\s*["']?(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)["']?\s*$/m),
-      `${seg.join('/')} missing an ISO-8601 UTC timestamp version`,
-    );
-    return mustExist(m[1], `${seg.join('/')} version match`);
-  });
-  assert.equal(new Set(versions).size, 1, `skill versions drifted: ${versions.join(', ')}`);
-});
-
-test('startup auto-refreshes a stale installed global skill', () => {
+test('startup adopts and refreshes a stale 0.6.x global skill with metadata stamp', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-auto-home-'));
   const env = createEnvWithoutCi(home, fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-auto-dlg-')));
-  const generic = path.join(root, 'adapters', 'generic', 'skills', 'delegator', 'SKILL.md');
-  const shippedVer = extractMatchGroup(fs.readFileSync(generic, 'utf8'), /delegator-skill-version:\s*["']?([^"'\n]+)/);
+  const shipped = fs.readFileSync(shippedSkillPath, 'utf8');
+  const shippedVer = extractMatchGroup(shipped, /^delegator-skill-version:\s*(\S+)/m);
   const dir = path.join(home, '.agents', 'skills', 'delegator');
   fs.mkdirSync(dir, { recursive: true });
   const dest = path.join(dir, 'SKILL.md');
   fs.writeFileSync(
     dest,
-    fs
-      .readFileSync(generic, 'utf8')
-      .replace(/delegator-skill-version:\s*["'][^"'\n]+["']/, 'delegator-skill-version: "2000-01-01T00:00:00Z"'),
+    '---\nname: delegator\ndescription: old\nmetadata:\n  delegator-skill-version: "2000-01-01T00:00:00Z"\n---\nold\n',
     'utf8',
   );
   const r = spawnSync(process.execPath, [path.join(root, 'dist', 'cli.js'), 'doctor'], {
@@ -288,55 +248,34 @@ test('startup auto-refreshes a stale installed global skill', () => {
     env,
   });
   assert.equal(r.status, 0, r.stderr);
-  const after = extractMatchGroup(fs.readFileSync(dest, 'utf8'), /delegator-skill-version:\s*["']?([^"'\n]+)/);
-  assert.equal(after, shippedVer, 'startup should have refreshed the stale skill to the shipped stamp');
+  const after = extractMatchGroup(fs.readFileSync(dest, 'utf8'), /^delegator-skill-version:\s*(\S+)/m);
+  assert.equal(after, shippedVer);
 });
 
-test('update-check.json is merged, not overwritten', () => {
-  const dlgHome = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-merge-dlg-'));
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-merge-home-'));
-  const cache = path.join(dlgHome, 'update-check.json');
-  fs.writeFileSync(cache, JSON.stringify({ checkedAt: Date.now(), latest: '99.0.0' }), 'utf8');
-  const env = createEnvWithoutCi(home, dlgHome);
-  spawnSync(process.execPath, [path.join(root, 'dist', 'cli.js'), 'doctor'], { cwd: home, encoding: 'utf8', env });
-  const merged = JSON.parse(fs.readFileSync(cache, 'utf8')) as Record<string, unknown>;
-  assert.equal(merged.latest, '99.0.0', 'the npm-version field must survive the skill check');
-  assert.ok(merged.skillCheckedVersion !== undefined, 'the skill check must add its own field');
-});
-
-test('startup refreshes a global skill whose version stamp is missing entirely', () => {
+test('startup skips an unstamped SKILL.md without overwriting user content', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-nostamp-home-'));
   const env = createEnvWithoutCi(home, fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-nostamp-dlg-')));
-  const generic = path.join(root, 'adapters', 'generic', 'skills', 'delegator', 'SKILL.md');
   const dir = path.join(home, '.agents', 'skills', 'delegator');
   fs.mkdirSync(dir, { recursive: true });
   const dest = path.join(dir, 'SKILL.md');
-  fs.writeFileSync(dest, fs.readFileSync(generic, 'utf8').replace(/\n\s*delegator-skill-version:[^\n]*/, ''), 'utf8');
-  assert.doesNotMatch(fs.readFileSync(dest, 'utf8'), /delegator-skill-version/);
+  const custom = '---\nname: delegator\ndescription: custom user skill\n---\nuser rules\n';
+  fs.writeFileSync(dest, custom, 'utf8');
   const r = spawnSync(process.execPath, [path.join(root, 'dist', 'cli.js'), 'doctor'], {
     cwd: home,
     encoding: 'utf8',
     env,
   });
   assert.equal(r.status, 0, r.stderr);
-  assert.match(
-    fs.readFileSync(dest, 'utf8'),
-    /delegator-skill-version:/,
-    'a stamp-less skill must be refreshed to the shipped copy',
-  );
+  assert.equal(fs.readFileSync(dest, 'utf8'), custom);
 });
 
-test('startup ignores a delegator-skill-version line in the body, not the frontmatter', () => {
+test('startup ignores a delegator-skill-version line placed only in the body', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-bodystamp-home-'));
   const env = createEnvWithoutCi(home, fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-bodystamp-dlg-')));
-  const generic = path.join(root, 'adapters', 'generic', 'skills', 'delegator', 'SKILL.md');
-  const shipped = fs.readFileSync(generic, 'utf8');
-  const shippedVer = extractMatchGroup(shipped, /delegator-skill-version:\s*["']?([^"'\n]+)/);
   const dir = path.join(home, '.agents', 'skills', 'delegator');
   fs.mkdirSync(dir, { recursive: true });
   const dest = path.join(dir, 'SKILL.md');
-  const tampered =
-    shipped.replace(/\n\s*delegator-skill-version:[^\n]*/, '') + `\n\ndelegator-skill-version: "${shippedVer}"\n`;
+  const tampered = '---\nname: delegator\ndescription: custom\n---\n\ndelegator-skill-version: 0.0.1\n';
   fs.writeFileSync(dest, tampered, 'utf8');
   const r = spawnSync(process.execPath, [path.join(root, 'dist', 'cli.js'), 'doctor'], {
     cwd: home,
@@ -344,29 +283,17 @@ test('startup ignores a delegator-skill-version line in the body, not the frontm
     env,
   });
   assert.equal(r.status, 0, r.stderr);
-  assert.equal(
-    fs.readFileSync(dest, 'utf8'),
-    shipped,
-    'a body-only stamp must not count as current; the skill must be refreshed',
-  );
+  assert.equal(fs.readFileSync(dest, 'utf8'), tampered);
 });
 
 test('startup does NOT refresh skills under CI', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-ci-home-'));
-  const env = {
-    ...process.env,
-    CI: '1',
-    HOME: home,
-    USERPROFILE: home,
-    DELEGATOR_HOME: fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-ci-dlg-')),
-  };
-  const generic = path.join(root, 'adapters', 'generic', 'skills', 'delegator', 'SKILL.md');
+  const dlgHome = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-ci-dlg-'));
+  const env = { ...process.env, CI: '1', HOME: home, USERPROFILE: home, DELEGATOR_HOME: dlgHome };
   const dir = path.join(home, '.agents', 'skills', 'delegator');
   fs.mkdirSync(dir, { recursive: true });
   const dest = path.join(dir, 'SKILL.md');
-  const stale = fs
-    .readFileSync(generic, 'utf8')
-    .replace(/delegator-skill-version:\s*["'][^"'\n]+["']/, 'delegator-skill-version: "2000-01-01T00:00:00Z"');
+  const stale = '---\nname: delegator\ndescription: old\ndelegator-skill-version: 0.0.1\n---\nold\n';
   fs.writeFileSync(dest, stale, 'utf8');
   const r = spawnSync(process.execPath, [path.join(root, 'dist', 'cli.js'), 'doctor'], {
     cwd: home,
@@ -374,11 +301,7 @@ test('startup does NOT refresh skills under CI', () => {
     env,
   });
   assert.equal(r.status, 0, r.stderr);
-  assert.match(
-    fs.readFileSync(dest, 'utf8'),
-    /delegator-skill-version: "2000-01-01T00:00:00Z"/,
-    'under CI the stale skill must be left untouched',
-  );
+  assert.equal(fs.readFileSync(dest, 'utf8'), stale);
 });
 
 test('key list --json emits JSON (the parent command no longer shadows the flag)', () => {
