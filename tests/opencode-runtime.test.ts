@@ -2,8 +2,8 @@ import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import os from 'node:os';
 import type { RuntimeContext, WorkerRuntimeAdapter } from '../src/types.ts';
+import { expectedOpenCodeV2LegacyArgs } from './helpers/wave4.ts';
 import {
   assertOpenCodeV2Flags,
   opencodeSessionCtx,
@@ -14,8 +14,9 @@ import {
   withReasoningEffort,
   withTempDir,
 } from './helpers/batch-b.ts';
+import { makeTempDir } from './helpers/git.ts';
 
-process.env.DELEGATOR_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-oc-'));
+process.env.DELEGATOR_HOME = makeTempDir('dlg-oc-');
 const { descriptorToAdapter } = await import('../src/runtimes/factory.ts');
 const { loadConfig, mergedRuntimeDescriptors } = await import('../src/config.ts');
 const { resolveWorkerHandle } = await import('../src/registry.ts');
@@ -39,14 +40,14 @@ function ctxFor(model: string, brief = 'multi\nline\nbrief'): RuntimeContext {
 }
 
 test(
-  'Windows dirty OpenCode reviews select a private server only for v2',
+  'Windows OpenCode selects --standalone by default for v2 (both Git and dirty) unless overridden',
   { skip: process.platform !== 'win32' },
   () => {
     const desc = requireDefined(mergedRuntimeDescriptors({}).opencode, 'opencode descriptor');
-    const baseCtx: RuntimeContext = { ...ctxFor('provider/model', 'BRIEF'), dirty: true };
+    const baseCtx: RuntimeContext = ctxFor('provider/model', 'BRIEF');
     baseCtx.resolved.worker.reasoningEffort = 'high';
     withTempDir('dlg oc versions ', (dir) => {
-      verifyOpenCodeVersionMatrix(dir, desc, baseCtx, descriptorToAdapter);
+      assert.doesNotThrow(() => verifyOpenCodeVersionMatrix(dir, desc, baseCtx, descriptorToAdapter));
     });
   },
 );
@@ -274,15 +275,7 @@ test('OpenCode 2 adapts legacy descriptor flags and preserves explicit extraArgs
   const ctx = ctxFor('provider/model');
   ctx.resolved.worker.reasoningEffort = 'high';
   ctx.resolved.worker.extraArgs = ['--agent', 'custom'];
-  assert.deepEqual(runtime.buildSpawn(ctx).args, [
-    'run',
-    '--auto',
-    '-m',
-    'provider/model#high',
-    '--agent',
-    'custom',
-    ctx.brief,
-  ]);
+  assert.deepEqual(runtime.buildSpawn(ctx).args, expectedOpenCodeV2LegacyArgs(ctx.brief));
 });
 
 test('OpenCode 1 keeps model selection when effort is empty on first turns and resumes', () => {

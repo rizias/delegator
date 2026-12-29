@@ -402,7 +402,7 @@ function applyOpencodeV2Equipment(ctx: RuntimeContext, spec: SpawnSpec): void {
   if (variant && modelIndex >= 0 && spec.args[modelIndex + 1]) {
     spec.args[modelIndex + 1] = spec.args[modelIndex + 1]!.split('#')[0] + '#' + variant;
   }
-  if (ctx.dirty && process.platform === 'win32') {
+  if (process.platform === 'win32') {
     const args = [...spec.args, ...positional, ...(ctx.resolved.worker.extraArgs ?? [])];
     const separator = args.indexOf('--');
     const options = separator === -1 ? args : args.slice(0, separator);

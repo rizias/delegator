@@ -1,3 +1,25 @@
+import type { z } from 'zod';
+import type {
+  BudgetSpecSchema,
+  NormalizedDelegatorConfigSchema,
+  NormalizedModelConfigSchema,
+  NormalizedProviderConfigSchema,
+  NormalizedTierConfigSchema,
+  NormalizedWorkerConfigSchema,
+  ProviderAuthSchema,
+  ProviderProtocolSchema,
+  RuntimeArgSchema,
+  RuntimeDescriptorSchema,
+  VerifyCommandSchema,
+  VerifySpecSchema,
+  WorkerCardSchema,
+} from './config.js';
+
+declare const runIdBrand: unique symbol;
+declare const projectKeyBrand: unique symbol;
+export type RunId = string & { readonly [runIdBrand]: true };
+export type ProjectKey = string & { readonly [projectKeyBrand]: true };
+
 export type TerminalStatus =
   | 'completed'
   | 'partial'
@@ -51,191 +73,23 @@ export type CheckoutState =
       readonly freedBytes: number;
     };
 export type RuntimeId = 'claude' | 'codex' | 'opencode' | 'pi' | 'api' | (string & {});
-export type ProviderProtocol = 'anthropic' | 'openai' | 'opencode' | 'none';
-export type ProviderAuth = 'api-key' | 'subscription' | 'none';
+export type ProviderProtocol = z.infer<typeof ProviderProtocolSchema>;
+export type ProviderAuth = z.infer<typeof ProviderAuthSchema>;
 
-export interface BudgetSpec {
-  wallClockMs: number;
-}
-
-export interface ProviderConfig {
-  kind: 'anthropic' | 'anthropic-compatible' | 'openai-compatible' | 'codex-cli' | 'opencode';
-  disabled?: true;
-  protocol?: ProviderProtocol;
-  auth?: ProviderAuth;
-  baseUrl?: string;
-  apiKey?: string;
-  apiKeyEnv?: string;
-  defaultRuntime?: string;
-  models?: Record<string, ModelConfig>;
-  modelCatalog?: ModelCatalogDescriptor;
-  rateLimit?: { rps: number };
-  maxConcurrent?: number;
-  concurrencyGroup?: string;
-  quota?: Record<string, unknown>;
-  notes?: string;
-}
-
-export interface WorkerCard {
-  goodFor?: string[];
-  avoidFor?: string[];
-  notes?: string;
-}
+export type BudgetSpec = z.infer<typeof BudgetSpecSchema>;
+export type ProviderConfig = z.infer<typeof NormalizedProviderConfigSchema>;
+export type WorkerCard = z.infer<typeof WorkerCardSchema>;
 
 export type ReasoningEffort = string;
 
-export type RuntimeMode = 'command' | 'direct-api';
-export type RuntimeArg = string | string[];
-
-export interface RuntimePromptDescriptor {
-  mode: 'stdin' | 'argv-last' | 'file';
-}
-
-export interface RuntimeRequestDescriptor {
-  method: string;
-  path: string;
-  headers?: Record<string, string>;
-  json?: unknown;
-  output?: RuntimeOutputDescriptor;
-}
-
-export interface RuntimeOutputDescriptor {
-  parser: string;
-  itemsPath?: string;
-  idPath?: string;
-}
-
-export interface RuntimeDescriptor {
-  mode?: RuntimeMode;
-  command?: string;
-  protocol?: ProviderProtocol;
-  auth?: ProviderAuth | ProviderAuth[];
-  prompt?: RuntimePromptDescriptor;
-  args?: RuntimeArg[];
-  session?: {
-    preassign: 'uuid' | 'none';
-    resumeArgs: RuntimeArg[];
-    notFoundPattern?: string;
-  } | null;
-  env?: Record<string, string>;
-  request?: RuntimeRequestDescriptor;
-  output?: RuntimeOutputDescriptor;
-  equipment?: Record<string, unknown>;
-  parser?: string;
-  effortLevels?: { levels: string[]; default?: string };
-  authEnv?: string[];
-}
-
-export interface ModelCatalogDescriptor {
-  mode?: RuntimeMode;
-  command?: string;
-  args?: RuntimeArg[];
-  method?: string;
-  path?: string;
-  output?: RuntimeOutputDescriptor;
-  [key: string]: unknown;
-}
-
-export interface ModelConfig {
-  disabled?: true;
-  card?: WorkerCard;
-  budget?: Partial<BudgetSpec>;
-  fallback?: string | string[];
-  limits?: { concurrent?: number };
-  tools?: string[];
-  reasoningEffort?: string | { levels: string[]; default?: string };
-  contextWindow?: number;
-  price?: { inPerMtok?: number; outPerMtok?: number };
-}
-
-export interface Equipment {
-  profile?: 'inherit' | 'clean';
-  skills?: string[];
-  mcp?: string[];
-  tools?: string[];
-}
-
-export interface WorkerConfig {
-  provider: string;
-  model?: string;
-  reasoningEffort?: string;
-  reasoningEffortLevels?: string[];
-  runtime: RuntimeId;
-  budget?: Partial<BudgetSpec>;
-  fallback?: string | string[];
-  limits?: { concurrent?: number };
-  tools?: string[];
-  card?: WorkerCard;
-  contextWindow?: number;
-  price?: { inPerMtok?: number; outPerMtok?: number };
-  extraArgs?: string[];
-  equip?: Equipment;
-}
-
-export interface TierConfig {
-  chain: string[];
-  fallback: 'auto' | 'report';
-  tools?: string[];
-  budget?: Partial<BudgetSpec>;
-}
-
-export interface VerifyCommand {
-  command: string;
-  win?: string;
-  posix?: string;
-}
-
-export interface VerifySpec {
-  build?: string | VerifyCommand;
-  test?: string | VerifyCommand;
-  lint?: string | VerifyCommand;
-  timeoutMs?: number;
-  shell?: string;
-}
-
-export interface DelegatorConfig {
-  version: 1;
-  defaults: {
-    policy: Policy;
-    budget: BudgetSpec;
-    model?: string;
-    tools?: string[];
-    checkpointSeconds: number;
-    stallSeconds: number;
-    silenceKillSeconds: number;
-    keepRuns: number;
-    worktreeRetention: 'keep-unfinished' | 'on-finish' | 'keep';
-    deps: { mode: DepsMode; copyConcurrency: number };
-    continue: { keepWorktreeMs: number; cacheTtlWarnMs: number };
-    worktrees: {
-      maxBytes: number | null;
-      gcIntervalMs: number;
-      abandonedUnfinishedMs: number;
-      autoGc: boolean;
-    };
-    queueTimeoutSeconds: number;
-    queuePollSeconds: number;
-    autoApply: { maxFiles: number; maxLines: number };
-    retries: { rateLimit: number; server: number };
-    breaker: { failures: number; cooldownMs: number };
-    keyCooldownMs: number;
-  };
-  privacy: {
-    sensitivePaths: string[];
-  };
-  providers: Record<string, ProviderConfig>;
-  workers: Record<string, WorkerConfig>;
-  tiers: Record<string, TierConfig>;
-  runtimes?: Record<string, RuntimeDescriptor>;
-  verify?: VerifySpec;
-  restrict?: RestrictSpec;
-  warnings?: string[];
-}
-
-export interface RestrictSpec {
-  workers?: string[];
-  tiers?: string[];
-}
+export type RuntimeArg = z.infer<typeof RuntimeArgSchema>;
+export type RuntimeDescriptor = z.infer<typeof RuntimeDescriptorSchema>;
+export type ModelConfig = z.infer<typeof NormalizedModelConfigSchema>;
+export type WorkerConfig = z.infer<typeof NormalizedWorkerConfigSchema>;
+export type TierConfig = z.infer<typeof NormalizedTierConfigSchema>;
+export type VerifyCommand = z.infer<typeof VerifyCommandSchema>;
+export type VerifySpec = z.infer<typeof VerifySpecSchema>;
+export type DelegatorConfig = z.infer<typeof NormalizedDelegatorConfigSchema>;
 
 export type WorkerStatus = 'available' | 'degraded' | 'unavailable' | 'unconfigured' | 'restricted' | 'disabled';
 
@@ -455,6 +309,7 @@ export interface Envelope {
     incrementalPatchFile?: string;
     incrementalDiffStat?: string;
     appliedPatchKind?: 'cumulative' | 'incremental';
+    pendingOp?: 'applying' | 'undoing';
   };
   verification: VerificationResult;
   usage: {

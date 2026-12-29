@@ -48,7 +48,7 @@ Two levels of integration, both optional:
 
 So "I have 50 different agents" needs no 50 integrations: one `dlg skill install agent-skills` writes a host-neutral skill into `~/.agents/skills/` that every Agent Skills-compatible agent discovers, and the escape hatch `dlg skill show` covers every other format by copy-paste. The adapter is just text. The guarantee that delegator _works_ comes from the CLI; the adapter only improves _when the brain reaches for it_.
 
-**Skills stay current on their own.** Installed skills are tracked in `~/.delegator/skills-registry.json` and carry a version stamp (`delegator-skill-version`) matching the package version. When you update the `dlg` binary, the next `dlg` command refreshes registered copies (and adopts existing global copies from earlier releases that contain a `delegator-skill-version` frontmatter stamp) without touching user files in the skill folder. Existing user files that conflict with shipped filenames are skipped instead of overwritten. To customize the skill for one project, keep your own notes alongside `SKILL.md` or place a project skill in that project's skills folder.
+**Skills stay current on their own.** Installed skills are tracked in `~/.delegator/skills-registry.json` and carry a version stamp (`delegator-skill-version`) matching the package version. When you update the `dlg` binary, the next `dlg` command refreshes registered copies (and adopts existing global copies from earlier releases that contain a `delegator-skill-version` frontmatter stamp) without touching user files in the skill folder. Running `CI=1 dlg skill install <host>` also upgrades an existing stamped copy while leaving unrelated user files untouched. Existing user files that conflict with shipped filenames are skipped instead of overwritten. To customize the skill for one project, keep your own notes alongside `SKILL.md` or place a project skill in that project's skills folder.
 
 ## Several agents at once
 
@@ -109,9 +109,12 @@ a rejected attempt does not become the head. The model, runtime, worker, and def
 the parent's actual result, including a worker reached through fallback. There is no `-w` or `--tier`
 flag, and continuation does not fall back to another worker or a fresh session.
 
-Built-in codex, grok, claude, and opencode sessions support continuation in git worktrees. A completed,
-applied, failed, partial, or killed run can continue when its saved session and worktree remain.
-Pi, direct-api, no-git runs, and `--dirty` snapshots do not support continuation. Custom command
+Built-in codex, grok, claude, and opencode sessions support continuation in git worktrees and
+`--dirty` review snapshots. A completed, applied, failed, partial, or killed run can continue when
+its saved session and checkout remain. Pi, direct-api, and no-git runs do not support continuation.
+A `--dirty` continuation inherits `review`-only mode (no patches, verification, or apply), keeps
+seeing the original snapshot even if the real project changes, and expires strictly by
+`defaults.continue.keepWorktree` (never pinned by `keep` or the 72h unfinished limit). Custom command
 runtimes need a `session` descriptor; see [CONFIG.md](CONFIG.md#runtime-descriptors).
 OpenCode 1.x and 2.x are supported; Delegator selects the matching effort and permission flags.
 Before resuming OpenCode 2.x, it verifies that the session exists without sending the new prompt.
@@ -130,12 +133,17 @@ The child stores two patches:
 - `patch.diff` contains the whole result from the root's base commit.
 - `patch.incremental.diff` contains only this continuation's changes.
 
-`dlg apply <child>` uses the cumulative patch when the chain is unapplied. If only the immediate
-parent is applied, it uses the incremental patch. Any other applied ancestor or descendant causes
-`apply-chain-conflict`; undo the named applied run before applying a different result. `dlg undo`
-reverses the patch kind that was applied. It refuses to undo a run while applied descendants remain
-and lists their `dlg undo` commands in reverse chain order. Unapplied descendants do not block it.
-An order conflict leaves the working tree and applied flags unchanged.
+`dlg apply <child>` uses the cumulative patch when the chain is unapplied. If the applied runs form a
+contiguous prefix starting from a cumulative apply and ending at the immediate parent, it uses the
+incremental patch (including chains of 3 or more steps). Any other applied ancestor or descendant
+causes `apply-chain-conflict` and lists the required `dlg undo` commands in reverse order. `dlg undo`
+reverses the patch kind that was applied (even when a child cancels its parent and the cumulative
+patch is empty). It refuses to undo a run while applied descendants remain and lists their
+`dlg undo` commands in reverse chain order. Unapplied descendants do not block it. An order conflict
+leaves the working tree and applied flags unchanged. Both `apply` and `undo` hold the chain slot and
+record an intent flag (`changes.pendingOp`) before modifying the project; if a previous apply or undo
+was interrupted, both commands refuse blind retry on any chain member until you inspect `git status`
+and resolve it manually.
 
 `dlg status <id>` shows the chain and applied flags. `dlg result <id>` shows continuation metadata and
 both diff statistics. `dlg logs <child>` contains only that turn's events, beginning with `continue:`
@@ -151,19 +159,25 @@ or `dlg council` to drop expired worktrees, dead unfinished checkouts older than
 keeping receipts (`meta.json`, `envelope.json`, `patch.diff`) usable for `dlg result`, `dlg apply`,
 `dlg undo`, and `dlg gain`. Pass `--no-deps` (or `--deps none`) to `dlg run` or `dlg council` to skip
 copying `node_modules` when dependencies are not needed. `keepWorktree: 0` disables extra retention,
-while `on-finish` removes the worktree immediately. A positive `keepRuns` cap prunes older finished
-receipt chains as whole units.
+while `on-finish` removes the worktree immediately. `dlg clean <id>` deletes a standalone finished run (along with any rejected continuation attempts
+attached to it) or a single rejected continuation receipt without touching a live chain's shared
+checkout. For a root or non-rejected member of a multi-step chain it refuses and points to
+`dlg clean <rootId> --chain` (to remove the entire inactive chain) or `dlg clean --worktrees`
+(to drop only checkouts and keep receipts). `dlg clean --all` removes inactive chains as units and
+reports any skipped active chains.
+A positive `keepRuns` cap prunes older finished receipt chains as whole units, but an unexpired
+`continue.keepWorktree` TTL takes priority.
 
 An impossible continuation creates a rejected child and exits `3`:
 
-| Error type                    | Meaning                                                                                                                                        |
-| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| `continue-worktree-gone`      | The worktree was removed; start a new run.                                                                                                     |
-| `continue-no-session`         | No backend session id was saved.                                                                                                               |
-| `continue-unsupported`        | The message names the reason: unconfigured runtime, in-process execution, missing `session.resumeArgs`, dirty/non-Git run, or rejected parent. |
-| `continue-worker-unavailable` | The parent's actual worker cannot run now.                                                                                                     |
-| `continue-locked`             | A continuation holds the chain's admission slot, or a chain member is still active. Retry after it finishes.                                   |
-| `continue-not-chain-head`     | Continue the head id named in the message.                                                                                                     |
+| Error type                    | Meaning                                                                                                                                  |
+| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `continue-worktree-gone`      | The worktree was removed; start a new run.                                                                                               |
+| `continue-no-session`         | No backend session id was saved.                                                                                                         |
+| `continue-unsupported`        | The message names the reason: unconfigured runtime, in-process execution, missing `session.resumeArgs`, non-Git run, or rejected parent. |
+| `continue-worker-unavailable` | The parent's actual worker cannot run now.                                                                                               |
+| `continue-locked`             | A continuation holds the chain's admission slot, or a chain member is still active. Retry after it finishes.                             |
+| `continue-not-chain-head`     | Continue the head id named in the message.                                                                                               |
 
 If the backend no longer knows the session, the child starts and fails with exit `4`. A matching
 runtime `notFoundPattern` classifies it as `continue-session-not-found`; otherwise normal worker

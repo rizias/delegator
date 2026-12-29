@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import type { Policy, RunMeta } from '../src/types.ts';
+import type { RunMeta } from '../src/types.ts';
 import { dirSymlinkType, makeRunMeta } from './helpers/batch-c.ts';
 import { makeTempGitRepo } from './helpers/git.ts';
 
@@ -19,7 +19,7 @@ function mkMeta(repo: string, overrides: Partial<RunMeta> = {}): RunMeta {
   return makeRunMeta({
     id,
     state: 'done',
-    request: { workerId: 'w', cwd: repo, policy: 'workspace' as Policy, budget: { wallClockMs: 1 } },
+    request: { workerId: 'w', cwd: repo, policy: 'review', budget: { wallClockMs: 1 } },
     runtime: 'api',
     baseCommit: 'no-git',
     ownerPid: process.pid,

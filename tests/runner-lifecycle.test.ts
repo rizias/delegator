@@ -6,6 +6,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
 import type { DelegatorConfig, InProcessRuntime, WorkerRuntimeAdapter } from '../src/types.ts';
+import type { RuntimePorts } from '../src/ports.ts';
 import {
   asAdapter,
   asInProcess,
@@ -14,9 +15,8 @@ import {
   createStateRenameFailureSpy,
   installPostSpawnFailure,
   killTreeIfAlive,
-  resetRuntimePorts,
 } from './helpers/batch-c.ts';
-import { makeTempGitRepo } from './helpers/git.ts';
+import { makeTempGitRepo, makeTempDir } from './helpers/git.ts';
 
 const { loadConfig, saveSecret } = await import('../src/config.ts');
 const { executeRun } = await import('../src/runner.ts');
@@ -28,7 +28,6 @@ const store = await import('../src/runstore.ts');
 _assumeBinariesForTest(['node']);
 
 afterEach(() => {
-  resetRuntimePorts();
   vi.restoreAllMocks();
   syncBuiltinESMExports();
 });
@@ -38,11 +37,11 @@ interface SetupHandle {
   repo: string;
   cfg: DelegatorConfig;
   runtime: WorkerRuntimeAdapter & InProcessRuntime;
-  run: () => ReturnType<typeof executeRun>;
+  run: (ports?: RuntimePorts) => ReturnType<typeof executeRun>;
 }
 
 function setup(): SetupHandle {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-lifecycle-home-'));
+  const home = makeTempDir('dlg-lifecycle-home-');
   process.env.DELEGATOR_HOME = home;
   const repo = makeTempGitRepo('dlg-lifecycle-repo-');
   const workerScript = 'console.log(JSON.stringify({type:"item.completed",item:{type:"agent_message",text:"DONE"}}))';
@@ -78,12 +77,14 @@ function setup(): SetupHandle {
   const rawRuntime = buildRuntimeRegistry(cfg).fake;
   assert.ok(rawRuntime);
   const runtime = rawRuntime as WorkerRuntimeAdapter & InProcessRuntime;
-  const run = () =>
-    executeRun({ workerId: 'worker', cwd: repo, policy: 'review', brief: 'Reply DONE.' }, cfg, { fake: runtime });
+  const run = (ports?: RuntimePorts) =>
+    executeRun({ workerId: 'worker', cwd: repo, policy: 'review', brief: 'Reply DONE.', ports }, cfg, {
+      fake: runtime,
+    });
   return { home, repo, cfg, runtime, run };
 }
 
-test('test preload creates an isolated home only when none was supplied', () => {
+test('preload creates an isolated home only when none was supplied', () => {
   const preload = new URL('./setup.ts', import.meta.url).href;
   const env: NodeJS.ProcessEnv = { ...process.env };
   delete env.DELEGATOR_HOME;
@@ -132,14 +133,13 @@ test.each(['metadata', 'guardian'] as const)(
     assert.ok(rebuilt);
     Object.assign(s.runtime, rebuilt);
     const state: { injected: boolean; pid: number | undefined } = { injected: false, pid: undefined };
-    installPostSpawnFailure(failure, state);
+    const injected = installPostSpawnFailure(failure, state);
     onTestFinished(async () => {
-      resetRuntimePorts();
       vi.restoreAllMocks();
       syncBuiltinESMExports();
       await killTreeIfAlive(state.pid);
     });
-    const result = await s.run();
+    const result = await s.run(injected.ports);
     assert.equal(state.injected, true);
     assert.match(result.stopReason, new RegExp(`post-spawn ${failure} failure`));
     assert.ok(state.pid);
@@ -149,7 +149,7 @@ test.each(['metadata', 'guardian'] as const)(
 );
 
 test('overlapping state publications use separate temporary files, even in one process', () => {
-  process.env.DELEGATOR_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-state-publish-'));
+  process.env.DELEGATOR_HOME = makeTempDir('dlg-state-publish-');
   const temporaries: string[] = [];
   createOverlappingStateRenameSpy(temporaries, () => {
     writeState({ keyCursor: { inner: 2 } });

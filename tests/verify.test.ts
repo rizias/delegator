@@ -1,12 +1,12 @@
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
-import os from 'node:os';
 import fs from 'node:fs';
 import path from 'node:path';
 import { runVerification, skippedBecause } from '../src/verify.ts';
+import { makeTempDir } from './helpers/git.ts';
 
 function tmpWt(): string {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-verify-'));
+  return makeTempDir('dlg-verify-');
 }
 
 test('skippedBecause carries the reason in outputTail (never a bare skip)', () => {

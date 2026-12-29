@@ -1,7 +1,6 @@
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import type { ProviderConfig, RuntimeContext, WorkerEvent } from '../src/types.ts';
 import { descriptorToAdapter } from '../src/runtimes/factory.ts';
@@ -10,8 +9,9 @@ import { failureText } from '../src/runner.ts';
 import { classifyFailure } from '../src/classify.ts';
 import { workerEnv } from '../src/proc.ts';
 import { assertAll, isWin32, mustExist, withEnv } from './helpers/batch-a.ts';
+import { makeTempDir } from './helpers/git.ts';
 
-process.env.DELEGATOR_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-claude-runtime-'));
+process.env.DELEGATOR_HOME = makeTempDir('dlg-claude-runtime-');
 const claudeDescriptor = mustExist(mergedRuntimeDescriptors({}).claude, 'claude descriptor');
 const claudeRuntime = descriptorToAdapter('claude', claudeDescriptor);
 
@@ -234,7 +234,7 @@ function ctxFor(kind: ProviderConfig['kind'], model: string): RuntimeContext {
 }
 
 function tempWorktree(): string {
-  const runRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-claude-equip-'));
+  const runRoot = makeTempDir('dlg-claude-equip-');
   const worktree = path.join(runRoot, 'worktree');
   fs.mkdirSync(worktree);
   return worktree;

@@ -7,6 +7,7 @@ import { execFileSync, spawnSync, type SpawnSyncReturns } from 'node:child_proce
 import { stringify } from 'yaml';
 import { loadPackagedRuntimes } from '../src/config.ts';
 import { assertAll, createEnvWithoutCi, extractMatchGroup } from './helpers/batch-a.ts';
+import { makeTempDir } from './helpers/git.ts';
 
 const root = path.resolve('.');
 const shippedSkillPath = path.join(root, 'skills', 'delegator', 'SKILL.md');
@@ -308,4 +309,47 @@ test('key list --json emits JSON (the parent command no longer shadows the flag)
   const r = runCli(['key', 'list', '--json']);
   assert.equal(r.status, 0, r.stderr);
   assert.doesNotThrow(() => JSON.parse(r.stdout), `key list --json must emit JSON, got:\n${r.stdout}`);
+});
+
+test('dlg providers output has no trust column', () => {
+  const home = makeTempDir('dlg-providers-no-trust-');
+  fs.writeFileSync(
+    path.join(home, 'providers.yaml'),
+    [
+      'version: 1',
+      'privacy: { sensitivePaths: [] }',
+      'providers:',
+      '  p:',
+      '    kind: openai-compatible',
+      '    baseUrl: http://localhost:1234/v1',
+      'workers:',
+      '  w:',
+      '    provider: p',
+      '    model: qwen',
+      '    runtime: api-oneshot',
+      'tiers: {}',
+      '',
+    ].join('\n'),
+    'utf8',
+  );
+  const out = execFileSync(process.execPath, ['dist/cli.js', 'providers', '--cwd', home], {
+    cwd: root,
+    encoding: 'utf8',
+    env: { ...process.env, CI: '1', DELEGATOR_HOME: home },
+  });
+  assert.match(out, /^w\s+available\s+api\s+qwen/m);
+  assert.doesNotMatch(out, /\b(native|external-cloud|local)\b/);
+});
+
+test('CLI continues with valid JSON stdout and unknown-key warnings on stderr', () => {
+  const home = makeTempDir('dlg-unknown-keys-cli-');
+  fs.writeFileSync(path.join(home, 'providers.yaml'), stringify({ version: 1, defaults: { misspelled: true } }));
+  const result = spawnSync(process.execPath, ['dist/cli.js', 'providers', '--json', '--cwd', home], {
+    cwd: root,
+    env: { ...process.env, CI: '1', DELEGATOR_HOME: home },
+    encoding: 'utf8',
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(Array.isArray(JSON.parse(result.stdout)));
+  assert.match(result.stderr, /unknown key "defaults.misspelled" ignored/);
 });

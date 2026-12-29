@@ -1,5 +1,4 @@
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { makeTempDir } from './git.ts';
@@ -59,7 +58,7 @@ export function runOxlintFixture(filePath: string, code: string): OxlintFixtureR
 }
 
 export function canCreateFileSymlink(): boolean {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-symlink-probe-'));
+  const dir = makeTempDir('dlg-symlink-probe-');
   const target = path.join(dir, 'target.txt');
   const link = path.join(dir, 'link.txt');
   try {

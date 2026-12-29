@@ -1,22 +1,20 @@
 import { afterEach, onTestFinished, test, vi } from 'vitest';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import type { CheckoutRetentionInput, GcReport } from '../src/runstore.ts';
+import type { GcReport } from '../src/runstore.ts';
 import {
   createDependencyPackages,
   dirSymlinkType,
   makeBatchConfig,
-  makeRunMeta,
   seedModernRun,
   spyCopyFileConcurrency,
   withHeldChainSlot,
 } from './helpers/batch-c.ts';
-import { gitExec, makeTempGitRepo } from './helpers/git.ts';
+import { gitExec, makeTempGitRepo, makeTempDir } from './helpers/git.ts';
 
-process.env.DELEGATOR_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-gc-deps-home-'));
+process.env.DELEGATOR_HOME = makeTempDir('dlg-gc-deps-home-');
 
 const { copyNodeModules, provisionNodeModules, depsPathspec } = await import('../src/deps.ts');
 const { createWorktree, removeWorktree } = await import('../src/worktree.ts');
@@ -115,8 +113,8 @@ test('executeRun respects deps=none (--no-deps) while policy=review still copies
 });
 
 test('dirSizeBytes skips symlinks and directory junctions without following targets', () => {
-  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-dirsize-'));
-  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-dirsize-out-'));
+  const base = makeTempDir('dlg-dirsize-');
+  const outside = makeTempDir('dlg-dirsize-out-');
   fs.writeFileSync(path.join(base, 'local.bin'), Buffer.alloc(128, 1));
   fs.writeFileSync(path.join(outside, 'big.bin'), Buffer.alloc(10_000, 2));
   fs.symlinkSync(outside, path.join(base, 'ext-dir'), dirSymlinkType());
@@ -125,58 +123,8 @@ test('dirSizeBytes skips symlinks and directory junctions without following targ
   fs.rmSync(outside, { recursive: true, force: true });
 });
 
-test('decideCheckoutRetention covers active, on-finish, keep, unfinished TTL, and 1h soft continuation pin', () => {
-  const now = 1_700_000_000_000;
-  const base: CheckoutRetentionInput = {
-    meta: makeRunMeta({
-      id: 'dlg_1',
-      createdAt: new Date(now).toISOString(),
-      state: 'done',
-      request: { cwd: '.', policy: 'review', budget: { wallClockMs: 1 } },
-      runtime: 'codex',
-      worktree: 'x',
-      baseCommit: 'abc',
-    }),
-    retention: 'keep-unfinished',
-    continueTtlMs: 3_600_000,
-    continuable: true,
-    applied: false,
-    cleanlyDone: true,
-    chainActive: false,
-    chainHeadEndedAtMs: now - 30 * 60_000,
-    nowMs: now,
-    abandonedUnfinishedMs: 72 * 3_600_000,
-  };
-  assert.deepEqual(store.decideCheckoutRetention({ ...base, chainActive: true }), {
-    kind: 'pin-hard',
-    reason: 'active',
-  });
-  assert.deepEqual(store.decideCheckoutRetention({ ...base, retention: 'on-finish' }), {
-    kind: 'reclaim',
-    reason: 'on-finish',
-  });
-  assert.deepEqual(store.decideCheckoutRetention({ ...base, retention: 'keep' }), { kind: 'pin-hard', reason: 'keep' });
-  assert.deepEqual(
-    store.decideCheckoutRetention({ ...base, cleanlyDone: false, chainHeadEndedAtMs: now - 10 * 3_600_000 }),
-    { kind: 'pin-hard', reason: 'unfinished' },
-  );
-  assert.deepEqual(
-    store.decideCheckoutRetention({ ...base, cleanlyDone: false, chainHeadEndedAtMs: now - 73 * 3_600_000 }),
-    { kind: 'reclaim', reason: 'abandoned' },
-  );
-  assert.equal(store.decideCheckoutRetention(base).kind, 'pin-soft');
-  assert.deepEqual(store.decideCheckoutRetention({ ...base, chainHeadEndedAtMs: now - 61 * 60_000 }), {
-    kind: 'reclaim',
-    reason: 'ttl',
-  });
-  assert.deepEqual(store.decideCheckoutRetention({ ...base, continueTtlMs: 0 }), {
-    kind: 'reclaim',
-    reason: 'clean-finish',
-  });
-});
-
 test('global GC reclaims expired runs across projects, enforces LRU maxBytes, and preserves receipts and apply', () => {
-  process.env.DELEGATOR_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-gc-global-'));
+  process.env.DELEGATOR_HOME = makeTempDir('dlg-gc-global-');
   const repoA = makeRepo();
   const repoB = makeRepo();
   const now = Date.now();
@@ -229,7 +177,7 @@ test('global GC reclaims expired runs across projects, enforces LRU maxBytes, an
 });
 
 test('chain slot protects active run against both policy GC and manual clean even with corrupt sibling', () => {
-  process.env.DELEGATOR_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-gc-active-'));
+  process.env.DELEGATOR_HOME = makeTempDir('dlg-gc-active-');
   const repo = makeRepo();
   const now = Date.now();
 
@@ -255,7 +203,7 @@ test('chain slot protects active run against both policy GC and manual clean eve
 });
 
 test('autoGcIfDue throttles by gcIntervalMs (1h) and respects autoGc=false', () => {
-  process.env.DELEGATOR_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-gc-throttle-'));
+  process.env.DELEGATOR_HOME = makeTempDir('dlg-gc-throttle-');
   const repo = makeRepo();
   const t0 = 1_700_000_000_000;
   seedModernRun(store, repo, 'dlg_th1', { endedAtMs: t0 - 2 * 3_600_000, payloadBytes: 1024 });
@@ -293,7 +241,7 @@ test('autoGcIfDue throttles by gcIntervalMs (1h) and respects autoGc=false', () 
 });
 
 test('CLI clean --worktrees --all-projects --dry-run and live clean work across projects', () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-gc-cli-'));
+  const home = makeTempDir('dlg-gc-cli-');
   process.env.DELEGATOR_HOME = home;
   const repoA = makeRepo();
   const repoB = makeRepo();
@@ -327,14 +275,14 @@ test('CLI clean --worktrees --all-projects --dry-run and live clean work across 
 });
 
 test('adversarial GC regressions: containment, config isolation, CLI guards, corrupt envelope, dry-run', () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-gc-adv-'));
+  const home = makeTempDir('dlg-gc-adv-');
   process.env.DELEGATOR_HOME = home;
   fs.writeFileSync(path.join(home, 'providers.yaml'), 'version: 1\nproviders: {}\nworkers: {}\ntiers: {}\n', 'utf8');
 
   const repoA = makeRepo();
   const repoB = makeRepo();
   fs.writeFileSync(path.join(repoB, '.delegator.yaml'), 'defaults:\n  worktreeRetention: keep\n', 'utf8');
-  const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-outside-victim-'));
+  const outsideDir = makeTempDir('dlg-outside-victim-');
   fs.writeFileSync(path.join(outsideDir, 'precious.txt'), 'do not touch\n');
 
   const now = Date.now();

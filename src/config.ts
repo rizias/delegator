@@ -371,10 +371,10 @@ const durationSchema = z.union([z.string(), z.number()]).transform((v, ctx) => {
   return ms;
 });
 
-const budgetInputSchema = z.union([
-  z.object({ wallClock: durationSchema }).strict(),
-  z.object({ wallClockMs: z.number().int().positive() }).strict(),
-]);
+export const BudgetSpecSchema = z.object({ wallClockMs: z.number().int().positive() }).strict();
+const PartialBudgetSpecSchema = z.object({ wallClockMs: z.number().int().positive().optional() }).strict();
+
+const budgetInputSchema = z.union([z.object({ wallClock: durationSchema }).strict(), BudgetSpecSchema]);
 
 function normaliseBudget(raw: z.infer<typeof budgetInputSchema>): { wallClockMs: number } {
   if ('wallClock' in raw) {
@@ -400,20 +400,21 @@ function normalisePartialBudget(raw: z.infer<typeof partialBudgetInputSchema>): 
   return out;
 }
 
-const ProviderProtocolSchema = z.enum(['anthropic', 'openai', 'opencode', 'none']);
-const ProviderAuthSchema = z.enum(['api-key', 'subscription', 'none']);
+export const ProviderProtocolSchema = z.enum(['anthropic', 'openai', 'opencode', 'none']);
+export const ProviderAuthSchema = z.enum(['api-key', 'subscription', 'none']);
 const RuntimeAuthSchema = z.union([ProviderAuthSchema, z.array(ProviderAuthSchema).min(1)]);
 
-const RuntimeArgSchema = z.union([z.string(), z.array(z.string())]);
-const RuntimePromptSchema = z.object({ mode: z.enum(['stdin', 'argv-last', 'file']) }).strict();
-const RuntimeOutputSchema = z
+export const RuntimeModeSchema = z.enum(['command', 'direct-api']);
+export const RuntimeArgSchema = z.union([z.string(), z.array(z.string())]);
+export const RuntimePromptSchema = z.object({ mode: z.enum(['stdin', 'argv-last', 'file']) }).strict();
+export const RuntimeOutputSchema = z
   .object({
     parser: z.string(),
     itemsPath: z.string().optional(),
     idPath: z.string().optional(),
   })
   .strict();
-const RuntimeRequestSchema = z
+export const RuntimeRequestSchema = z
   .object({
     method: z.string(),
     path: z.string(),
@@ -438,9 +439,9 @@ const RuntimeEffortLevelsSchema = z
     });
   });
 
-const RuntimeDescriptorSchema = z
+export const RuntimeDescriptorSchema = z
   .object({
-    mode: z.enum(['command', 'direct-api']).optional(),
+    mode: RuntimeModeSchema.optional(),
     command: z.string().optional(),
     protocol: ProviderProtocolSchema.optional(),
     auth: RuntimeAuthSchema.optional(),
@@ -498,9 +499,9 @@ const RuntimeDescriptorsFileSchema = z
   })
   .strict();
 
-const ModelCatalogDescriptorSchema = z
+export const ModelCatalogDescriptorSchema = z
   .object({
-    mode: z.enum(['command', 'direct-api']).optional(),
+    mode: RuntimeModeSchema.optional(),
     command: z.string().optional(),
     args: z.array(RuntimeArgSchema).optional(),
     method: z.string().optional(),
@@ -509,7 +510,7 @@ const ModelCatalogDescriptorSchema = z
   })
   .passthrough();
 
-const WorkerCardSchema = z
+export const WorkerCardSchema = z
   .object({
     goodFor: z.array(z.string()).optional(),
     avoidFor: z.array(z.string()).optional(),
@@ -553,7 +554,21 @@ const ModelConfigSchema = z
 const ModelEntrySchema = z.preprocess((v) => (v == null ? {} : v), ModelConfigSchema);
 const ModelsInputSchema = z.union([z.array(z.string()), z.record(ModelEntrySchema)]);
 
-const ProviderConfigSchema = z
+export const NormalizedModelConfigSchema = z
+  .object({
+    disabled: z.literal(true).optional(),
+    card: WorkerCardSchema.optional(),
+    budget: PartialBudgetSpecSchema.optional(),
+    fallback: z.union([z.string(), z.array(z.string()).min(1)]).optional(),
+    limits: z.object({ concurrent: z.number().int().positive().optional() }).strict().optional(),
+    tools: z.array(z.string()).optional(),
+    reasoningEffort: ReasoningEffortSpecSchema.optional(),
+    contextWindow: z.number().int().positive().optional(),
+    price: z.object({ inPerMtok: z.number().optional(), outPerMtok: z.number().optional() }).strict().optional(),
+  })
+  .strict();
+
+export const NormalizedProviderConfigSchema = z
   .object({
     kind: z.enum(['anthropic', 'anthropic-compatible', 'openai-compatible', 'codex-cli', 'opencode']),
     disabled: z.literal(true).optional(),
@@ -563,7 +578,7 @@ const ProviderConfigSchema = z
     apiKey: z.string().optional(),
     apiKeyEnv: z.string().optional(),
     defaultRuntime: z.string().optional(),
-    models: z.record(ModelEntrySchema).optional(),
+    models: z.record(NormalizedModelConfigSchema).optional(),
     modelCatalog: ModelCatalogDescriptorSchema.optional(),
     rateLimit: z.object({ rps: z.number() }).strict().optional(),
     maxConcurrent: z.number().int().nonnegative().optional(),
@@ -602,12 +617,33 @@ const NewProviderConfigSchema = z.object(RawProviderCommonShape).strict();
 
 const AnyProviderConfigSchema = z.union([RawProviderConfigSchema, NewProviderConfigSchema]);
 
-const EquipmentSchema = z
+export const EquipmentSchema = z
   .object({
     profile: z.enum(['inherit', 'clean']).optional(),
     skills: z.array(z.string()).optional(),
     mcp: z.array(z.string()).optional(),
     tools: z.array(z.string()).optional(),
+  })
+  .strict();
+
+const RuntimeIdSchema = z.custom<RuntimeId>((v) => typeof v === 'string');
+
+export const NormalizedWorkerConfigSchema = z
+  .object({
+    provider: z.string(),
+    model: z.string().optional(),
+    reasoningEffort: z.string().optional(),
+    reasoningEffortLevels: z.array(z.string()).optional(),
+    runtime: RuntimeIdSchema,
+    budget: PartialBudgetSpecSchema.optional(),
+    fallback: z.union([z.string(), z.array(z.string()).min(1)]).optional(),
+    limits: z.object({ concurrent: z.number().int().positive().optional() }).strict().optional(),
+    tools: z.array(z.string()).optional(),
+    card: WorkerCardSchema.optional(),
+    contextWindow: z.number().int().positive().optional(),
+    price: z.object({ inPerMtok: z.number().optional(), outPerMtok: z.number().optional() }).strict().optional(),
+    extraArgs: z.array(z.string()).optional(),
+    equip: EquipmentSchema.optional(),
   })
   .strict();
 
@@ -630,6 +666,15 @@ const WorkerConfigSchema = z
   })
   .strict();
 
+export const NormalizedTierConfigSchema = z
+  .object({
+    chain: z.array(z.string()).min(1),
+    fallback: z.enum(['auto', 'report']),
+    tools: z.array(z.string()).optional(),
+    budget: PartialBudgetSpecSchema.optional(),
+  })
+  .strict();
+
 const TierConfigSchema = z
   .object({
     chain: z.array(z.string()).min(1),
@@ -639,7 +684,7 @@ const TierConfigSchema = z
   })
   .strict();
 
-const VerifyCommandSchema = z
+export const VerifyCommandSchema = z
   .object({
     command: z.string(),
     win: z.string().optional(),
@@ -647,7 +692,7 @@ const VerifyCommandSchema = z
   })
   .strict();
 
-const VerifySpecSchema = z
+export const VerifySpecSchema = z
   .object({
     build: z.union([z.string(), VerifyCommandSchema]).optional(),
     test: z.union([z.string(), VerifyCommandSchema]).optional(),
@@ -657,14 +702,14 @@ const VerifySpecSchema = z
   })
   .strict();
 
-const RestrictSchema = z
+export const RestrictSchema = z
   .object({
     workers: z.array(z.string()).optional(),
     tiers: z.array(z.string()).optional(),
   })
   .strict();
 
-const DelegatorConfigSchema = z
+export const NormalizedDelegatorConfigSchema = z
   .object({
     version: z.literal(1),
     defaults: z
@@ -672,7 +717,7 @@ const DelegatorConfigSchema = z
         policy: z.enum(['auto', 'review', 'plan-first']),
         model: z.string().optional(),
         tools: z.array(z.string()).optional(),
-        budget: z.object({ wallClockMs: z.number().int().positive() }).strict(),
+        budget: BudgetSpecSchema,
         checkpointSeconds: z.number().int().positive(),
         stallSeconds: z.number().int().positive(),
         silenceKillSeconds: z.number().int().positive(),
@@ -715,12 +760,13 @@ const DelegatorConfigSchema = z
         sensitivePaths: z.array(z.string()),
       })
       .strict(),
-    providers: z.record(ProviderConfigSchema),
-    workers: z.record(WorkerConfigSchema),
-    tiers: z.record(TierConfigSchema),
+    providers: z.record(NormalizedProviderConfigSchema),
+    workers: z.record(NormalizedWorkerConfigSchema),
+    tiers: z.record(NormalizedTierConfigSchema),
     runtimes: z.record(RuntimeDescriptorSchema).optional(),
     verify: VerifySpecSchema.optional(),
     restrict: RestrictSchema.optional(),
+    warnings: z.array(z.string()).optional(),
   })
   .strict();
 
@@ -1787,9 +1833,9 @@ function normalizeTiers(rawTiers: Record<string, RawTier> | undefined): Record<s
 }
 
 function assembleAndValidateConfig(assembled: DelegatorConfig, loadWarnings: string[]): DelegatorConfig {
-  const finalCheck = DelegatorConfigSchema.safeParse(assembled);
+  const finalCheck = NormalizedDelegatorConfigSchema.safeParse(assembled);
   if (!finalCheck.success) throw zodError(finalCheck.error, 'Config validation failed');
-  const out = finalCheck.data as unknown as DelegatorConfig;
+  const out: DelegatorConfig = finalCheck.data;
   loadWarnings.push(...tierChainWarnings(out));
   if (loadWarnings.length) out.warnings = loadWarnings;
   return out;

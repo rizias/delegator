@@ -16,8 +16,9 @@ User files may live in this skill folder — everything except SKILL.md and refe
 isolated git worktree or workspace copy; direct-api calls run in-process and return text. Git workers
 see **HEAD**, not your dirty tree, so commit changes they need before dispatching. `dlg run --dirty`
 instead reviews an isolated snapshot of the uncommitted tree and returns no patch. On Windows,
-OpenCode 2 uses a private server for these snapshots by default so its local tools release the
-directory when the review ends.
+OpenCode 2 uses a private server (`--standalone`) by default for all runs (both Git worktrees and
+`--dirty` snapshots) so its local tools release the checkout when the run ends; an explicit
+`--server` in `extraArgs` takes precedence.
 
 ## When to delegate
 
@@ -161,11 +162,12 @@ in one combined patch: it reuses the worker session and root worktree. Only the 
 chain member can continue; a `killed-timeout` or `killed-manual` run that kept its session can.
 `--last` selects the newest non-rejected run in the project.
 The actual worker, model, runtime, and default effort are retained; continuation has no worker
-switch or fallback. Built-in codex, grok, claude, and opencode support it in Git worktrees when
-their session id and worktree remain. Pi, direct-api, no-git runs, and dirty snapshots do not.
+switch or fallback. Built-in codex, grok, claude, and opencode support it in Git worktrees and `--dirty` review
+snapshots when their session id and checkout remain (a `--dirty` continuation stays review-only with
+no patch and keeps seeing the original snapshot). Pi, direct-api, and no-git runs do not.
 
 `continue-unsupported` names the cause: missing runtime configuration or `session.resumeArgs`,
-in-process execution, a dirty/non-Git run, or a rejected parent.
+in-process execution, a non-Git run, or a rejected parent.
 `continue-locked` means another continuation holds the chain's admission slot or a chain member
 is still active. Report the reason; a locked chain can be retried after its active work finishes.
 A missing session or worktree also returns a rejected child; do not silently start a cold run.
@@ -182,16 +184,21 @@ different from the requested id also fails with `continue-session-not-found`.
 
 Each child has its own result id. Its envelope identifies cumulative and incremental patches when
 available. Apply uses the cumulative patch when the chain is unapplied, or the incremental patch
-when only its immediate parent is applied. Other applied relatives conflict. Undo later applied
-descendants first, in reverse order. The error lists the required `dlg undo` commands. Unapplied
-descendants do not block it. Apply a worker's patch only with `dlg apply <id>`; never apply a diff
-copied from the worker's text.
+when the applied runs form a contiguous prefix starting at a cumulative apply and ending at the
+immediate parent (including 3+ step chains). Other applied relatives conflict and list reverse
+`dlg undo` order. Undo reverses the applied patch kind (even when a child canceled its parent) and
+refuses while applied descendants remain. Both commands hold the chain slot and record `pendingOp`
+before mutating the project; an interrupted apply or undo blocks blind retries across the chain
+until you check `git status`. Unapplied descendants do not block undo. Apply a worker's patch only
+with `dlg apply <id>`; never apply a diff copied from the worker's text.
 
-Extra session-worktree retention defaults to `1h` after the latest turn, and automatic cross-project
+Extra session checkout retention defaults to `1h` after the latest turn (`--dirty` snapshots are
+always soft-pinned by that TTL, never hard-pinned by `keep` or `72h`), and automatic cross-project
 worktree GC runs at most once per hour with a configurable `20GB` budget (use `dlg gc` or
-`dlg clean --worktrees --all-projects` manually; pass `--no-deps` when a run does not need
-`node_modules`). Cache-age warnings start after `5m`. On Windows, opencode retains its `argv-last`
-delivery and its multiline limitation through `.cmd` shims.
+`dlg clean --worktrees --all-projects` manually; use `dlg clean <rootId> --chain` to delete an
+entire inactive chain; pass `--no-deps` when a run does not need `node_modules`). Cache-age warnings
+start after `5m`. On Windows, opencode retains its `argv-last` delivery and its multiline limitation
+through `.cmd` shims.
 
 ## Council — one task across several models
 

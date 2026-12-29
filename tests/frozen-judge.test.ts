@@ -9,7 +9,7 @@ const { touchesSensitive, DEFAULT_JUDGE_GLOBS } = await import('../src/runner.ts
 
 const isJudge = (file: string): string | null => touchesSensitive([file], DEFAULT_JUDGE_GLOBS);
 
-test('test sources are judge files (root and nested)', () => {
+test('source files for tests are judge files (root and nested)', () => {
   [
     'foo.test.ts',
     'src/foo.test.ts',

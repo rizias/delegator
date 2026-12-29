@@ -19,7 +19,7 @@ export function cleanupTempDirs(): void {
     const dir = tempDirs.pop();
     if (!dir) continue;
     try {
-      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
     } catch {}
   }
 }

@@ -111,30 +111,32 @@ test('initConfigHome creates providers.yaml and runtimes.yaml in the configured 
 
 test('examples/providers.example.yaml loads cleanly with default model handles and fallback chain', () => {
   const example = fs.readFileSync(path.resolve('examples/providers.example.yaml'), 'utf8');
-  assertCleanFinalConfigLoads(example, {
-    defaultModel: 'anthropic/claude-opus-5-5',
-    fallbackHead: 'openai/gpt-6.1-sol',
-    fallbackChain: ['openai/gpt-6.1-sol', 'opencode/opencode/big-pickle', 'local/gpt-6.1-sol'],
-    handles: {
-      'anthropic/claude-opus-5-5': { provider: 'anthropic', model: 'claude-opus-5-5', runtime: 'claude' },
-      'anthropic/claude-sonnet-5-5': { provider: 'anthropic', model: 'claude-sonnet-5-5', runtime: 'claude' },
-      'anthropic/claude-haiku-4-5': { provider: 'anthropic', model: 'claude-haiku-4-5', runtime: 'claude' },
-      'zai/glm-5.2': { provider: 'zai', model: 'glm-5.2', runtime: 'claude' },
-      'zai/glm-5.2[1m]': { provider: 'zai', model: 'glm-5.2[1m]', runtime: 'claude' },
-      'openai-codex/gpt-6.1-sol': { provider: 'openai-codex', model: 'gpt-6.1-sol', runtime: 'codex' },
-      'openai/gpt-6.1-sol': {
-        provider: 'openai',
-        model: 'gpt-6.1-sol',
-        runtime: 'api',
-        reasoningEffort: 'medium',
-        reasoningEffortLevels: ['minimal', 'low', 'medium', 'high'],
+  assert.doesNotThrow(() =>
+    assertCleanFinalConfigLoads(example, {
+      defaultModel: 'anthropic/claude-opus-5-5',
+      fallbackHead: 'openai/gpt-6.1-sol',
+      fallbackChain: ['openai/gpt-6.1-sol', 'opencode/opencode/big-pickle', 'local/gpt-6.1-sol'],
+      handles: {
+        'anthropic/claude-opus-5-5': { provider: 'anthropic', model: 'claude-opus-5-5', runtime: 'claude' },
+        'anthropic/claude-sonnet-5-5': { provider: 'anthropic', model: 'claude-sonnet-5-5', runtime: 'claude' },
+        'anthropic/claude-haiku-4-5': { provider: 'anthropic', model: 'claude-haiku-4-5', runtime: 'claude' },
+        'zai/glm-5.2': { provider: 'zai', model: 'glm-5.2', runtime: 'claude' },
+        'zai/glm-5.2[1m]': { provider: 'zai', model: 'glm-5.2[1m]', runtime: 'claude' },
+        'openai-codex/gpt-6.1-sol': { provider: 'openai-codex', model: 'gpt-6.1-sol', runtime: 'codex' },
+        'openai/gpt-6.1-sol': {
+          provider: 'openai',
+          model: 'gpt-6.1-sol',
+          runtime: 'api',
+          reasoningEffort: 'medium',
+          reasoningEffortLevels: ['minimal', 'low', 'medium', 'high'],
+        },
+        'opencode/opencode/big-pickle': {
+          provider: 'opencode',
+          model: 'opencode/big-pickle',
+          runtime: 'opencode',
+        },
+        'local/gpt-6.1-sol': { provider: 'local', model: 'gpt-6.1-sol', runtime: 'api' },
       },
-      'opencode/opencode/big-pickle': {
-        provider: 'opencode',
-        model: 'opencode/big-pickle',
-        runtime: 'opencode',
-      },
-      'local/gpt-6.1-sol': { provider: 'local', model: 'gpt-6.1-sol', runtime: 'api' },
-    },
-  });
+    }),
+  );
 });

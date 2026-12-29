@@ -146,10 +146,12 @@ dlg continue <runId> --task "Add the missing validation" --budget 10m
 ```
 
 Use the returned child id to inspect or apply that result. Packaged codex, grok, claude, and opencode
-support continuation in Git worktrees; pi, direct-api, no-git, and dirty snapshots do not.
-`continue-unsupported` names the cause, such as missing resume arguments or an unsupported run mode.
-`continue-locked` means the chain is active or another continuation holds its slot. Undo later applied
-descendants first; unapplied descendants do not block undo. See [Usage](docs/USAGE.md#continue-a-worker-session).
+support continuation in Git worktrees and `--dirty` review snapshots; pi, direct-api, and no-git runs
+do not. `continue-unsupported` names the cause, such as missing resume arguments or an unsupported
+run mode. `continue-locked` means the chain is active or another continuation holds its slot. Undo
+later applied descendants first; unapplied descendants do not block undo. Use
+`dlg clean <rootId> --chain` to delete an entire inactive chain. See
+[Usage](docs/USAGE.md#continue-a-worker-session).
 
 Target one worker with a `[runtime/]provider/model` handle; compare receipts to pit workers against
 each other:

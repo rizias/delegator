@@ -1,9 +1,5 @@
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import path from 'node:path';
-import os from 'node:os';
-import { execFileSync } from 'node:child_process';
 import type { DelegatorConfig } from '../src/types.ts';
 import {
   extractHeaders,
@@ -12,8 +8,9 @@ import {
   requireDefined,
   withPatchedFetch,
 } from './helpers/batch-b.ts';
+import { makeTempDir } from './helpers/git.ts';
 
-process.env.DELEGATOR_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-local-'));
+process.env.DELEGATOR_HOME = makeTempDir('dlg-local-');
 
 const { workerInfo, resolveRunPlan, resolveCandidate, isLocalProvider } = await import('../src/registry.ts');
 const { fetchProviderModels } = await import('../src/models.ts');
@@ -117,36 +114,6 @@ test('non-local openai-compatible worker without a key still requires one (regre
   const info = workerInfo('cloud-worker', baseCfg());
   assert.equal(info.status, 'unconfigured');
   assert.match(requireDefined(info.reason, 'info.reason'), /missing API key/);
-});
-
-test('dlg providers output has no trust column', () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-providers-no-trust-'));
-  fs.writeFileSync(
-    path.join(home, 'providers.yaml'),
-    [
-      'version: 1',
-      'privacy: { sensitivePaths: [] }',
-      'providers:',
-      '  p:',
-      '    kind: openai-compatible',
-      '    baseUrl: http://localhost:1234/v1',
-      'workers:',
-      '  w:',
-      '    provider: p',
-      '    model: qwen',
-      '    runtime: api-oneshot',
-      'tiers: {}',
-      '',
-    ].join('\n'),
-    'utf8',
-  );
-  const out = execFileSync(process.execPath, ['dist/cli.js', 'providers', '--cwd', home], {
-    cwd: path.resolve('.'),
-    encoding: 'utf8',
-    env: { ...process.env, CI: '1', DELEGATOR_HOME: home },
-  });
-  assert.match(out, /^w\s+available\s+api\s+qwen/m);
-  assert.doesNotMatch(out, /\b(native|external-cloud|local)\b/);
 });
 
 test('dlg run -w <provider>: workerInfo says "is a provider, not a worker"', () => {

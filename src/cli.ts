@@ -6,7 +6,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { Command } from 'commander';
 import { stringify as stringifyYaml } from 'yaml';
 import type { CouncilEnvelope, CouncilModelRef, DepsMode, Envelope, Policy, ReasoningEffort } from './types.js';
-import { globalConfigPath, runsJournalPath, dirSizeBytes } from './paths.js';
+import { globalConfigPath, runsJournalPath } from './paths.js';
 import {
   HOST_MAPPINGS,
   bundledSkillPath,
@@ -34,7 +34,8 @@ import { resolveBinary, killTree } from './proc.js';
 import { scopeOccupancy } from './semaphore.js';
 import { executeRun, executeContinue, applyRun, undoRun } from './runner.js';
 import { runCouncil } from './council.js';
-import { assertGitRepo, removeWorktree, pruneWorktreeAdmin } from './worktree.js';
+import { assertGitRepo, pruneWorktreeAdmin } from './worktree.js';
+import { validateCleanOptions } from './worktree-gc.js';
 import * as store from './runstore.js';
 
 const program = new Command();
@@ -1102,7 +1103,13 @@ defineCommand('apply <id>')
   .action((id: string, opts: { cwd: string; json?: boolean }) => {
     try {
       store.setRunsProject(opts.cwd);
-      const env = applyRun(id);
+      let cfg;
+      try {
+        cfg = loadConfig(opts.cwd);
+      } catch {
+        cfg = undefined;
+      }
+      const env = applyRun(id, cfg);
       emit(
         { runId: id, applied: true, diffStat: env.changes.diffStat, filesTouched: env.changes.filesTouched },
         () => {
@@ -1410,6 +1417,7 @@ defineCommand('gc')
   });
 
 interface CleanCliOpts {
+  chain?: boolean;
   all?: boolean;
   worktrees?: boolean;
   allProjects?: boolean;
@@ -1417,13 +1425,16 @@ interface CleanCliOpts {
   json?: boolean;
 }
 
-function handleCleanWorktrees(id: string | undefined, opts: CleanCliOpts): void {
-  let cfg;
+function loadConfigOptional(): ReturnType<typeof loadConfig> | undefined {
   try {
-    cfg = loadConfig(process.cwd());
+    return loadConfig(process.cwd());
   } catch {
-    cfg = undefined;
+    return undefined;
   }
+}
+
+function handleCleanWorktrees(id: string | undefined, opts: CleanCliOpts): void {
+  const cfg = loadConfigOptional();
   const r = store.gcWorktrees({
     scope: opts.allProjects ? { kind: 'global' } : { kind: 'project', projectKey: store.currentProjectKey() },
     mode: 'manual-all-inactive',
@@ -1462,58 +1473,26 @@ function handleCleanWorktrees(id: string | undefined, opts: CleanCliOpts): void 
   );
 }
 
-function resolveCleanTargets(id: string | undefined, all: boolean | undefined) {
-  if (all) return store.listRuns().filter((m) => m.state === 'done');
-  if (!id) return [];
-  const m = store.readMeta(id);
-  if (m.state !== 'done') {
-    console.error(
-      `run ${id}: state is "${m.state}", not "done" — ` +
-        "use `dlg clean --worktrees` to reclaim a non-done run's disk",
-    );
-    process.exit(1);
-  }
-  return [m];
-}
-
-function removeCleanTargets(targets: ReturnType<typeof store.listRuns>): { freed: number; removed: string[] } {
-  let freed = 0;
-  const repos = new Set<string>();
-  const removed: string[] = [];
-  for (const m of targets) {
-    if (m.worktree && fs.existsSync(m.worktree)) {
-      freed += dirSizeBytes(path.dirname(m.worktree));
-      try {
-        removeWorktree(m.request.cwd, m.worktree);
-      } catch {}
-    }
-    if (m.request?.cwd) repos.add(m.request.cwd);
-    store.removeRun(m.id);
-    removed.push(m.id);
-  }
-  for (const repo of repos) pruneWorktreeAdmin(repo);
-  return { freed, removed };
+function printCleanResult(res: store.CleanResult, freedMB: number): void {
+  for (const removedId of res.removed) console.log(`removed run: ${removedId}`);
+  if (res.skippedActive.length > 0) console.log(`skipped active chain(s): ${res.skippedActive.join(', ')}`);
+  if (res.skippedLocked.length > 0) console.log(`skipped locked chain(s): ${res.skippedLocked.join(', ')}`);
+  if (res.pendingTrash > 0) console.log(`pending cleanup (locked): ${res.pendingTrash}`);
+  if (res.freedBytes > 0) console.log(`freed ~${freedMB} MB`);
 }
 
 function handleCleanCommand(id: string | undefined, opts: CleanCliOpts): void {
-  if (!id && !opts.all && !opts.worktrees) {
-    console.error('pass a run id, --all (remove done runs), or --worktrees (free disk, keep receipts)');
-    process.exit(2);
-  }
-  if ((opts.dryRun || opts.allProjects) && !opts.worktrees) {
-    throw new ConfigError('--dry-run and --all-projects require --worktrees');
-  }
-  if ((id || opts.all) && opts.worktrees) {
-    throw new ConfigError('--worktrees cannot be combined with a run id or --all');
-  }
+  validateCleanOptions(id, opts);
   if (opts.worktrees) {
     handleCleanWorktrees(id, opts);
     return;
   }
-  const targets = resolveCleanTargets(id, opts.all);
-  if (!targets.length) {
+  const cfg = loadConfigOptional();
+  const res = opts.all ? store.cleanAllRuns(cfg) : store.cleanRun(id!, { chain: Boolean(opts.chain), config: cfg });
+  pruneWorktreeAdmin(process.cwd());
+  if (!res.removed.length && !res.skippedActive.length && !res.skippedLocked.length) {
     emit(
-      { runId: id, removed: [], freedMB: 0 },
+      { runId: id, removed: [], skippedActive: [], skippedLocked: [], pendingTrash: 0, freedMB: 0 },
       () => {
         console.log(opts.all ? 'no done runs to clean' : `run ${id}: not found`);
       },
@@ -1521,21 +1500,25 @@ function handleCleanCommand(id: string | undefined, opts: CleanCliOpts): void {
     );
     return;
   }
-  const { freed, removed } = removeCleanTargets(targets);
-  const freedMB = Math.round(freed / 1048576);
+  const freedMB = Math.round(res.freedBytes / 1048576);
   emit(
-    { runId: id, removed, freedMB },
-    () => {
-      for (const removedId of removed) console.log(`removed run: ${removedId}`);
-      if (freed > 0) console.log(`freed ~${freedMB} MB`);
+    {
+      runId: id,
+      removed: res.removed,
+      skippedActive: res.skippedActive,
+      skippedLocked: res.skippedLocked,
+      pendingTrash: res.pendingTrash,
+      freedMB,
     },
+    () => printCleanResult(res, freedMB),
     opts.json,
   );
 }
 
 defineCommand('clean [id]')
   .description('reclaim run disk: drop heavy worktrees and/or whole run dirs, prune stale git worktree entries')
-  .option('--all', 'remove every finished (done) run entirely, receipts included')
+  .option('--chain', 'with a run id, remove the entire inactive continuation chain')
+  .option('--all', 'remove every finished (done) run chain entirely, receipts included')
   .option(
     '--worktrees',
     'free disk: drop the heavy checkouts of every run that is not in progress, ' +

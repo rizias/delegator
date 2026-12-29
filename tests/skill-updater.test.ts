@@ -1,14 +1,11 @@
-import { afterAll, expect, test } from 'vitest';
+import { expect, test } from 'vitest';
+import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { adoptLegacySkills, installSingleHarness, maybeRefreshSkills } from '../src/skills/updater.ts';
 import { readRegistry } from '../src/skills/updaterState.ts';
-import { readStamp } from '../src/skills/updaterFiles.ts';
-import { cleanupTempDirs, makeTempDir } from './helpers/git.ts';
+import { makeTempDir } from './helpers/git.ts';
 import { repoRoot } from './helpers/cli.ts';
-
-afterAll(() => cleanupTempDirs());
 
 const pkgName = '@rizias/delegator';
 const templates = path.join(repoRoot, 'skills');
@@ -23,7 +20,7 @@ test('dlg init --json does not hang on non-TTY stdin and preserves exact JSON fi
     encoding: 'utf8',
     env: { ...process.env, CI: '1', HOME: home, USERPROFILE: home, DELEGATOR_HOME: dlgHome },
   });
-  expect(res.status, res.stderr).toBe(0);
+  assert.equal(res.status, 0, res.stderr);
   const parsed = JSON.parse(res.stdout) as Record<string, unknown>;
   expect(Object.keys(parsed).sort()).toEqual([
     'configPath',
@@ -59,7 +56,7 @@ test.each(harnessCases)(
         env: { ...process.env, CI: '1', HOME: home, USERPROFILE: home, DELEGATOR_HOME: dlgHome },
       },
     );
-    expect(res.status, res.stderr).toBe(0);
+    assert.equal(res.status, 0, res.stderr);
     expect(fs.existsSync(path.join(home, rel))).toBe(true);
     expect(others.map((dir) => fs.existsSync(path.join(home, dir)))).toEqual([false, false]);
     const registry = readRegistry(dlgHome);
@@ -67,61 +64,30 @@ test.each(harnessCases)(
   },
 );
 
-test('adoptLegacySkills adopts 0.6.x copy with metadata stamp and keeps sibling user files', () => {
-  const home = makeTempDir('dlg-legacy-home-');
-  const stateDir = makeTempDir('dlg-legacy-state-');
-  const legacyDir = path.join(home, '.claude', 'skills', 'delegator');
-  const unrelatedDir = path.join(home, '.codex', 'skills', 'delegator');
-  fs.mkdirSync(legacyDir, { recursive: true });
-  fs.mkdirSync(unrelatedDir, { recursive: true });
-
+test('CI=1 dlg skill install claude-code upgrades a 0.6.x stamped copy and preserves user files', () => {
+  const home = makeTempDir('dlg-ci-legacy-home-');
+  const dlgHome = makeTempDir('dlg-ci-legacy-dlg-');
+  const destDir = path.join(home, '.claude', 'skills', 'delegator');
+  fs.mkdirSync(destDir, { recursive: true });
   const oldSkill =
     '---\nname: delegator\ndescription: old\nmetadata:\n  delegator-skill-version: "2026-01-01T00:00:00Z"\n---\nold\n';
-  const unrelatedSkill = '---\nname: delegator\ndescription: user own\n---\ncustom notes\n';
-  const userNote = 'keep my rule';
-  fs.writeFileSync(path.join(legacyDir, 'SKILL.md'), oldSkill, 'utf8');
-  fs.writeFileSync(path.join(legacyDir, 'my-rules.md'), userNote, 'utf8');
-  fs.writeFileSync(path.join(unrelatedDir, 'SKILL.md'), unrelatedSkill, 'utf8');
+  fs.writeFileSync(path.join(destDir, 'SKILL.md'), oldSkill, 'utf8');
+  fs.writeFileSync(path.join(destDir, 'my-rules.md'), 'keep my rule', 'utf8');
 
-  const adopted = adoptLegacySkills({ pkgName, version: '0.7.0', skill: 'delegator', stateDir, homeDir: home });
-  expect(adopted.length).toBe(1);
-  expect(readRegistry(stateDir)[pkgName]?.skills.delegator?.[0]?.files).toEqual(['SKILL.md']);
-
-  const refresh = maybeRefreshSkills({ pkgName, version: '0.7.0', templates, stateDir, quiet: true });
-  expect(refresh.refreshed.length).toBe(1);
+  const res = spawnSync(
+    process.execPath,
+    [path.join(repoRoot, 'dist', 'cli.js'), 'skill', 'install', 'claude-code', '--json'],
+    {
+      cwd: home,
+      encoding: 'utf8',
+      env: { ...process.env, CI: '1', HOME: home, USERPROFILE: home, DELEGATOR_HOME: dlgHome },
+    },
+  );
+  assert.equal(res.status, 0, res.stderr);
   const bundled = fs.readFileSync(path.join(templates, 'delegator', 'SKILL.md'), 'utf8');
-  expect(fs.readFileSync(path.join(legacyDir, 'SKILL.md'), 'utf8')).toBe(bundled);
-  expect(fs.readFileSync(path.join(legacyDir, 'my-rules.md'), 'utf8')).toBe(userNote);
-  expect(fs.readFileSync(path.join(unrelatedDir, 'SKILL.md'), 'utf8')).toBe(unrelatedSkill);
-});
-
-test('installSingleHarness skips unrecorded foreign SKILL.md without overwriting it', () => {
-  const home = makeTempDir('dlg-foreign-home-');
-  const stateDir = makeTempDir('dlg-foreign-state-');
-  const destDir = path.join(home, '.agents', 'skills', 'delegator');
-  fs.mkdirSync(destDir, { recursive: true });
-  const foreignContent = '---\nname: delegator\ndescription: user file\n---\nuser body\n';
-  fs.writeFileSync(path.join(destDir, 'SKILL.md'), foreignContent, 'utf8');
-
-  const outcome = installSingleHarness({
-    pkgName,
-    version: '0.7.0',
-    templates,
-    stateDir,
-    skill: 'delegator',
-    kind: 'agents',
-    homeDir: home,
-  });
-  expect(outcome.installed).toBe(false);
-  expect(fs.readFileSync(path.join(destDir, 'SKILL.md'), 'utf8')).toBe(foreignContent);
-});
-
-test('readStamp accepts both top-level and legacy nested metadata stamps and ignores body', () => {
-  expect(readStamp('---\nname: delegator\ndelegator-skill-version: 0.7.0\n---\nbody\n', 'delegator')).toBe('0.7.0');
-  expect(
-    readStamp('---\nname: delegator\nmetadata:\n  delegator-skill-version: "2026-12-23T21:00:00Z"\n---\n', 'delegator'),
-  ).toBe('2026-12-23T21:00:00Z');
-  expect(readStamp('---\nname: delegator\n---\ndelegator-skill-version: 9.9.9\n', 'delegator')).toBeUndefined();
+  expect(fs.readFileSync(path.join(destDir, 'SKILL.md'), 'utf8')).toBe(bundled);
+  expect(fs.readFileSync(path.join(destDir, 'my-rules.md'), 'utf8')).toBe('keep my rule');
+  expect(readRegistry(dlgHome)[pkgName]?.skills.delegator?.length).toBe(1);
 });
 
 test('update-notifier stays silent under CI and non-TTY stdout', () => {

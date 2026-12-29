@@ -2,14 +2,14 @@ import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import os from 'node:os';
+import { makeTempDir } from './helpers/git.ts';
 
-process.env.DELEGATOR_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-home-'));
+process.env.DELEGATOR_HOME = makeTempDir('dlg-home-');
 const { createWorkspace, extractWorkspacePatch } = await import('../src/worktree.ts');
 const { pristineDir } = await import('../src/paths.ts');
 
 test('no-git workspace patch captures modified added and deleted files', () => {
-  const src = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-nogit-src-'));
+  const src = makeTempDir('dlg-nogit-src-');
   fs.writeFileSync(path.join(src, 'modify.txt'), 'before\n');
   fs.writeFileSync(path.join(src, 'delete.txt'), 'remove me\n');
 

@@ -8,11 +8,11 @@ Status: the shipped config/runtime model.
 
 Delegator splits work into three roles:
 
-| Role | Responsibility |
-|---|---|
-| Brain | The current host agent writes the brief, chooses the model handle, reviews the result, and applies or rejects patches. |
+| Role     | Responsibility                                                                                                               |
+| -------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| Brain    | The current host agent writes the brief, chooses the model handle, reviews the result, and applies or rejects patches.       |
 | Dispatch | `delegator` creates bounded runs, isolates work, launches runtimes, watches progress, verifies output, and writes envelopes. |
-| Hands | A command-line agent or direct API call executes one bounded task in its run context. |
+| Hands    | A command-line agent or direct API call executes one bounded task in its run context.                                        |
 
 Core invariants:
 
@@ -82,13 +82,13 @@ comments but receives no work:
 ```yaml
 providers:
   zai:
-    disabled: true            # whole provider parked
+    disabled: true # whole provider parked
     models:
       glm-5.2: {}
   openai-codex:
     models:
       gpt-6-astra:
-        disabled: true        # one model parked, siblings stay live
+        disabled: true # one model parked, siblings stay live
 ```
 
 Parked entries are excluded from selection, fallback chains, council membership, model discovery and
@@ -135,10 +135,10 @@ runtimes:
       - --sandbox
       - workspace-write
       - - -m
-        - "{{model.id}}"
+        - '{{model.id}}'
       - - -c
         - model_reasoning_effort="{{reasoningEffort:medium}}"
-      - "-"
+      - '-'
     prompt: { mode: stdin }
     parser: builtin:codex-exec-json-events
 ```
@@ -288,7 +288,7 @@ candidate, not a crash.
 **Orphan reaping.** Every run is stamped with its owning delegator process id at creation. If that
 process exits before the run finishes (crash, Ctrl-C, a killed `dlg council` parent), the next run
 listing (`dlg status`) closes the run as `failed` (reason: orphaned), so a dead process never leaves
-a run stuck in a non-terminal state. Reaping closes the run *record* only; stopping a worker that
+a run stuck in a non-terminal state. Reaping closes the run _record_ only; stopping a worker that
 outlived its owner is the guardian's job (above).
 
 ### Worker session continuation
@@ -297,8 +297,9 @@ outlived its owner is the guardian's job (above).
 parent worker, model, runtime, and effective effort are retained; the child has one candidate and no
 fallback. Only the last non-rejected descendant can continue. Unsupported modes, missing sessions or
 worktrees, unavailable workers, and busy chains create rejected child receipts.
-Packaged codex, grok, claude, and opencode descriptors support continuation in Git worktrees.
-Pi, direct-api, no-git runs, dirty snapshots, and descriptors without resume arguments return
+Packaged codex, grok, claude, and opencode descriptors support continuation in Git worktrees and
+`--dirty` review snapshots (inheriting `review`-only mode with no patches, verification, or apply).
+Pi, direct-api, no-git runs, and descriptors without resume arguments return
 `continue-unsupported`. Its message distinguishes missing resume arguments from unsupported run
 modes, missing runtime configuration, and rejected parents.
 
@@ -319,13 +320,26 @@ and is released in `finally`. A held slot or active chain member returns `contin
 Ordinary worker slots, retries, interruption handling, guardian processes, and orphan reaping
 still apply.
 
-Before spawn, the runner saves the worktree's staged Git tree as `parentTree`. The child keeps a
-cumulative `patch.diff` from the root base and a `patch.incremental.diff` relative to that tree.
-Transient retry's empty-patch gate uses the incremental patch. Verification checks the cumulative
-worktree. Apply selects the cumulative patch for an unapplied chain, or the incremental patch when
-only the immediate parent is applied; other applied relatives cause `apply-chain-conflict`. Undo
-reverses `changes.appliedPatchKind`. Applied descendants block ancestor undo; the error lists their
-undo commands from last to first. Unapplied descendants do not block it.
+For Git continuations, before spawn, the runner saves the worktree's staged Git tree as `parentTree`.
+The child keeps a cumulative `patch.diff` from the root base and a `patch.incremental.diff` relative
+to that tree. Dirty continuations skip `parentTree`, patch extraction, verification, and apply.
+Transient retry's empty-patch gate uses the incremental patch for Git continuations. Verification
+checks the cumulative worktree. Apply selects the cumulative patch for an unapplied chain, or the
+incremental patch when applied runs form a contiguous prefix starting at a cumulative apply and
+ending at the immediate parent (supporting 3+ step chains); other applied relatives cause
+`apply-chain-conflict` listing reverse undo order. Undo resolves the patch path from
+`changes.appliedPatchKind` before checking existence (so a child canceling its parent reverses cleanly).
+Applied descendants block ancestor undo with the same reverse-order helper. Unapplied descendants do
+not block it. Both `apply` and `undo` acquire the chain slot synchronously, reject blind retries if
+any chain member records `changes.pendingOp`, and release the slot before running auto-GC.
+
+Record and journal writes retry transient Windows lock errors (`EBUSY`/`EPERM`/`EACCES`) with bounded
+backoff and remove failed `.tmp` files and meta-less directories. Streaming event appends use a short
+retry budget plus cooldown so locked `events.jsonl` files never stall timers or crash callbacks;
+dropped counts surface as one warning in stderr and the final envelope. The 15-second final-turn
+watchdog issues `killTree` before logging. Failed `runs.jsonl` writes never overwrite a saved
+terminal envelope. In `auto` mode, the terminal envelope is persisted with `pendingOp: 'applying'`
+before patching and updated once after patching and cleanup before a single `runs.jsonl` append.
 
 Run metadata stores parent/root links, session id and source, optional session config directory,
 effective effort, and the parent tree. Version-1 envelopes add optional `sessionId`, `continuation`
@@ -334,17 +348,24 @@ Each child's event file contains only its own turn and starts with a `continue:`
 Metadata and envelopes are published through uniquely named temporary files and rename. If a run
 record is unreadable, project worktree cleanup is skipped because it may hide a live continuation.
 
-Continuable completed worktrees stay warm for `defaults.continue.keepWorktree` (`1h` default) under
-`keep-unfinished`, measured from the latest turn's end. Both initial runs and continuations hold the
-chain's admission slot (`continue-<projectKey>-<rootId>`) while active, and garbage collection checks
-both that slot and chain owner PIDs before reclaiming a checkout. Throttled automatic cross-project
-GC (`worktrees.gcInterval`, default `1h`) reclaims expired checkouts, dead unfinished checkouts older
-than `worktrees.abandonedUnfinished` (`72h`), and oldest warm checkouts when total inactive checkout
-disk exceeds `worktrees.maxBytes` (`20GB`) — using two-phase rename-then-delete so receipts remain
-usable for `dlg apply`/`undo`/`result`/`gain`. `dlg gc` triggers policy GC manually; `dlg clean
---worktrees [--all-projects] [--dry-run]` drops every non-active checkout immediately while preserving
-receipts and active chains. `on-finish`, `keep`, and a zero continuation TTL retain their documented
-meanings. See [CONFIG.md](CONFIG.md#defaults) and [USAGE.md](USAGE.md#continue-a-worker-session).
+Continuable completed Git worktrees and `--dirty` snapshots stay warm for
+`defaults.continue.keepWorktree` (`1h` default), measured from the latest turn's end; dirty snapshots
+are always soft-pinned by that TTL and never hard-pinned by `keep` or the `72h` unfinished cap.
+Both initial runs (including `--dirty`) and continuations hold the chain's admission slot
+(`continue-<projectKey>-<rootId>`) while active, and GC, `clean`, `pruneRuns`, `apply`, and `undo`
+coordinate through the same slot. Rejected continuation receipts carry no checkout path and can be
+deleted singly. Multi-step chains require `dlg clean <rootId> --chain`. Two-phase reclamation moves
+heavy checkouts to project-level `.reclaiming-*` trash so receipt directories delete inside the slot
+while heavy removal runs outside it; pending trash retry handles both project-level and legacy
+root-level trash directories. Throttled automatic cross-project GC (`worktrees.gcInterval`, default
+`1h`) reclaims expired checkouts, dead unfinished Git checkouts older than
+`worktrees.abandonedUnfinished` (`72h`), and oldest warm checkouts when total inactive checkout disk
+exceeds `worktrees.maxBytes` (`20GB`) while keeping receipts usable. `dlg gc` triggers policy GC
+manually; `dlg clean --worktrees [--all-projects] [--dry-run]` drops every non-active checkout
+immediately while preserving receipts and active chains. `pruneRuns` respects active chains and
+unexpired `keepWorktree` TTL before pruning older chains. `on-finish` and a zero continuation TTL
+remove checkouts immediately. See [CONFIG.md](CONFIG.md#defaults) and
+[USAGE.md](USAGE.md#continue-a-worker-session).
 
 ### Council fan-out
 
@@ -388,9 +409,9 @@ Verification is core-owned. Project config may declare:
 
 ```yaml
 verify:
-  build: "npm run build"
-  test: "npm test"
-  lint: "npm run lint"
+  build: 'npm run build'
+  test: 'npm test'
+  lint: 'npm run lint'
 ```
 
 Worker claims do not substitute for verification output. If a patch touches files that judge the run
@@ -448,10 +469,10 @@ Telemetry is local: run records and envelopes stay on the user's machine.
 
 `defaults.policy` controls patch handling:
 
-| Policy | Behavior |
-|---|---|
-| `review` | Default. Never apply automatically; the Brain/user reviews and applies. |
-| `auto` | May apply only when verification and strict safety gates pass. |
+| Policy       | Behavior                                                                                              |
+| ------------ | ----------------------------------------------------------------------------------------------------- |
+| `review`     | Default. Never apply automatically; the Brain/user reviews and applies.                               |
+| `auto`       | May apply only when verification and strict safety gates pass.                                        |
 | `plan-first` | Accepted by the CLI and schema, but **not implemented** — it currently behaves exactly like `review`. |
 
 `plan-first` is the reason `awaiting-approval` exists in the state vocabulary; no code path enters

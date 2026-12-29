@@ -1,46 +1,28 @@
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import { spawnSync, type SpawnSyncReturns } from 'node:child_process';
 import { stringify } from 'yaml';
-import { assertAll } from './helpers/batch-a.ts';
+import { ConfigError, loadConfig, mergedRuntimeDescriptors } from '../src/config.ts';
+import { withConsoleErrorCapture } from './helpers/batch-a.ts';
+import { makeTempDir } from './helpers/git.ts';
 
-interface ConfigFixture {
-  home: string;
-  env: NodeJS.ProcessEnv;
-}
-
-function configCase(
+function writeConfigFixture(
   global: Record<string, unknown> = {},
   runtimes: Record<string, unknown> = {},
   project: Record<string, unknown> = {},
-): ConfigFixture {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-unknown-keys-'));
+): string {
+  const home = makeTempDir('dlg-unknown-keys-');
   fs.writeFileSync(path.join(home, 'providers.yaml'), stringify({ version: 1, ...global }));
   fs.writeFileSync(path.join(home, 'runtimes.yaml'), stringify(runtimes));
   fs.writeFileSync(path.join(home, '.delegator.yaml'), stringify(project));
-  return { home, env: { ...process.env, CI: '1', DELEGATOR_HOME: home } };
-}
-
-const loadScript = [
-  'import {loadConfig,mergedRuntimeDescriptors} from "./dist/config.js";',
-  'const c=loadConfig(process.env.DELEGATOR_HOME);',
-  'console.log(JSON.stringify({config:c,runtimes:mergedRuntimeDescriptors(c)}));',
-].join(' ');
-
-function load(fixture: ConfigFixture): SpawnSyncReturns<string> {
-  return spawnSync(process.execPath, ['--input-type=module', '-e', loadScript], {
-    cwd: path.resolve('.'),
-    env: fixture.env,
-    encoding: 'utf8',
-  });
+  process.env.DELEGATOR_HOME = home;
+  return home;
 }
 
 test('unknown global, project and runtime keys warn on stderr without printing their values', () => {
   const hidden = 'DO-NOT-PRINT-THIS-VALUE';
-  const fixture = configCase(
+  const home = writeConfigFixture(
     {
       futureGlobal: hidden,
       defaults: { budget: { wallClockMs: 1234, futureBudget: hidden } },
@@ -65,69 +47,58 @@ test('unknown global, project and runtime keys warn on stderr without printing t
     },
     { futureProject: hidden, verify: { timeoutMs: 1000, futureVerify: hidden } },
   );
-  const result = load(fixture);
-  assert.equal(result.status, 0, result.stderr);
-  const parsed = JSON.parse(result.stdout);
-  assert.equal(parsed.config.defaults.budget.wallClockMs, 1234);
-  assert.equal(parsed.config.providers.p.kind, 'opencode');
-  assert.equal(parsed.config.providers.p.models.model.limits.concurrent, 2);
-  assert.deepEqual(parsed.runtimes.example.session, { preassign: 'none', resumeArgs: ['resume'] });
-  assertAll(
-    [
-      'futureGlobal',
-      'futureBudget',
-      'futureProvider',
-      'futureLimit',
-      'futureRuntime',
-      'futurePrompt',
-      'futureSession',
-      'futureProject',
-      'futureVerify',
-    ],
-    (key) => {
-      assert.match(result.stderr, new RegExp(key));
-    },
-  );
-  assert.match(result.stderr, /possibly a typo or a config from another version of dlg/);
-  assert.ok(!result.stdout.includes(hidden) && !result.stderr.includes(hidden));
-  assert.ok(
-    fs.readFileSync(path.join(fixture.home, 'runtimes.yaml'), 'utf8').includes(hidden),
-    'loading must not edit config',
-  );
-});
-
-test('CLI continues with valid JSON stdout and unknown-key warnings on stderr', () => {
-  const fixture = configCase({ defaults: { misspelled: true } });
-  const result = spawnSync(process.execPath, ['dist/cli.js', 'providers', '--json', '--cwd', fixture.home], {
-    cwd: path.resolve('.'),
-    env: fixture.env,
-    encoding: 'utf8',
+  const { value, stderr } = withConsoleErrorCapture(() => {
+    const config = loadConfig(home);
+    return { config, runtimes: mergedRuntimeDescriptors(config) };
   });
-  assert.equal(result.status, 0, result.stderr);
-  assert.ok(Array.isArray(JSON.parse(result.stdout)));
-  assert.match(result.stderr, /unknown key "defaults.misspelled" ignored/);
+  assert.equal(value.config.defaults.budget.wallClockMs, 1234);
+  assert.equal(value.config.providers.p?.kind, 'opencode');
+  assert.equal(value.config.providers.p?.models?.model?.limits?.concurrent, 2);
+  assert.deepEqual(value.runtimes.example?.session, { preassign: 'none', resumeArgs: ['resume'] });
+  [
+    'futureGlobal',
+    'futureBudget',
+    'futureProvider',
+    'futureLimit',
+    'futureRuntime',
+    'futurePrompt',
+    'futureSession',
+    'futureProject',
+    'futureVerify',
+  ].forEach((key) => {
+    assert.match(stderr, new RegExp(key));
+  });
+  assert.match(stderr, /possibly a typo or a config from another version of dlg/);
+  assert.ok(!stderr.includes(hidden));
+  assert.ok(fs.readFileSync(path.join(home, 'runtimes.yaml'), 'utf8').includes(hidden), 'loading must not edit config');
 });
 
-const invalidKnownFieldCases: Array<[Record<string, unknown>, Record<string, unknown>?, Record<string, unknown>?]> = [
-  [{ defaults: { budget: { wallClockMs: -1, future: true } } }],
-  [{ workers: { w: { provider: 'p', budget: { wallClockMs: -1, future: true } } } }],
-  [{ providers: { p: { kind: 'not-a-provider', future: true } } }],
-  [{ providers: { p: { models: { model: { reasoningEffort: { levels: [], future: true } } } } } }],
-  [{}, { runtimes: { bad: { command: 'node', prompt: { mode: 'not-a-mode', future: true } } } }],
-  [{}, { runtimes: { bad: { command: 'node', session: { preassign: 'invalid', resumeArgs: [], future: true } } } }],
-  [{}, {}, { verify: { timeoutMs: -1, future: true } }],
+type InvalidFieldCase = [string, Record<string, unknown>, Record<string, unknown>?, Record<string, unknown>?];
+
+const invalidKnownFieldCases: InvalidFieldCase[] = [
+  ['negative global budget', { defaults: { budget: { wallClockMs: -1, future: true } } }],
+  ['negative worker budget', { workers: { w: { provider: 'p', budget: { wallClockMs: -1, future: true } } } }],
+  ['unknown provider kind', { providers: { p: { kind: 'not-a-provider', future: true } } }],
+  [
+    'empty reasoning effort levels',
+    { providers: { p: { models: { model: { reasoningEffort: { levels: [], future: true } } } } } },
+  ],
+  ['invalid prompt mode', {}, { runtimes: { bad: { command: 'node', prompt: { mode: 'not-a-mode', future: true } } } }],
+  [
+    'invalid session preassign',
+    {},
+    { runtimes: { bad: { command: 'node', session: { preassign: 'invalid', resumeArgs: [], future: true } } } },
+  ],
+  ['negative verify timeout', {}, {}, { verify: { timeoutMs: -1, future: true } }],
 ];
 
-test('invalid known fields still fail, including alternative object shapes', () => {
-  assertAll(invalidKnownFieldCases, (args) => {
-    const result = load(configCase(...args));
-    assert.notEqual(result.status, 0, JSON.stringify(args));
-    assert.match(result.stderr, /ConfigError/);
-  });
+test.each(invalidKnownFieldCases)('invalid known field fails (%s)', (_label, global, runtimes, project) => {
+  const home = writeConfigFixture(global, runtimes, project);
+  assert.throws(() => withConsoleErrorCapture(() => loadConfig(home)), ConfigError);
 });
 
 test('extension maps and request JSON preserve arbitrary keys', () => {
-  const fixture = configCase({
+  const home = writeConfigFixture({
     runtimes: {
       custom: {
         mode: 'direct-api',
@@ -146,12 +117,13 @@ test('extension maps and request JSON preserve arbitrary keys', () => {
     },
     providers: { p: { quota: { arbitrary: 2 } } },
   });
-  const result = load(fixture);
-  assert.equal(result.status, 0, result.stderr);
-  assert.equal(result.stderr, '');
-  const parsed = JSON.parse(result.stdout);
-  assert.deepEqual(parsed.runtimes.custom.request.json, { arbitrary: { nested: true } });
-  assert.deepEqual(parsed.runtimes.custom.equipment, { extension: { custom: true } });
-  assert.equal(parsed.runtimes.custom.env.ANY_ENV, 'value');
-  assert.equal(parsed.config.providers.p.quota.arbitrary, 2);
+  const { value, stderr } = withConsoleErrorCapture(() => {
+    const config = loadConfig(home);
+    return { config, runtimes: mergedRuntimeDescriptors(config) };
+  });
+  assert.equal(stderr, '');
+  assert.deepEqual(value.runtimes.custom?.request?.json, { arbitrary: { nested: true } });
+  assert.deepEqual(value.runtimes.custom?.equipment, { extension: { custom: true } });
+  assert.equal(value.runtimes.custom?.env?.ANY_ENV, 'value');
+  assert.equal(value.config.providers.p?.quota?.arbitrary, 2);
 });

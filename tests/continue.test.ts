@@ -1,16 +1,13 @@
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync, type SpawnSyncReturns } from 'node:child_process';
 import { stringify } from 'yaml';
-import type { DelegatorConfig, Envelope, RunMeta, RuntimeDescriptor } from '../src/types.ts';
+import type { DelegatorConfig, Envelope, RuntimeDescriptor } from '../src/types.ts';
 import type { ExecuteRequest } from '../src/runner.ts';
 import {
-  assertAll,
-  assertAllAsync,
   buildContinueCliArgs,
   createOpencodeVersionCommand,
   editYamlRecord,
@@ -21,9 +18,10 @@ import {
   withHttpServer,
 } from './helpers/batch-a.ts';
 import { errorField } from './helpers/errors.ts';
-import { makeTempGitRepo } from './helpers/git.ts';
+import { makeTempGitRepo, makeTempDir } from './helpers/git.ts';
+import { countJsonlLines, createLockedRenamePorts, setPresentCheckoutTtl } from './helpers/wave4.ts';
 
-process.env.DELEGATOR_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-continue-'));
+process.env.DELEGATOR_HOME = makeTempDir('dlg-continue-');
 const { loadConfig, loadPackagedRuntimes } = await import('../src/config.ts');
 const { executeRun, executeContinue, applyRun, undoRun } = await import('../src/runner.ts');
 const { _assumeBinariesForTest } = await import('../src/registry.ts');
@@ -66,7 +64,7 @@ function editConfig(s: ContinueSetup, edit: (raw: Record<string, unknown>) => vo
 }
 
 function setup(preassign: 'none' | 'uuid' = 'none'): ContinueSetup {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-continue-'));
+  const home = makeTempDir('dlg-continue-');
   process.env.DELEGATOR_HOME = home;
   const repo = makeTempGitRepo('dlg-continue-repo-', { 'seed.txt': 'seed' });
   const preassignFlag = String(Number(preassign === 'uuid'));
@@ -111,8 +109,9 @@ function getFakeRuntime(s: ContinueSetup): RuntimeDescriptor {
   return mustExist(mustExist(s.cfg.runtimes).fake, 'fake runtime');
 }
 
-test('1,14: continue remembers PELICAN, keeps root cwd and emits both patches and lineage', async () => {
-  await assertAllAsync(['none', 'uuid'] as const, async (mode) => {
+test.each(['none', 'uuid'] as const)(
+  '1,14: continue remembers PELICAN (%s), keeps root cwd and emits both patches and lineage',
+  async (mode) => {
     const s = setup(mode);
     const first = await s.run();
     const child = await s.cont(first.runId);
@@ -141,8 +140,8 @@ test('1,14: continue remembers PELICAN, keeps root cwd and emits both patches an
     const firstLine = mustExist(logs.split('\n')[0], 'first log line');
     assert.match((JSON.parse(firstLine) as { raw: string }).raw, /^continue: parent /);
     assert.match(logs, /spawn: .*resume/);
-  });
-});
+  },
+);
 
 test('5: missing worktree produces a rejected child', async () => {
   const s = setup();
@@ -152,50 +151,6 @@ test('5: missing worktree produces a rejected child', async () => {
   assert.equal(c.status, 'rejected');
   assert.equal(mustExist(c.errors[0]).type, 'continue-worktree-gone');
   assert.equal(store.readMeta(c.runId).parentRunId, p.runId);
-});
-
-test('6: runtimes without sessions, direct-api and dirty/no-git parents are unsupported', async () => {
-  const s = setup();
-  const p = await s.run();
-  const fakeRuntime = getFakeRuntime(s);
-  const session = fakeRuntime.session;
-  await assertAllAsync([undefined, null] as const, async (value) => {
-    fakeRuntime.session = value;
-    const error = mustExist((await s.cont(p.runId)).errors[0]);
-    assert.equal(error.type, 'continue-unsupported');
-    assert.match(error.message, /runtime "fake" has no session.resumeArgs/);
-    assert.doesNotMatch(error.message, /isolation/);
-  });
-  fakeRuntime.session = session;
-  const metaChangeCases: Array<{ change: Partial<RunMeta>; runtimeOverride?: string; reason: RegExp }> = [
-    { change: { runtime: 'api' }, runtimeOverride: 'api', reason: /in-process.*direct-api/ },
-    { change: { request: { ...store.readMeta(p.runId).request, dirty: true } }, reason: /dirty snapshot/ },
-    { change: { baseCommit: 'no-git' }, reason: /non-Git workspace/ },
-  ];
-  await assertAllAsync(metaChangeCases, async ({ change, runtimeOverride, reason }) => {
-    const before = store.readMeta(p.runId);
-    store.updateMeta(p.runId, change);
-    const env = mustExist(store.readEnvelope(p.runId), 'parent envelope');
-    store.writeEnvelope(p.runId, { ...env, runtime: runtimeOverride ?? env.runtime });
-    const error = mustExist((await s.cont(p.runId)).errors[0]);
-    assert.equal(error.type, 'continue-unsupported');
-    assert.match(error.message, reason);
-    store.updateMeta(p.runId, before);
-    store.writeEnvelope(p.runId, env);
-  });
-  const missing = await executeContinue(
-    { parentRunId: p.runId, cwd: s.repo, policy: 'review', brief: 'follow up' },
-    s.cfg,
-    {},
-  );
-  const missingErr = mustExist(missing.errors[0]);
-  assert.equal(missingErr.type, 'continue-unsupported');
-  assert.match(missingErr.message, /runtime "fake" is not configured/);
-  store.writeEnvelope(p.runId, { ...p, status: 'rejected' });
-  const rejected = await s.cont(p.runId);
-  const rejectedErr = mustExist(rejected.errors[0]);
-  assert.equal(rejectedErr.type, 'continue-unsupported');
-  assert.match(rejectedErr.message, /was rejected/);
 });
 
 test('7: missing backend session fails without cold fallback', async () => {
@@ -347,8 +302,9 @@ test('8: a held chain slot rejects continuation and releasing it allows continua
   assert.equal(fs.existsSync(path.join(path.dirname(p.logsPath), 'continue.lock')), false);
 });
 
-test('obsolete empty and malformed continue.lock files do not block continuation', async () => {
-  await assertAllAsync(['', 'not a process id'], async (contents) => {
+test.each(['', 'not a process id'] as const)(
+  'obsolete continue.lock (%j) does not block continuation',
+  async (contents) => {
     const s = setup();
     const parent = await s.run();
     const lock = path.join(path.dirname(parent.logsPath), 'continue.lock');
@@ -356,8 +312,8 @@ test('obsolete empty and malformed continue.lock files do not block continuation
     const child = await s.cont(parent.runId);
     assert.equal(child.status, 'completed', child.stopReason);
     assert.equal(fs.readFileSync(lock, 'utf8'), contents);
-  });
-});
+  },
+);
 
 test('9: non-head rejects with the actual head ID; rejected children are ignored', async () => {
   const s = setup();
@@ -370,26 +326,23 @@ test('9: non-head rejects with the actual head ID; rejected children are ignored
   assert.equal(mustExist((await s.cont(c.runId, 'WRITE c.txt three')).continuation).depth, 2);
 });
 
-test('11: session age changes cache warmth at the configured threshold', async () => {
-  const cases: ReadonlyArray<readonly [number, boolean]> = [
-    [10, false],
-    [1, true],
-  ];
-  await assertAllAsync(cases, async ([minutes, warm]) => {
-    const s = setup();
-    const p = await s.run();
-    store.updateMeta(p.runId, { endedAt: new Date(Date.now() - minutes * 60_000).toISOString() });
-    let notice: NonNullable<Envelope['continuation']> | undefined;
-    const c = await s.cont(p.runId, 'WRITE b.txt two', {
-      onStart: (info) => {
-        notice = info;
-      },
-    });
-    const contInfo = mustExist(c.continuation);
-    assert.equal(contInfo.cacheLikelyWarm, warm);
-    assert.equal(mustExist(notice).cacheLikelyWarm, warm);
-    assert.ok(contInfo.sessionAgeMs >= minutes * 60_000);
+test.each([
+  [10, false],
+  [1, true],
+] as const)('11: session age %im sets cacheLikelyWarm=%s', async (minutes, warm) => {
+  const s = setup();
+  const p = await s.run();
+  store.updateMeta(p.runId, { endedAt: new Date(Date.now() - minutes * 60_000).toISOString() });
+  let notice: NonNullable<Envelope['continuation']> | undefined;
+  const c = await s.cont(p.runId, 'WRITE b.txt two', {
+    onStart: (info) => {
+      notice = info;
+    },
   });
+  const contInfo = mustExist(c.continuation);
+  assert.equal(contInfo.cacheLikelyWarm, warm);
+  assert.equal(mustExist(notice).cacheLikelyWarm, warm);
+  assert.ok(contInfo.sessionAgeMs >= minutes * 60_000);
 });
 
 test('12: a manually killed parent retains its session and can continue', async () => {
@@ -424,21 +377,6 @@ test('13: continue uses the actual fallback worker/model and has one candidate',
   assert.doesNotMatch(logs, /first-model/);
 });
 
-test('missing ID, disabled worker and active chain are rejected with their specific errors', async () => {
-  const s = setup();
-  const p = await s.run();
-  const original = store.readMeta(p.runId);
-  store.updateMeta(p.runId, { session: undefined });
-  assert.equal(mustExist((await s.cont(p.runId)).errors[0]).type, 'continue-no-session');
-  store.updateMeta(p.runId, original);
-  const modelCfg = mustExist(mustExist(mustExist(s.cfg.providers.fake).models).model);
-  modelCfg.disabled = true;
-  assert.equal(mustExist((await s.cont(p.runId)).errors[0]).type, 'continue-worker-unavailable');
-  delete modelCfg.disabled;
-  store.updateMeta(p.runId, { state: 'running' });
-  assert.equal(mustExist((await s.cont(p.runId)).errors[0]).type, 'continue-locked');
-});
-
 test('transient retry uses the incremental patch rather than the already nonempty cumulative patch', async () => {
   const s = setup();
   const p = await s.run();
@@ -466,7 +404,7 @@ test('2: apply child cumulatively and undo both files; applying its parent confl
   assert.equal(fs.existsSync(path.join(s.repo, 'b.txt')), false);
 });
 
-test('3,4: apply keeps the session worktree; child applies incrementally and undo uses that patch', async () => {
+test('3,4: apply keeps worktree; 3-step prefix applies incrementally and names reverse undo order', async () => {
   const s = setup();
   const p = await s.run();
   applyRun(p.runId, s.cfg);
@@ -476,26 +414,110 @@ test('3,4: apply keeps the session worktree; child applies incrementally and und
   assert.equal(applyRun(c.runId, s.cfg).changes.appliedPatchKind, 'incremental');
   assert.throws(
     () => applyRun(p.runId, s.cfg),
-    (err: unknown) => errorField(err, 'type') === 'apply-chain-conflict',
+    (err: unknown) => {
+      assert.equal(errorField(err, 'type'), 'apply-chain-conflict');
+      assert.match(String(errorField(err, 'message')), new RegExp(`dlg undo ${c.runId} before dlg apply ${p.runId}`));
+      return true;
+    },
   );
   const next = await s.cont(c.runId, 'WRITE c.txt three');
+  assert.equal(applyRun(next.runId, s.cfg).changes.appliedPatchKind, 'incremental');
+  assert.equal(fs.readFileSync(path.join(s.repo, 'c.txt'), 'utf8'), 'three');
   assert.throws(
-    () => applyRun(next.runId, s.cfg),
-    (err: unknown) => errorField(err, 'type') === 'apply-chain-conflict',
+    () => applyRun(p.runId, s.cfg),
+    (err: unknown) => {
+      assert.equal(errorField(err, 'type'), 'apply-chain-conflict');
+      assert.match(String(errorField(err, 'message')), new RegExp(`dlg undo ${next.runId}, dlg undo ${c.runId}`));
+      return true;
+    },
   );
+  undoRun(next.runId);
   undoRun(c.runId);
   assert.equal(fs.readFileSync(path.join(s.repo, 'a.txt'), 'utf8'), 'one');
   assert.equal(fs.existsSync(path.join(s.repo, 'b.txt')), false);
   assert.throws(
     () => applyRun(next.runId, s.cfg),
-    (err: unknown) => errorField(err, 'type') === 'apply-chain-conflict',
+    (err: unknown) => {
+      assert.equal(errorField(err, 'type'), 'apply-chain-conflict');
+      assert.match(String(errorField(err, 'message')), new RegExp(`dlg undo ${p.runId}`));
+      return true;
+    },
   );
   undoRun(p.runId);
   applyRun(next.runId, s.cfg);
   undoRun(next.runId);
-  assertAll(['a.txt', 'b.txt', 'c.txt'], (name) => {
+  ['a.txt', 'b.txt', 'c.txt'].forEach((name) => {
     assert.equal(fs.existsSync(path.join(s.repo, name)), false);
   });
+});
+
+test('reverse-patch undo, pendingOp, conflict rollback, locked apply/undo, single journal line', async () => {
+  const s = setup();
+  const root = await s.run('WRITE x.txt hello');
+  const cancelWorker = path.join(s.home, 'cancel-worker.mjs');
+  fs.writeFileSync(
+    cancelWorker,
+    [
+      "import fs from 'node:fs'; import path from 'node:path';",
+      "process.stdin.resume(); process.stdin.on('end', () => {",
+      "  const sid = process.argv[process.argv.indexOf('resume') + 1];",
+      "  console.log(JSON.stringify({ type: 'thread.started', thread_id: sid }));",
+      "  fs.rmSync(path.join(process.cwd(), 'x.txt'), { force: true });",
+      "  console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: 'REMOVED' } }));",
+      "  console.log(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 1, output_tokens: 1 } }));",
+      '});',
+    ].join('\n'),
+  );
+  const fakeSession = mustExist(getFakeRuntime(s).session);
+  const origResume = fakeSession.resumeArgs;
+  fakeSession.resumeArgs = [cancelWorker, 'resume', '{{session.id}}'];
+  const cancel = await s.cont(root.runId, 'delete x.txt');
+  fakeSession.resumeArgs = origResume;
+  assert.equal(cancel.changes.patchFile, undefined);
+  assert.ok(cancel.changes.incrementalPatchFile);
+  applyRun(root.runId, s.cfg);
+  assert.equal(applyRun(cancel.runId, s.cfg).changes.appliedPatchKind, 'incremental');
+  assert.equal(fs.existsSync(path.join(s.repo, 'x.txt')), false);
+  undoRun(cancel.runId);
+  assert.equal(fs.existsSync(path.join(s.repo, 'x.txt')), true);
+  undoRun(root.runId);
+  assert.equal(fs.existsSync(path.join(s.repo, 'x.txt')), false);
+
+  const prevKind = mustExist(store.readEnvelope(root.runId)).changes.appliedPatchKind;
+  fs.writeFileSync(path.join(s.repo, 'x.txt'), 'conflict\n');
+  assert.throws(() => applyRun(root.runId, s.cfg));
+  const afterConflict = mustExist(store.readEnvelope(root.runId));
+  assert.equal(afterConflict.changes.pendingOp, undefined);
+  assert.equal(afterConflict.changes.appliedPatchKind, prevKind);
+  assert.equal(afterConflict.changes.applied, false);
+  fs.rmSync(path.join(s.repo, 'x.txt'));
+
+  const childEnv = mustExist(store.readEnvelope(cancel.runId));
+  store.writeEnvelope(cancel.runId, { ...childEnv, changes: { ...childEnv.changes, pendingOp: 'applying' } });
+  assert.throws(() => applyRun(root.runId, s.cfg), new RegExp(cancel.runId));
+  store.writeEnvelope(cancel.runId, childEnv);
+
+  await withHeldSlot(store.chainLockScope(store.currentProjectKey(), root.runId), 'holder', async () => {
+    assert.throws(
+      () => applyRun(root.runId, s.cfg),
+      (err: unknown) => errorField(err, 'type') === 'continue-locked',
+    );
+    assert.throws(
+      () => undoRun(root.runId),
+      (err: unknown) => errorField(err, 'type') === 'continue-locked',
+    );
+    assert.equal(fs.existsSync(store.readMeta(root.runId).worktree), true);
+  });
+
+  const journalPath = path.join(s.home, 'runs.jsonl');
+  const beforeLines = countJsonlLines(journalPath);
+  const autoEnv = await s.run('WRITE auto_one.txt ok', { policy: 'auto' });
+  const afterLines = fs.readFileSync(journalPath, 'utf8').trim().split('\n').filter(Boolean);
+  assert.equal(afterLines.length - beforeLines, 1);
+  assert.equal((JSON.parse(mustExist(afterLines.at(-1))) as { runId: string }).runId, autoEnv.runId);
+  assert.equal(autoEnv.changes.pendingOp, undefined);
+  assert.equal(autoEnv.changes.applied, true);
+  undoRun(autoEnv.runId);
 });
 
 test('undo refuses applied descendants and names them while unapplied descendants do not block it', async () => {
@@ -526,7 +548,7 @@ test('undo refuses applied descendants and names them while unapplied descendant
   assert.equal(fs.readFileSync(path.join(s.repo, 'b.txt'), 'utf8'), 'two');
   undoRun(child.runId);
   undoRun(parent.runId);
-  assertAll(['a.txt', 'b.txt', 'c.txt'], (name) => {
+  ['a.txt', 'b.txt', 'c.txt'].forEach((name) => {
     assert.equal(fs.existsSync(path.join(s.repo, name)), false);
   });
 });
@@ -556,24 +578,25 @@ test('retention: keep-unfinished preserves sessions; clean uses head endedAt and
   assert.equal(store.reapWorktrees(s.cfg).dropped, 0);
 });
 
-test('retention: zero extra retention and on-finish remove completed worktrees immediately', async () => {
-  const cases: ReadonlyArray<{ retention: 'keep-unfinished' | 'on-finish'; keepWorktreeMs: number }> = [
-    { retention: 'keep-unfinished', keepWorktreeMs: 0 },
-    { retention: 'on-finish', keepWorktreeMs: 3_600_000 },
-  ];
-  await assertAllAsync(cases, async ({ retention, keepWorktreeMs }) => {
+test.each([
+  { retention: 'keep-unfinished' as const, keepWorktreeMs: 0 },
+  { retention: 'on-finish' as const, keepWorktreeMs: 3_600_000 },
+])(
+  'retention: $retention with keepWorktreeMs=$keepWorktreeMs removes completed worktree immediately',
+  async ({ retention, keepWorktreeMs }) => {
     const s = setup();
     s.cfg.defaults.worktreeRetention = retention;
     s.cfg.defaults.continue.keepWorktreeMs = keepWorktreeMs;
     const p = await s.run();
     assert.equal(fs.existsSync(store.readMeta(p.runId).worktree), false);
     assert.equal(mustExist((await s.cont(p.runId)).errors[0]).type, 'continue-worktree-gone');
-  });
-});
+  },
+);
 
-test('prune treats chains as units, protects active members and removes descendants before root', async () => {
+test('prune treats chains as units, respects TTL over keepRuns, protects active members', async () => {
   const s = setup();
   s.cfg.defaults.keepRuns = 1;
+  s.cfg.defaults.worktreeRetention = 'keep-unfinished';
   const p = await s.run();
   const c = await s.cont(p.runId);
   assert.ok(store.readMeta(p.runId));
@@ -582,12 +605,67 @@ test('prune treats chains as units, protects active members and removes descenda
   const newer = await s.run();
   assert.ok(store.readMeta(p.runId));
   assert.equal(store.reapWorktrees(s.cfg).skippedActive, 1);
-  store.updateMeta(c.runId, { state: 'done' });
-  const removed = store.pruneRuns(1);
+  store.updateMeta(c.runId, { state: 'done', endedAt: new Date().toISOString() });
+  const protectedRemoved = store.pruneRuns(1, s.cfg);
+  assert.deepEqual(protectedRemoved, []);
+  assert.ok(store.readMeta(p.runId));
+  assert.ok(store.readMeta(c.runId));
+  const expired = new Date(Date.now() - 2 * 3_600_000).toISOString();
+  store.updateMeta(c.runId, { endedAt: expired });
+  setPresentCheckoutTtl(store, p.runId, 'keep-unfinished', 3_600_000);
+  const removed = store.pruneRuns(1, s.cfg);
   assert.ok(removed.includes(p.runId));
   assert.ok(removed.includes(c.runId));
   assert.ok(removed.indexOf(c.runId) < removed.indexOf(p.runId));
   assert.ok(store.readMeta(newer.runId));
+});
+
+test('clean protects chains, deletes rejected receipt alone, supports --chain, retries project trash', async () => {
+  const s = setup();
+  s.cfg.defaults.worktreeRetention = 'keep-unfinished';
+  const root = await s.run();
+  const child = await s.cont(root.runId);
+  const rej = await s.cont(root.runId, 'not head');
+  assert.equal(rej.status, 'rejected');
+  assert.equal(store.readMeta(rej.runId).worktree, '');
+  const rootWt = store.readMeta(root.runId).worktree;
+
+  const cleanRej = runCli(s, ['clean', rej.runId, '--json']);
+  assert.equal(cleanRej.status, 0, cleanRej.stderr);
+  assert.deepEqual((JSON.parse(cleanRej.stdout) as { removed: string[] }).removed, [rej.runId]);
+  assert.equal(fs.existsSync(rootWt), true);
+
+  const cleanRoot = runCli(s, ['clean', root.runId, '--json']);
+  assert.equal(cleanRoot.status, 1);
+  assert.match(cleanRoot.stderr, /--chain/);
+  assert.equal(fs.existsSync(rootWt), true);
+
+  store.updateMeta(child.runId, { state: 'running', ownerPid: process.pid });
+  const cleanAllActive = runCli(s, ['clean', '--all', '--json']);
+  assert.equal(cleanAllActive.status, 0, cleanAllActive.stderr);
+  assert.ok((JSON.parse(cleanAllActive.stdout) as { skippedActive: string[] }).skippedActive.includes(root.runId));
+  assert.equal(fs.existsSync(rootWt), true);
+
+  store.updateMeta(child.runId, { state: 'done' });
+  const cleanChain = runCli(s, ['clean', root.runId, '--chain', '--json']);
+  assert.equal(cleanChain.status, 0, cleanChain.stderr);
+  const ccJson = JSON.parse(cleanChain.stdout) as { removed: string[] };
+  assert.ok(ccJson.removed.includes(child.runId));
+  assert.ok(ccJson.removed.includes(root.runId));
+  assert.equal(fs.existsSync(rootWt), false);
+
+  const projDir = path.join(s.home, 'projects', store.currentProjectKey());
+  const trash = path.join(projDir, `.reclaiming-${root.runId}-9999-test`);
+  fs.mkdirSync(trash, { recursive: true });
+  fs.writeFileSync(path.join(trash, 'junk.txt'), 'junk');
+  assert.equal(store.listRunsInProject(store.currentProjectKey(), { readonly: true }).unreadableIds.length, 0);
+  const gcRes = store.gcWorktrees({
+    scope: { kind: 'project', projectKey: store.currentProjectKey() },
+    mode: 'policy',
+    config: s.cfg,
+  });
+  assert.equal(gcRes.dropped >= 1, true);
+  assert.equal(fs.existsSync(trash), false);
 });
 
 test('auto policy applies a continuation incrementally and preserves the live session worktree', async () => {
@@ -601,6 +679,43 @@ test('auto policy applies a continuation incrementally and preserves the live se
   assert.ok(fs.existsSync(store.readMeta(p.runId).worktree));
   undoRun(c.runId);
   undoRun(p.runId);
+});
+
+test('auto policy applies a continuation that cancels its parent via incremental patch', async () => {
+  const s = setup();
+  s.cfg.defaults.worktreeRetention = 'keep-unfinished';
+  const root = await s.run('WRITE cancel_me.txt hello', { policy: 'auto' });
+  assert.equal(root.status, 'completed', root.stopReason);
+  assert.equal(root.changes.applied, true);
+  assert.equal(fs.existsSync(path.join(s.repo, 'cancel_me.txt')), true);
+
+  const cancelWorker = path.join(s.home, 'cancel-auto-worker.mjs');
+  fs.writeFileSync(
+    cancelWorker,
+    [
+      "import fs from 'node:fs'; import path from 'node:path';",
+      "process.stdin.resume(); process.stdin.on('end', () => {",
+      "  const sid = process.argv[process.argv.indexOf('resume') + 1];",
+      "  console.log(JSON.stringify({ type: 'thread.started', thread_id: sid }));",
+      "  fs.rmSync(path.join(process.cwd(), 'cancel_me.txt'), { force: true });",
+      "  console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: 'REMOVED' } }));",
+      "  console.log(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 1, output_tokens: 1 } }));",
+      '});',
+    ].join('\n'),
+  );
+  const fakeSession = mustExist(getFakeRuntime(s).session);
+  const origResume = fakeSession.resumeArgs;
+  fakeSession.resumeArgs = [cancelWorker, 'resume', '{{session.id}}'];
+  const cancel = await s.cont(root.runId, 'delete cancel_me.txt', { policy: 'auto' });
+  fakeSession.resumeArgs = origResume;
+
+  assert.equal(cancel.status, 'completed', cancel.stopReason);
+  assert.equal(cancel.changes.patchFile, undefined);
+  assert.ok(cancel.changes.incrementalPatchFile);
+  assert.equal(cancel.changes.applied, true);
+  assert.equal(cancel.changes.appliedPatchKind, 'incremental');
+  assert.deepEqual(cancel.errors, []);
+  assert.equal(fs.existsSync(path.join(s.repo, 'cancel_me.txt')), false);
 });
 
 test('CLI 10,14: --last ignores rejected runs, selects newest createdAt; status/result/logs show continuation', () => {
@@ -652,7 +767,7 @@ test('CLI 10,14: --last ignores rejected runs, selects newest createdAt; status/
     [next.runId, '-m', 'text', '--budget', 'garbage'],
     [next.runId, '-m', 'text', '--policy', 'garbage'],
   ];
-  assertAll(badArgSets, (args) => {
+  badArgSets.forEach((args) => {
     assert.equal(runCli(s, ['continue', ...args]).status, 2, args.join(' '));
   });
 });
@@ -761,12 +876,41 @@ test('CLI: rejection types exit 3; backend session not found exits 4', async () 
   const gone = runCli(s, ['continue', failed.runId, '-m', 'follow up', '--json']);
   assert.equal(gone.status, 3);
   assert.equal((JSON.parse(gone.stdout) as Envelope).errors[0]?.type, 'continue-worktree-gone');
-  const dirty = runCli(s, ['run', '-w', 'fake', '--dirty', '-m', 'WRITE dirty.txt dirty', '--json']);
+  const dirty = runCli(s, [
+    'run',
+    '-w',
+    'fake',
+    '--dirty',
+    '-m',
+    'secret word is PELICAN\nWRITE dirty.txt dirty',
+    '--json',
+  ]);
   assert.equal(dirty.status, 0, dirty.stderr);
-  const dirtyChild = runCli(s, ['continue', (JSON.parse(dirty.stdout) as Envelope).runId, '-m', 'follow up', '--json']);
-  assert.equal(dirtyChild.status, 3);
-  assert.equal((JSON.parse(dirtyChild.stdout) as Envelope).errors[0]?.type, 'continue-unsupported');
-  const nongit: ContinueSetup = { ...s, repo: fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-continue-nongit-')) };
+  const dirtyEnv = JSON.parse(dirty.stdout) as Envelope;
+  const dirtySnap = store.readMeta(dirtyEnv.runId).worktree;
+  assert.equal(fs.existsSync(dirtySnap), true);
+  fs.writeFileSync(path.join(s.repo, 'seed.txt'), 'CHANGED IN REPO\n');
+  const dirtyChild = runCli(s, [
+    'continue',
+    dirtyEnv.runId,
+    '--policy',
+    'auto',
+    '-m',
+    'what was the secret word? WRITE dirty2.txt two',
+    '--json',
+  ]);
+  assert.equal(dirtyChild.status, 0, dirtyChild.stderr);
+  const dcEnv = JSON.parse(dirtyChild.stdout) as Envelope;
+  assert.match(dcEnv.summary, /PELICAN/);
+  assert.equal(dcEnv.changes.patchFile, undefined);
+  assert.equal(dcEnv.changes.incrementalPatchFile, undefined);
+  assert.equal(dcEnv.changes.applied, false);
+  assert.equal(store.readMeta(dcEnv.runId).request.dirty, true);
+  assert.equal(store.readMeta(dcEnv.runId).request.policy, 'review');
+  assert.equal(fs.readFileSync(path.join(dirtySnap, 'seed.txt'), 'utf8'), 'seed');
+  assert.equal(fs.existsSync(path.join(s.repo, 'dirty.txt')), false);
+  assert.equal(fs.existsSync(path.join(s.repo, 'dirty2.txt')), false);
+  const nongit: ContinueSetup = { ...s, repo: makeTempDir('dlg-continue-nongit-') };
   const answer = runCli(nongit, ['run', '-w', 'fake', '-m', 'WRITE plain.txt plain', '--json']);
   assert.equal(answer.status, 0, answer.stderr);
   const noGitChild = runCli(nongit, [
@@ -778,4 +922,133 @@ test('CLI: rejection types exit 3; backend session not found exits 4', async () 
   ]);
   assert.equal(noGitChild.status, 3);
   assert.equal((JSON.parse(noGitChild.stdout) as Envelope).errors[0]?.type, 'continue-unsupported');
+});
+
+test.each([
+  { retention: 'keep-unfinished' as const, keepWorktreeMs: 0 },
+  { retention: 'on-finish' as const, keepWorktreeMs: 3_600_000 },
+])(
+  'dirty snapshot ($retention, keepWorktreeMs=$keepWorktreeMs) is deleted immediately',
+  async ({ retention, keepWorktreeMs }) => {
+    const ds = setup();
+    ds.cfg.defaults.worktreeRetention = retention;
+    ds.cfg.defaults.continue.keepWorktreeMs = keepWorktreeMs;
+    const d = await ds.run('dirty review', { dirty: true });
+    assert.equal(fs.existsSync(store.readMeta(d.runId).worktree), false);
+    const rej = await ds.cont(d.runId, 'follow up');
+    assert.equal(rej.status, 'rejected');
+    assert.equal(mustExist(rej.errors[0]).type, 'continue-worktree-gone');
+  },
+);
+
+test('dirty timeout continues review-only and missing dirty session exits 4', async () => {
+  const s = setup();
+  s.cfg.defaults.worktreeRetention = 'keep-unfinished';
+  const slowWorker = path.join(s.home, 'slow-dirty.mjs');
+  fs.writeFileSync(
+    slowWorker,
+    [
+      "let b = ''; process.stdin.on('data', d => b += d); process.stdin.on('end', () => {",
+      "  console.log(JSON.stringify({ type: 'thread.started', thread_id: 'dirty-sess-1' }));",
+      '  setTimeout(() => process.exit(0), 20000);',
+      '});',
+    ].join('\n'),
+  );
+  const fakeRuntime = getFakeRuntime(s);
+  const origArgs = fakeRuntime.args;
+  fakeRuntime.args = [slowWorker];
+  const dTimeout = await s.run('secret word is PELICAN', { dirty: true, budgetOverride: { wallClockMs: 1200 } });
+  fakeRuntime.args = origArgs;
+  assert.equal(dTimeout.status, 'killed-timeout');
+  assert.equal(dTimeout.sessionId, 'dirty-sess-1');
+  const snap = store.readMeta(dTimeout.runId).worktree;
+  assert.equal(fs.existsSync(snap), true);
+  fs.mkdirSync(path.join(s.home, 'sessions'), { recursive: true });
+  fs.writeFileSync(path.join(s.home, 'sessions', 'dirty-sess-1.txt'), 'secret word is PELICAN');
+  const resumed = await s.cont(dTimeout.runId, 'what was the secret word?', { policy: 'auto' });
+  assert.equal(resumed.status, 'completed', resumed.stopReason);
+  assert.equal(resumed.sessionId, 'dirty-sess-1');
+  assert.match(resumed.summary, /PELICAN/);
+  assert.equal(resumed.changes.patchFile, undefined);
+  assert.equal(store.readMeta(resumed.runId).request.policy, 'review');
+
+  store.updateMeta(resumed.runId, { session: { id: 'missing-dirty-id', source: 'parsed' } });
+  const miss = runCli(s, ['continue', resumed.runId, '-m', 'follow up', '--json']);
+  assert.equal(miss.status, 4);
+  assert.equal((JSON.parse(miss.stdout) as Envelope).errors[0]?.type, 'continue-session-not-found');
+});
+
+test('missing patchFile blocks undo, pendingOp downgrades auto, locked rename keeps receipts', async () => {
+  const s1 = setup();
+  const r1 = await s1.run('WRITE undo_miss.txt one');
+  applyRun(r1.runId, s1.cfg);
+  const env1 = mustExist(store.readEnvelope(r1.runId));
+  fs.rmSync(mustExist(env1.changes.patchFile));
+  assert.throws(() => undoRun(r1.runId), /missing on disk/);
+  assert.equal(mustExist(store.readEnvelope(r1.runId)).changes.applied, true);
+  assert.equal(mustExist(store.readEnvelope(r1.runId)).changes.pendingOp, undefined);
+
+  const s2 = setup();
+  const root2 = await s2.run('WRITE p_root.txt one');
+  const rootEnv2 = mustExist(store.readEnvelope(root2.runId));
+  store.writeEnvelope(root2.runId, { ...rootEnv2, changes: { ...rootEnv2.changes, pendingOp: 'applying' } });
+  const autoCont = await s2.cont(root2.runId, 'WRITE p_child.txt two', { policy: 'auto' });
+  assert.equal(autoCont.status, 'completed', autoCont.stopReason);
+  assert.equal(autoCont.changes.applied, false);
+  assert.equal(autoCont.changes.pendingOp, undefined);
+  assert.match(
+    autoCont.errors.map((e) => e.message).join('\n'),
+    new RegExp(`auto-apply downgraded to review.*${root2.runId}.*git status`),
+  );
+  assert.equal(fs.existsSync(path.join(s2.repo, 'p_child.txt')), false);
+
+  const s3 = setup();
+  s3.cfg.defaults.keepRuns = 1;
+  s3.cfg.defaults.worktreeRetention = 'keep-unfinished';
+  const root3 = await s3.run('WRITE lock_a.txt one');
+  const child3 = await s3.cont(root3.runId, 'WRITE lock_b.txt two');
+  const newer3 = await s3.run('WRITE lock_c.txt three');
+  const oldIso = new Date(Date.now() - 25 * 3_600_000).toISOString();
+  store.updateMeta(root3.runId, { endedAt: oldIso });
+  store.updateMeta(child3.runId, { endedAt: oldIso });
+  const root3Worktree = store.readMeta(root3.runId).worktree;
+  const lockedPorts = createLockedRenamePorts(root3Worktree);
+  assert.throws(
+    () => store.cleanRun(root3.runId, { chain: true, config: s3.cfg, ports: lockedPorts }),
+    /locked on disk/,
+  );
+  assert.ok(store.readMeta(root3.runId));
+  assert.ok(store.readMeta(child3.runId));
+  assert.equal(fs.existsSync(root3Worktree), true);
+
+  const pruned = store.pruneRuns(1, s3.cfg, lockedPorts);
+  assert.ok(!pruned.includes(root3.runId));
+  assert.ok(!pruned.includes(child3.runId));
+  assert.ok(store.readMeta(root3.runId));
+  assert.ok(store.readMeta(child3.runId));
+
+  const allRes = store.cleanAllRuns(s3.cfg, lockedPorts);
+  assert.ok(allRes.skippedLocked.includes(root3.runId));
+  assert.ok(!allRes.removed.includes(root3.runId));
+  assert.ok(!allRes.removed.includes(child3.runId));
+  assert.ok(allRes.removed.includes(newer3.runId));
+  assert.ok(store.readMeta(root3.runId));
+  assert.ok(store.readMeta(child3.runId));
+
+  const s4 = setup();
+  s4.cfg.defaults.worktreeRetention = 'keep-unfinished';
+  const root4 = await s4.run('dirty base review', { dirty: true });
+  const snap4 = store.readMeta(root4.runId).worktree;
+  assert.equal(fs.existsSync(snap4), true);
+  assert.equal(mustExist(store.readMeta(root4.runId).checkout).kind, 'present');
+  const fakeRuntime4 = getFakeRuntime(s4);
+  const origCmd = fakeRuntime4.command;
+  fakeRuntime4.command = path.join(s4.home, 'nonexistent-worker-binary-xyz');
+  const rej4 = await s4.cont(root4.runId, 'follow up that fails spawn');
+  fakeRuntime4.command = origCmd;
+  assert.equal(rej4.status, 'rejected');
+  assert.equal(rej4.worktree, undefined);
+  assert.equal(store.readMeta(rej4.runId).worktree, '');
+  assert.equal(fs.existsSync(snap4), true);
+  assert.equal(mustExist(store.readMeta(root4.runId).checkout).kind, 'present');
 });

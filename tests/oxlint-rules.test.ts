@@ -1,4 +1,5 @@
 import { afterAll, expect, test } from 'vitest';
+import assert from 'node:assert/strict';
 import { cleanupTempDirs } from './helpers/git.ts';
 import { runOxlintFixture } from './helpers/cli.ts';
 
@@ -96,12 +97,126 @@ const forbiddenTestCases: ReadonlyArray<[string, string]> = [
       '',
     ].join('\n'),
   ],
+  [
+    'toBeLessThan on Date.now delta',
+    [
+      'import { test, expect } from "vitest";',
+      'const started = Date.now();',
+      'test("x", () => {',
+      '  expect(Date.now() - started).toBeLessThan(5000);',
+      '});',
+      '',
+    ].join('\n'),
+  ],
+  [
+    'toBeLessThanOrEqual on elapsed',
+    [
+      'import { test, expect } from "vitest";',
+      'const elapsed = 10;',
+      'test("x", () => {',
+      '  expect(elapsed).toBeLessThanOrEqual(50);',
+      '});',
+      '',
+    ].join('\n'),
+  ],
+  [
+    'toBeGreaterThan on performance.now delta',
+    [
+      'import { test, expect } from "vitest";',
+      'const t0 = performance.now();',
+      'test("x", () => {',
+      '  expect(performance.now() - t0).not.toBeGreaterThan(100);',
+      '});',
+      '',
+    ].join('\n'),
+  ],
+  [
+    'toBeGreaterThanOrEqual on durationMs',
+    [
+      'import { test, expect } from "vitest";',
+      'const durationMs = 10;',
+      'test("x", () => {',
+      '  expect(durationMs).toBeGreaterThanOrEqual(1);',
+      '});',
+      '',
+    ].join('\n'),
+  ],
+  [
+    'Object.defineProperty on fs',
+    [
+      'import fs from "node:fs";',
+      'import { test } from "vitest";',
+      'test("x", () => {',
+      '  Object.defineProperty(fs, "readFileSync", { value: () => "" });',
+      '});',
+      '',
+    ].join('\n'),
+  ],
+  [
+    'Object.defineProperty on childProcess',
+    [
+      'import childProcess from "node:child_process";',
+      'import { test } from "vitest";',
+      'test("x", () => {',
+      '  Object.defineProperty(childProcess, "spawnSync", { value: () => ({}) });',
+      '});',
+      '',
+    ].join('\n'),
+  ],
+  [
+    'Object.defineProperty on process',
+    [
+      'import { test } from "vitest";',
+      'test("x", () => {',
+      '  Object.defineProperty(process, "platform", { value: "linux" });',
+      '});',
+      '',
+    ].join('\n'),
+  ],
 ];
 
 test.each(forbiddenTestCases)('local/no-test-logic rejects %s in tests/', (_label, code) => {
   const res = runOxlintFixture('tests/sample.test.ts', code);
   expect(res.status).toBe(1);
   expect(res.diagnostics.some((d) => d.code === 'local(no-test-logic)')).toBe(true);
+});
+
+const forbiddenHelperCases: ReadonlyArray<[string, string]> = [
+  [
+    'Object.defineProperty on fs in helper',
+    [
+      'import fs from "node:fs";',
+      'export function patch(): void {',
+      '  Object.defineProperty(fs, "readFileSync", { value: () => "" });',
+      '}',
+      '',
+    ].join('\n'),
+  ],
+  [
+    'Object.defineProperty on childProcess in helper',
+    [
+      'import childProcess from "node:child_process";',
+      'export function patch(): void {',
+      '  Object.defineProperty(childProcess, "spawnSync", { value: () => ({}) });',
+      '}',
+      '',
+    ].join('\n'),
+  ],
+  [
+    'Object.defineProperty on process in helper',
+    [
+      'export function patch(): void {',
+      '  Object.defineProperty(process, "kill", { value: () => true });',
+      '}',
+      '',
+    ].join('\n'),
+  ],
+];
+
+test.each(forbiddenHelperCases)('local/no-builtin-patch rejects %s', (_label, code) => {
+  const res = runOxlintFixture('tests/helpers/sample.ts', code);
+  expect(res.status).toBe(1);
+  expect(res.diagnostics.some((d) => d.code === 'local(no-builtin-patch)')).toBe(true);
 });
 
 const validTestCases: ReadonlyArray<[string, string, string]> = [
@@ -161,10 +276,20 @@ const validTestCases: ReadonlyArray<[string, string, string]> = [
     'src/sample.ts',
     'export function pick(flag: boolean): number {\n  if (flag) return 1;\n  return 2;\n}\n',
   ],
+  [
+    'helper globalThis.fetch assignment allowed',
+    'tests/helpers/sample.ts',
+    'export function stubFetch(impl: typeof fetch): void {\n  globalThis.fetch = impl;\n}\n',
+  ],
+  [
+    'helper process.stderr.write capture allowed',
+    'tests/helpers/sample.ts',
+    'export function cap(): typeof process.stderr.write {\n  const orig = process.stderr.write;\n  return orig;\n}\n',
+  ],
 ];
 
 test.each(validTestCases)('local/no-test-logic accepts %s', (_label, filePath, code) => {
   const res = runOxlintFixture(filePath, code);
-  expect(res.status, res.stdout + res.stderr).toBe(0);
+  assert.equal(res.status, 0, res.stdout + res.stderr);
   expect(res.diagnostics).toEqual([]);
 });

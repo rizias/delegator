@@ -1,16 +1,14 @@
-import { afterEach, expect, test } from 'vitest';
+import { expect, test } from 'vitest';
 import assert from 'node:assert/strict';
 import type { DelegatorConfig } from '../src/types.ts';
 import { makeBatchConfig, workerTurnDoneScript } from './helpers/batch-c.ts';
 import { makeTempGitRepo } from './helpers/git.ts';
-import { createRecordingScaledClock, resetRuntimePorts, setRuntimePorts } from './helpers/ports.ts';
+import { createRecordingScaledClock, createRuntimePorts } from './helpers/ports.ts';
 
 const { executeRun } = await import('../src/runner.ts');
 const { _assumeBinariesForTest } = await import('../src/registry.ts');
 
 _assumeBinariesForTest(['node']);
-
-afterEach(resetRuntimePorts);
 
 function config(script: string, wallClockMs: number): DelegatorConfig {
   return makeBatchConfig({
@@ -34,10 +32,10 @@ function config(script: string, wallClockMs: number): DelegatorConfig {
 
 test('a worker that keeps running after its final turn completes shortly after the grace period', async () => {
   const clock = createRecordingScaledClock(100);
-  setRuntimePorts({ clock });
+  const ports = createRuntimePorts({ clock });
   const repo = makeTempGitRepo('dlg-turn-done-repo-');
   const env = await executeRun(
-    { workerId: 'simmer', brief: 'finish', cwd: repo, policy: 'review' },
+    { workerId: 'simmer', brief: 'finish', cwd: repo, policy: 'review', ports },
     config(workerTurnDoneScript(true), 300_000),
   );
   assert.equal(env.status, 'completed', env.stopReason);
@@ -50,10 +48,10 @@ test('a worker that keeps running after its final turn completes shortly after t
 
 test('a worker that exits after its final turn completes without waiting for the grace period', async () => {
   const clock = createRecordingScaledClock(15_000);
-  setRuntimePorts({ clock });
+  const ports = createRuntimePorts({ clock });
   const repo = makeTempGitRepo('dlg-turn-done-repo-');
   const env = await executeRun(
-    { workerId: 'simmer', brief: 'finish', cwd: repo, policy: 'review' },
+    { workerId: 'simmer', brief: 'finish', cwd: repo, policy: 'review', ports },
     config(workerTurnDoneScript(false), 300_000),
   );
   assert.equal(env.status, 'completed', env.stopReason);

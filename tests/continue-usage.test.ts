@@ -1,15 +1,14 @@
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { stringify } from 'yaml';
 import type { Envelope } from '../src/types.ts';
 import { assertAll, mustExist } from './helpers/batch-a.ts';
-import { makeTempGitRepo } from './helpers/git.ts';
+import { makeTempGitRepo, makeTempDir } from './helpers/git.ts';
 
-process.env.DELEGATOR_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-continue-usage-'));
+process.env.DELEGATOR_HOME = makeTempDir('dlg-continue-usage-');
 const { loadConfig } = await import('../src/config.ts');
 const { executeRun, executeContinue } = await import('../src/runner.ts');
 const { _assumeBinariesForTest } = await import('../src/registry.ts');
@@ -18,7 +17,7 @@ _assumeBinariesForTest(['node']);
 const workerFile = fileURLToPath(new URL('./fixtures/fake-session-worker.mjs', import.meta.url));
 
 function setup(sessionTotals: boolean) {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-continue-usage-'));
+  const home = makeTempDir('dlg-continue-usage-');
   process.env.DELEGATOR_HOME = home;
   const repo = makeTempGitRepo('dlg-continue-usage-repo-', { 'seed.txt': 'seed' });
   const totalsEnv = String(Number(sessionTotals));

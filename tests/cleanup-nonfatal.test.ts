@@ -1,9 +1,9 @@
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { reclaimAttemptWorkspace } from '../src/runner.ts';
+import { makeTempDir } from './helpers/git.ts';
 
 type AttemptOutcome = Parameters<typeof reclaimAttemptWorkspace>[0];
 
@@ -45,7 +45,7 @@ test('reclaimAttemptWorkspace: a cleanup failure is non-fatal and reported (no t
 });
 
 test('reclaimAttemptWorkspace: success removes the workspace and returns null', () => {
-  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-cleanup-ok-'));
+  const base = makeTempDir('dlg-cleanup-ok-');
   const workspace = path.join(base, 'workspace');
   const pristine = path.join(base, 'pristine');
   fs.mkdirSync(workspace);

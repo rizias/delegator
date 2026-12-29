@@ -1,11 +1,12 @@
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
+import { vi } from 'vitest';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { parse as parseYaml, stringify } from 'yaml';
 import { acquireSlot } from '../../src/semaphore.ts';
 import type { DelegatorConfig, RunMeta } from '../../src/types.ts';
+import { makeTempDir } from './git.ts';
 
 export function makeDefaultConfig(overrides: Partial<DelegatorConfig> = {}): DelegatorConfig {
   return {
@@ -85,6 +86,18 @@ export function withStderrCapture<T>(fn: () => T): { value: T; stderr: string } 
     return { value: fn(), stderr };
   } finally {
     process.stderr.write = orig;
+  }
+}
+
+export function withConsoleErrorCapture<T>(fn: () => T): { value: T; stderr: string } {
+  const lines: string[] = [];
+  const spy = vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
+    lines.push(args.map((arg) => String(arg)).join(' '));
+  });
+  try {
+    return { value: fn(), stderr: lines.join('\n') };
+  } finally {
+    spy.mockRestore();
   }
 }
 
@@ -222,7 +235,7 @@ export function extractMatchGroup(text: string, pattern: RegExp, group = 1): str
 }
 
 export function createOpencodeVersionCommand(version: string, handler?: string): { command: string; probes: string } {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-oc-version-'));
+  const dir = makeTempDir('dlg-oc-version-');
   const isWin = isWin32();
   const command = path.join(dir, isWin ? 'opencode.cmd' : 'opencode');
   const probes = path.join(dir, 'probes');
@@ -323,12 +336,6 @@ export function createEnvWithoutCi(home: string, dlgHome: string): NodeJS.Proces
 export function assertAll<T>(items: readonly T[], fn: (item: T) => void): void {
   for (const item of items) {
     fn(item);
-  }
-}
-
-export async function assertAllAsync<T>(items: readonly T[], fn: (item: T) => Promise<void>): Promise<void> {
-  for (const item of items) {
-    await fn(item);
   }
 }
 

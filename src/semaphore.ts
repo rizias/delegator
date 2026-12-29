@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { configHome, ensureDir } from './paths.js';
+import { isFsErrorCode } from './ports.js';
+import type { ProcessPort } from './proc.js';
 
 export interface SlotHandle {
   release(): void;
@@ -27,10 +29,10 @@ function safeId(id: string): string {
   return id.replace(/[^a-zA-Z0-9_-]+/g, '_');
 }
 
-export function pidAlive(pid: number): boolean {
+export function pidAlive(pid: number, proc: Pick<ProcessPort, 'kill'> = process): boolean {
   if (pid === process.pid) return true;
   try {
-    process.kill(pid, 0);
+    proc.kill(pid, 0);
     return true;
   } catch (e) {
     return (e as NodeJS.ErrnoException).code === 'EPERM';
@@ -40,7 +42,9 @@ export function pidAlive(pid: number): boolean {
 function rmQuiet(p: string): void {
   try {
     fs.rmSync(p, { force: true });
-  } catch {}
+  } catch (err) {
+    if (!isFsErrorCode(err, 'ENOENT', 'EBUSY', 'EPERM', 'EACCES')) throw err;
+  }
 }
 
 function touchNew(p: string): void {
@@ -61,8 +65,9 @@ function gcAndList(dir: string): { choosing: string[]; tickets: Ticket[] } {
   let names: string[] = [];
   try {
     names = fs.readdirSync(dir);
-  } catch {
-    return { choosing: [], tickets: [] };
+  } catch (err) {
+    if (isFsErrorCode(err, 'ENOENT', 'ENOTDIR')) return { choosing: [], tickets: [] };
+    throw err;
   }
   const choosing: string[] = [];
   const tickets: Ticket[] = [];
@@ -134,7 +139,9 @@ export async function acquireSlot(scope: string, opts: AcquireOpts): Promise<Slo
         const heldPath = path.join(dir, `held-${process.pid}-${mine.seq}-${runId}`);
         try {
           touchNew(heldPath);
-        } catch {}
+        } catch (err) {
+          if (!isFsErrorCode(err, 'EEXIST')) throw err;
+        }
         return {
           slot: mine.num,
           waitedMs: Date.now() - started,
@@ -176,7 +183,9 @@ export function tryAcquireSlot(scope: string, opts: { limit: number; runId: stri
   const heldPath = path.join(dir, `held-${process.pid}-${mine.seq}-${runId}`);
   try {
     touchNew(heldPath);
-  } catch {}
+  } catch (err) {
+    if (!isFsErrorCode(err, 'EEXIST')) throw err;
+  }
   return {
     slot: mine.num,
     waitedMs: 0,
@@ -196,8 +205,9 @@ export function peekLiveSlotHolder(scope: string): boolean {
   let names: string[] = [];
   try {
     names = fs.readdirSync(locksDir(scope));
-  } catch {
-    return false;
+  } catch (err) {
+    if (isFsErrorCode(err, 'ENOENT', 'ENOTDIR')) return false;
+    throw err;
   }
   for (const f of names) {
     let m = CHOOSING_RE.exec(f);
@@ -213,8 +223,9 @@ export function scopeOccupancy(scope: string): { held: number; holders: SlotInfo
   let names: string[] = [];
   try {
     names = fs.readdirSync(dir);
-  } catch {
-    return { held: 0, holders: [] };
+  } catch (err) {
+    if (isFsErrorCode(err, 'ENOENT', 'ENOTDIR')) return { held: 0, holders: [] };
+    throw err;
   }
   const liveTickets = new Set<string>();
   for (const f of names) {
@@ -231,7 +242,9 @@ export function scopeOccupancy(scope: string): { held: number; holders: SlotInfo
     let ts = 0;
     try {
       ts = Math.round(fs.statSync(path.join(dir, f)).mtimeMs);
-    } catch {}
+    } catch (err) {
+      if (!isFsErrorCode(err, 'ENOENT', 'EACCES', 'EPERM')) throw err;
+    }
     holders.push({ pid, ts, runId: m[3] ?? '' });
   }
   return { held: holders.length, holders };

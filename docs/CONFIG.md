@@ -18,8 +18,8 @@ defaults:
 
 privacy:
   sensitivePaths:
-    - "**/.github/workflows/**"
-    - "**/*.lock"
+    - '**/.github/workflows/**'
+    - '**/*.lock'
 
 providers:
   anthropic:
@@ -37,12 +37,12 @@ Unknown keys in user configuration are ignored with a warning on stderr: they ma
 from another version of `dlg`. Invalid values for known keys still stop the command. Loading does not
 rewrite the file.
 
-| Field | Values | Meaning |
-|---|---|---|
-| `verify.build`, `verify.test`, `verify.lint` | command string or `{ command, win?, posix? }` | Verification commands. |
-| `verify.timeoutMs` | positive integer | Verification timeout in milliseconds. |
-| `verify.shell` | string | Shell used for verification commands. |
-| `restrict.workers`, `restrict.tiers` | string list | Project allow-lists for workers or legacy tiers. |
+| Field                                        | Values                                        | Meaning                                          |
+| -------------------------------------------- | --------------------------------------------- | ------------------------------------------------ |
+| `verify.build`, `verify.test`, `verify.lint` | command string or `{ command, win?, posix? }` | Verification commands.                           |
+| `verify.timeoutMs`                           | positive integer                              | Verification timeout in milliseconds.            |
+| `verify.shell`                               | string                                        | Shell used for verification commands.            |
+| `restrict.workers`, `restrict.tiers`         | string list                                   | Project allow-lists for workers or legacy tiers. |
 
 Durations accept `500ms`, `90s`, `10m`, `2h`, or a plain millisecond number.
 
@@ -101,29 +101,29 @@ providers:
 
 Current provider fields:
 
-| Field | Values | Meaning |
-|---|---|---|
-| `protocol` | `anthropic`, `openai`, `opencode`, `none` | Wire/API compatibility. It is not a CLI brand. |
-| `auth` | `subscription`, `api-key`, `none` | How this provider authenticates. |
-| `disabled` | `true` only | Park this provider so it remains configured but receives no work. |
-| `baseUrl` | URL string | API endpoint for HTTP-compatible providers. |
-| `keyEnv` | env var name | Optional environment-variable fallback. This is the name, not the key value. |
-| `defaultRuntime` | runtime id | Pin the harness when `protocol` + `auth` matches more than one runtime. |
-| `maxConcurrent` | non-negative integer | Provider-level concurrency cap; extra runs queue. |
-| `concurrencyGroup` | string | Shared concurrency bucket for several providers. |
-| `rateLimit.rps` | number | Accepted compatibility metadata; the runner does not currently enforce request pacing from this field. |
-| `models` | mapping or list | Models owned by this provider. |
+| Field              | Values                                    | Meaning                                                                                                |
+| ------------------ | ----------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `protocol`         | `anthropic`, `openai`, `opencode`, `none` | Wire/API compatibility. It is not a CLI brand.                                                         |
+| `auth`             | `subscription`, `api-key`, `none`         | How this provider authenticates.                                                                       |
+| `disabled`         | `true` only                               | Park this provider so it remains configured but receives no work.                                      |
+| `baseUrl`          | URL string                                | API endpoint for HTTP-compatible providers.                                                            |
+| `keyEnv`           | env var name                              | Optional environment-variable fallback. This is the name, not the key value.                           |
+| `defaultRuntime`   | runtime id                                | Pin the harness when `protocol` + `auth` matches more than one runtime.                                |
+| `maxConcurrent`    | non-negative integer                      | Provider-level concurrency cap; extra runs queue.                                                      |
+| `concurrencyGroup` | string                                    | Shared concurrency bucket for several providers.                                                       |
+| `rateLimit.rps`    | number                                    | Accepted compatibility metadata; the runner does not currently enforce request pacing from this field. |
+| `models`           | mapping or list                           | Models owned by this provider.                                                                         |
 
 Accepted compatibility/support fields in the zod schema:
 
-| Field | Status |
-|---|---|
-| `kind` | Legacy provider shorthand; it still loads and is normalized to `protocol`/`auth`. Do not use it in new config. |
-| `apiKey` | Legacy inline secret field. Loading only warns; use `dlg key set <provider>` with the key on stdin, then remove this field. |
-| `apiKeyEnv` | Legacy spelling of `keyEnv`. A value that is not a valid environment variable name produces the same warning as `apiKey`; loading never migrates it. |
-| `modelCatalog` | Optional catalog descriptor for model listing. |
-| `quota` | Human metadata; not enforced by the core. |
-| `notes` | Human metadata. |
+| Field          | Status                                                                                                                                               |
+| -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `kind`         | Legacy provider shorthand; it still loads and is normalized to `protocol`/`auth`. Do not use it in new config.                                       |
+| `apiKey`       | Legacy inline secret field. Loading only warns; use `dlg key set <provider>` with the key on stdin, then remove this field.                          |
+| `apiKeyEnv`    | Legacy spelling of `keyEnv`. A value that is not a valid environment variable name produces the same warning as `apiKey`; loading never migrates it. |
+| `modelCatalog` | Optional catalog descriptor for model listing.                                                                                                       |
+| `quota`        | Human metadata; not enforced by the core.                                                                                                            |
+| `notes`        | Human metadata.                                                                                                                                      |
 
 Local inference providers need no key when `baseUrl` host is `localhost`, `127.0.0.1`, `[::1]`, or
 `::1`, even if their compatible protocol would normally use API keys.
@@ -166,22 +166,22 @@ providers:
 
 Current model fields:
 
-| Field | Values | Meaning |
-|---|---|---|
-| `contextWindow` | positive integer | Model context size in tokens. |
-| `budget.wallClock` / `budget.wallClockMs` | duration or milliseconds | Model-level time budget override. |
-| `limits.concurrent` | positive integer | Model-level concurrency cap. |
-| `tools` | string list | Optional model-level tool allowlist. |
-| `reasoningEffort` | string or `{ levels, default }` | Supported reasoning levels for this model. Use the model's own level names. |
-| `fallback` | handle or handle list | Ordered fallback candidates for provider failures or skipped candidates; explicit head configuration errors still stop the command. |
-| `disabled` | `true` only | Park only this model while leaving sibling models enabled. |
+| Field                                     | Values                          | Meaning                                                                                                                             |
+| ----------------------------------------- | ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `contextWindow`                           | positive integer                | Model context size in tokens.                                                                                                       |
+| `budget.wallClock` / `budget.wallClockMs` | duration or milliseconds        | Model-level time budget override.                                                                                                   |
+| `limits.concurrent`                       | positive integer                | Model-level concurrency cap.                                                                                                        |
+| `tools`                                   | string list                     | Optional model-level tool allowlist.                                                                                                |
+| `reasoningEffort`                         | string or `{ levels, default }` | Supported reasoning levels for this model. Use the model's own level names.                                                         |
+| `fallback`                                | handle or handle list           | Ordered fallback candidates for provider failures or skipped candidates; explicit head configuration errors still stop the command. |
+| `disabled`                                | `true` only                     | Park only this model while leaving sibling models enabled.                                                                          |
 
 Accepted compatibility/metadata fields in the zod schema:
 
-| Field | Status |
-|---|---|
+| Field                                         | Status                                                                             |
+| --------------------------------------------- | ---------------------------------------------------------------------------------- |
 | `card.goodFor`, `card.avoidFor`, `card.notes` | Advisory metadata accepted by the schema; not part of the current routing surface. |
-| `price.inPerMtok`, `price.outPerMtok` | Cost metadata accepted by the schema. |
+| `price.inPerMtok`, `price.outPerMtok`         | Cost metadata accepted by the schema.                                              |
 
 `disabled: true` may be set on a provider or one model. An absent `disabled` field means enabled;
 `disabled: false` is not accepted. Parked entries remain visible in `dlg providers` with status
@@ -264,14 +264,14 @@ Reasoning effort is a per-**runtime** catalog. A runtime descriptor declares whi
 reasoning flag accepts plus a default; a model **inherits** that catalog unless it narrows it. Each
 built-in runtime maps its `effortLevels` to a different flag and vocabulary:
 
-| Runtime | CLI surface | `effortLevels.levels` | `default` |
-|---|---|---|---|
-| `codex` | `-c model_reasoning_effort=` | `minimal, low, medium, high, xhigh` | `medium` |
-| `claude` | `--effort` | `low, medium, high, xhigh, max, ultracode` | `medium` |
-| `opencode` | 1.x: `--variant`; 2.x: `-m provider/model#variant` | `low, medium, high, xhigh` | none (OpenCode model default) |
-| `pi` | `--thinking` | `low, medium, high, xhigh` | `medium` |
-| `grok` | `--reasoning-effort` | `low, medium, high` | `high` |
-| `api` | request body `reasoning.effort` | `minimal, low, medium, high` | `medium` |
+| Runtime    | CLI surface                                        | `effortLevels.levels`                      | `default`                     |
+| ---------- | -------------------------------------------------- | ------------------------------------------ | ----------------------------- |
+| `codex`    | `-c model_reasoning_effort=`                       | `minimal, low, medium, high, xhigh`        | `medium`                      |
+| `claude`   | `--effort`                                         | `low, medium, high, xhigh, max, ultracode` | `medium`                      |
+| `opencode` | 1.x: `--variant`; 2.x: `-m provider/model#variant` | `low, medium, high, xhigh`                 | none (OpenCode model default) |
+| `pi`       | `--thinking`                                       | `low, medium, high, xhigh`                 | `medium`                      |
+| `grok`     | `--reasoning-effort`                               | `low, medium, high`                        | `high`                        |
+| `api`      | request body `reasoning.effort`                    | `minimal, low, medium, high`               | `medium`                      |
 
 Grok's three levels come from the CLI's own model metadata rather than from a published table, so a
 future grok release could widen them; delegator validates against the catalog above.
@@ -297,7 +297,7 @@ providers:
     auth: subscription
     defaultRuntime: codex
     models:
-      gpt-6.1-sol: {}          # inherits codex's [minimal…xhigh]; default medium
+      gpt-6.1-sol: {} # inherits codex's [minimal…xhigh]; default medium
 ```
 
 A model MAY narrow the catalog with its own `reasoningEffort: { levels, default }`. It must be a
@@ -305,17 +305,17 @@ A model MAY narrow the catalog with its own `reasoningEffort: { levels, default 
 error:
 
 ```yaml
-    models:
-      gpt-6.1-sol:
-        reasoningEffort:
-          levels: [minimal, low, medium, high]   # narrows codex's catalog (drops xhigh)
-          default: low                            # overrides the runtime default of medium
+models:
+  gpt-6.1-sol:
+    reasoningEffort:
+      levels: [minimal, low, medium, high] # narrows codex's catalog (drops xhigh)
+      default: low # overrides the runtime default of medium
 ```
 
 For a fixed single-level model, use a plain string — the model accepts exactly that one level:
 
 ```yaml
-        reasoningEffort: high
+reasoningEffort: high
 ```
 
 Precedence is three tiers. The **effective level set** is the model's `levels` when it declares
@@ -332,8 +332,8 @@ resolves to the LAST entry, so keep hand-written lists in ascending strength.
 
 > **Caution — delegator validates a level against the catalog, but does NOT verify the provider honors
 > it distinctly.** A valid level is passed verbatim to the worker. Most providers (OpenAI, native
-> Anthropic) *reject* an unsupported level with an HTTP error, so a wrong level fails loudly. But some
-> *map* several levels onto fewer real modes silently — notably **z.ai / GLM-5.2 has only two reasoning
+> Anthropic) _reject_ an unsupported level with an HTTP error, so a wrong level fails loudly. But some
+> _map_ several levels onto fewer real modes silently — notably **z.ai / GLM-5.2 has only two reasoning
 > modes (high, max)**. z.ai accepts all six Claude-Code levels and folds them
 > ([z.ai docs](https://docs.z.ai/devpack/tool/claude)): `low`/`medium`/`high` → GLM `high`, and
 > `xhigh`/`max`/`ultracode` → GLM `max`. This is NOT an error — z.ai does the mapping. The shipped z.ai
@@ -376,40 +376,40 @@ defaults:
 
 Current defaults fields:
 
-| Field | Values | Meaning |
-|---|---|---|
-| `model` | handle | Target for bare `dlg run`. |
-| `policy` | `auto`, `review`, `plan-first` | Apply/review behavior for results. |
-| `tools` | string list | Optional global tool allowlist. |
-| `budget.wallClock` / `budget.wallClockMs` | duration or milliseconds | Default wall-clock budget; use this for normal run sizing. |
-| `checkpointSeconds` | positive integer | Progress check interval. |
-| `stallSeconds` | positive integer | Stop threshold for stale progress. |
-| `silenceKillSeconds` | positive integer | Stop threshold for total worker silence. |
-| `deps.mode` | `copy`, `none` | How repository root `node_modules` is provisioned into git worktrees. Default `copy` (full isolated parallel copy with opportunistic `COPYFILE_FICLONE`). `none` skips dependency copying (also `--no-deps`). |
-| `deps.copyConcurrency` | integer `1`–`64` | Maximum parallel file copy workers when `deps.mode` is `copy`. Default `16`. |
-| `continue.keepWorktree` | duration or milliseconds; also numeric `0` | Extra retention for continuable git worktrees after the chain head ends. Default `1h`; `0` restores immediate cleanup on completion. |
-| `continue.cacheTtlWarn` | positive duration or milliseconds | Idle-age threshold for the prompt-cache warning. Default `5m`; this does not guarantee provider cache availability. |
-| `worktrees.maxBytes` | byte size (e.g. `20GB`, `500MB`), integer bytes, or `null` | Global disk budget across all projects for inactive checkouts. Default `20GB`; `null` disables budget eviction. |
-| `worktrees.gcInterval` | duration or milliseconds; also numeric `0` | Minimum interval between automatic cross-project worktree GC sweeps. Default `1h`; `0` checks after every run. |
-| `worktrees.abandonedUnfinished` | positive duration or milliseconds | Maximum age before dead unfinished checkouts (`keep-unfinished`) become eligible for GC. Default `72h`. |
-| `worktrees.autoGc` | boolean | Enable or disable automatic cross-project worktree GC at command boundaries. Default `true`. |
-| `retries.rateLimit` | non-negative integer | Retry count for rate-limit failures. |
-| `retries.server` | non-negative integer | Retry count for server/network failures. |
-| `breaker.failures` | positive integer | Consecutive hard failures before the worker is flagged as troubled in discovery. It is never blocked from running. |
-| `breaker.cooldown` | duration or milliseconds | How long that flag keeps showing an estimated recovery time (a provider's own `Retry-After` overrides it). It does not delay anything. |
+| Field                                     | Values                                                     | Meaning                                                                                                                                                                                                                                                                                       |
+| ----------------------------------------- | ---------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `model`                                   | handle                                                     | Target for bare `dlg run`.                                                                                                                                                                                                                                                                    |
+| `policy`                                  | `auto`, `review`, `plan-first`                             | Apply/review behavior for results.                                                                                                                                                                                                                                                            |
+| `tools`                                   | string list                                                | Optional global tool allowlist.                                                                                                                                                                                                                                                               |
+| `budget.wallClock` / `budget.wallClockMs` | duration or milliseconds                                   | Default wall-clock budget; use this for normal run sizing.                                                                                                                                                                                                                                    |
+| `checkpointSeconds`                       | positive integer                                           | Progress check interval.                                                                                                                                                                                                                                                                      |
+| `stallSeconds`                            | positive integer                                           | Stop threshold for stale progress.                                                                                                                                                                                                                                                            |
+| `silenceKillSeconds`                      | positive integer                                           | Stop threshold for total worker silence.                                                                                                                                                                                                                                                      |
+| `deps.mode`                               | `copy`, `none`                                             | How repository root `node_modules` is provisioned into git worktrees. Default `copy` (full isolated parallel copy with opportunistic `COPYFILE_FICLONE`). `none` skips dependency copying (also `--no-deps`).                                                                                 |
+| `deps.copyConcurrency`                    | integer `1`–`64`                                           | Maximum parallel file copy workers when `deps.mode` is `copy`. Default `16`.                                                                                                                                                                                                                  |
+| `continue.keepWorktree`                   | duration or milliseconds; also numeric `0`                 | Extra retention for continuable git worktrees and `--dirty` snapshots after the chain head ends. Default `1h`; `0` restores immediate cleanup on completion. `--dirty` snapshots never stay pinned beyond this TTL (even under `worktreeRetention: keep` or `worktrees.abandonedUnfinished`). |
+| `continue.cacheTtlWarn`                   | positive duration or milliseconds                          | Idle-age threshold for the prompt-cache warning. Default `5m`; this does not guarantee provider cache availability.                                                                                                                                                                           |
+| `worktrees.maxBytes`                      | byte size (e.g. `20GB`, `500MB`), integer bytes, or `null` | Global disk budget across all projects for inactive checkouts. Default `20GB`; `null` disables budget eviction.                                                                                                                                                                               |
+| `worktrees.gcInterval`                    | duration or milliseconds; also numeric `0`                 | Minimum interval between automatic cross-project worktree GC sweeps. Default `1h`; `0` checks after every run.                                                                                                                                                                                |
+| `worktrees.abandonedUnfinished`           | positive duration or milliseconds                          | Maximum age before dead unfinished checkouts (`keep-unfinished`) become eligible for GC. Default `72h`.                                                                                                                                                                                       |
+| `worktrees.autoGc`                        | boolean                                                    | Enable or disable automatic cross-project worktree GC at command boundaries. Default `true`.                                                                                                                                                                                                  |
+| `retries.rateLimit`                       | non-negative integer                                       | Retry count for rate-limit failures.                                                                                                                                                                                                                                                          |
+| `retries.server`                          | non-negative integer                                       | Retry count for server/network failures.                                                                                                                                                                                                                                                      |
+| `breaker.failures`                        | positive integer                                           | Consecutive hard failures before the worker is flagged as troubled in discovery. It is never blocked from running.                                                                                                                                                                            |
+| `breaker.cooldown`                        | duration or milliseconds                                   | How long that flag keeps showing an estimated recovery time (a provider's own `Retry-After` overrides it). It does not delay anything.                                                                                                                                                        |
 
 Accepted compatibility/operations fields in the zod schema:
 
-| Field | Status |
-|---|---|
-| `isolation` | Tolerated input field; current shipped isolation is worktree-based. |
-| `keepRuns` | Finished receipts (`meta.json`, `envelope.json`, `patch.diff`) kept per project, oldest pruned; a continuation chain counts as one unit. The root is not removed while descendants remain or while its chain slot is active. Default `0` keeps every receipt; heavy `worktree/` directories are managed separately by `worktreeRetention`, `continue.keepWorktree`, and `worktrees.*`. |
-| `worktreeRetention` | Fate of a run's heavy git checkout; saved patches remain usable after reclamation. `keep-unfinished` (default) drops completed non-continuable worktrees and keeps unfinished ones (until `worktrees.abandonedUnfinished`). A continuable git session keeps completed worktrees warm until `continue.keepWorktree` expires (`1h` default) or global `worktrees.maxBytes` evicts the oldest warm checkout. `on-finish` removes immediately; `keep` pins unapplied worktrees against policy GC. `dlg clean --worktrees` reclaims every non-active checkout immediately (`--all-projects` sweeps all repos). |
-| `queueTimeoutSeconds` | Queue wait timeout. |
-| `queuePollSeconds` | Queue poll interval. |
-| `keyCooldown` | Duration a failed key is parked after key-specific failures. |
-| `escapeIgnore` | Legacy ignored field. Do not use it. |
-| `autoApply.maxFiles`, `autoApply.maxLines` | Legacy auto-apply thresholds accepted by schema; not part of the current documented shape. |
+| Field                                      | Status                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `isolation`                                | Tolerated input field; current shipped isolation is worktree-based.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `keepRuns`                                 | Finished receipts (`meta.json`, `envelope.json`, `patch.diff`) kept per project, oldest pruned by latest chain activity; a continuation chain counts as one unit. Active chains and chains protected by an unexpired `continue.keepWorktree` TTL (or `worktreeRetention: keep`) are skipped. Default `0` keeps every receipt; heavy `worktree/` directories are managed separately by `worktreeRetention`, `continue.keepWorktree`, and `worktrees.*`.                                                                                                                                                    |
+| `worktreeRetention`                        | Fate of a run's heavy git checkout; saved patches remain usable after reclamation. `keep-unfinished` (default) drops completed non-continuable worktrees and keeps unfinished ones (until `worktrees.abandonedUnfinished`). A continuable git session keeps completed worktrees warm until `continue.keepWorktree` expires (`1h` default) or global `worktrees.maxBytes` evicts the oldest warm checkout. `on-finish` removes immediately; `keep` pins unapplied worktrees against policy GC. `dlg clean --worktrees` reclaims every non-active checkout immediately (`--all-projects` sweeps all repos). |
+| `queueTimeoutSeconds`                      | Queue wait timeout.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `queuePollSeconds`                         | Queue poll interval.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `keyCooldown`                              | Duration a failed key is parked after key-specific failures.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `escapeIgnore`                             | Legacy ignored field. Do not use it.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `autoApply.maxFiles`, `autoApply.maxLines` | Legacy auto-apply thresholds accepted by schema; not part of the current documented shape.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 
 Precedence summary:
 
@@ -428,9 +428,9 @@ TTL starts at the latest non-rejected turn's `endedAt`, not at the root's comple
 ```yaml
 privacy:
   sensitivePaths:
-    - "**/.github/workflows/**"
-    - "**/package.json"
-    - "**/*.lock"
+    - '**/.github/workflows/**'
+    - '**/package.json'
+    - '**/*.lock'
 ```
 
 `privacy.sensitivePaths` is a list of glob strings. If a diff touches a matching path, delegator
@@ -442,10 +442,10 @@ with a warning.
 API key values live in `~/.delegator/secrets.yaml`, keyed by provider id:
 
 ```yaml
-openai: "sk-..."
+openai: 'sk-...'
 deepseek:
-  - "key-1"
-  - "key-2"
+  - 'key-1'
+  - 'key-2'
 ```
 
 `keyEnv` in `providers.yaml` is only an environment variable name:
@@ -462,9 +462,10 @@ Never put raw keys in `providers.yaml`, project `.delegator.yaml`, docs, logs, o
 
 ## Runtime descriptors
 
-On Windows, an OpenCode 2 worker running with `--dirty` uses a private server so its local tools
-release the snapshot when the worker exits. An explicit `--server` or `--standalone` in the
-runtime arguments or worker `extraArgs` takes precedence. A shared server can retain the snapshot.
+On Windows, an OpenCode 2 worker uses a private server (`--standalone`) by default for all runs
+(both Git worktrees and `--dirty` snapshots) so its local tools release the checkout when the worker
+exits. An explicit `--server`, `--server=<url>`, or `--standalone` in the runtime arguments or worker
+`extraArgs` takes precedence. A shared server can retain the checkout and cause `EBUSY` on cleanup.
 Worker `extraArgs` are passed verbatim. If they set the model, use OpenCode 2's native
 `-m provider/model#variant` syntax to select an effort level.
 
@@ -507,34 +508,34 @@ runtimes:
     command: node
     args:
       - -e
-      - "process.stdin.pipe(process.stdout)"
+      - 'process.stdin.pipe(process.stdout)'
     prompt: { mode: stdin }
     parser: builtin:generic-lines
 ```
 
 Descriptor fields:
 
-| Field | Values | Meaning |
-|---|---|---|
-| `mode` | `command`, `direct-api` | Spawn a command or execute in-process HTTP. Default is `command`. |
-| `command` | string | Command name found through PATH, or an absolute executable path, for `mode: command`. |
-| `protocol` | `anthropic`, `openai`, `opencode`, `none` | Provider compatibility used for runtime inference. |
-| `auth` | auth value or list | Compatible provider auth modes. |
-| `args` | list of strings or string arrays | argv template. Nested arrays are conditional groups. |
-| `session.preassign` | `uuid`, `none` | Assign a UUID before the first spawn, or obtain the id from parser events. The whole `session` block is optional. |
-| `session.resumeArgs` | list of strings or string arrays | Complete argv template for a continuation; replaces `args` for that turn. Without it, continuation is unsupported. |
-| `session.notFoundPattern` | valid regex string, optional | Case-insensitive match against backend output to classify a failed continuation as `continue-session-not-found`. Invalid regex syntax fails configuration validation with this key's full path. |
-| `prompt.mode` | `stdin`, `argv-last`, `file` | How the brief is delivered. |
-| `env` | string map | Environment template. Empty rendered values are dropped. |
-| `authEnv` | list of name-prefixes | Host env var name-prefixes this runtime's CLI uses for its OWN subscription login (e.g. `[ANTHROPIC, CLAUDE]` for `claude`). Before spawning a worker, delegator strips credential-looking host env vars so a worker can't read other providers' keys; `authEnv` is the exception, preserved **only** for `auth: subscription` workers so the runtime's own login survives. An `api-key` worker still gets the host stripped — its key arrives via `env` — so one provider's login never leaks into another's worker. Conversely, a `subscription` worker whose provider sets **no** `baseUrl` of its own drops any ambient `<NS>_BASE_URL`/`_AUTH_TOKEN` in its `authEnv` namespace (a different provider's endpoint leaking from the caller's environment), so it always reaches its own endpoint + login. |
-| `parser` | parser id or `none` | Output parser. `none` is used for in-process direct API descriptors. |
-| `output.parser` | parser id | Alternate parser location; normalized into `parser`. |
-| `output.itemsPath`, `output.idPath` | strings | Optional catalog-output selectors. |
-| `request.method` | string | Direct-api HTTP method. |
-| `request.path` | string | Direct-api HTTP path. |
-| `request.headers` | string map | Direct-api headers template. |
-| `request.json` | any JSON value | Direct-api JSON body template. |
-| `equipment` | mapping | Descriptor-owned equipment metadata; runtime-specific code may interpret it. |
+| Field                               | Values                                    | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| ----------------------------------- | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `mode`                              | `command`, `direct-api`                   | Spawn a command or execute in-process HTTP. Default is `command`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `command`                           | string                                    | Command name found through PATH, or an absolute executable path, for `mode: command`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `protocol`                          | `anthropic`, `openai`, `opencode`, `none` | Provider compatibility used for runtime inference.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `auth`                              | auth value or list                        | Compatible provider auth modes.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `args`                              | list of strings or string arrays          | argv template. Nested arrays are conditional groups.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `session.preassign`                 | `uuid`, `none`                            | Assign a UUID before the first spawn, or obtain the id from parser events. The whole `session` block is optional.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `session.resumeArgs`                | list of strings or string arrays          | Complete argv template for a continuation; replaces `args` for that turn. Without it, continuation is unsupported.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `session.notFoundPattern`           | valid regex string, optional              | Case-insensitive match against backend output to classify a failed continuation as `continue-session-not-found`. Invalid regex syntax fails configuration validation with this key's full path.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `prompt.mode`                       | `stdin`, `argv-last`, `file`              | How the brief is delivered.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `env`                               | string map                                | Environment template. Empty rendered values are dropped.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `authEnv`                           | list of name-prefixes                     | Host env var name-prefixes this runtime's CLI uses for its OWN subscription login (e.g. `[ANTHROPIC, CLAUDE]` for `claude`). Before spawning a worker, delegator strips credential-looking host env vars so a worker can't read other providers' keys; `authEnv` is the exception, preserved **only** for `auth: subscription` workers so the runtime's own login survives. An `api-key` worker still gets the host stripped — its key arrives via `env` — so one provider's login never leaks into another's worker. Conversely, a `subscription` worker whose provider sets **no** `baseUrl` of its own drops any ambient `<NS>_BASE_URL`/`_AUTH_TOKEN` in its `authEnv` namespace (a different provider's endpoint leaking from the caller's environment), so it always reaches its own endpoint + login. |
+| `parser`                            | parser id or `none`                       | Output parser. `none` is used for in-process direct API descriptors.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `output.parser`                     | parser id                                 | Alternate parser location; normalized into `parser`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `output.itemsPath`, `output.idPath` | strings                                   | Optional catalog-output selectors.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `request.method`                    | string                                    | Direct-api HTTP method.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `request.path`                      | string                                    | Direct-api HTTP path.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `request.headers`                   | string map                                | Direct-api headers template.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `request.json`                      | any JSON value                            | Direct-api JSON body template.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `equipment`                         | mapping                                   | Descriptor-owned equipment metadata; runtime-specific code may interpret it.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 
 Nested-array args are dropped as a group when any placeholder inside that group renders empty:
 
@@ -543,33 +544,33 @@ args:
   - exec
   - --json
   - - -m
-    - "{{model.id}}"
+    - '{{model.id}}'
 ```
 
 The closed placeholder set used by command descriptors is:
 
-| Placeholder | Meaning |
-|---|---|
-| `{{model.id}}` | Selected model id. |
-| `{{session.id}}` | Assigned or captured session id; empty when none is known. |
-| `{{reasoningEffort}}` | Resolved reasoning effort, if any. |
-| `{{permissionMode}}` | Resolved permission mode, if any. |
-| `{{worktree}}` | Run worktree path. |
-| `{{promptFile}}` | Temp prompt file path for `prompt.mode: file`. |
-| `{{budget.wallClockMs}}` | Wall-clock budget in milliseconds. |
-| `{{provider.baseUrl}}` | Provider base URL, if any. |
-| `{{provider.id}}` | Provider id. |
-| `{{secret}}` | Resolved provider secret. |
-| `{{secret(provider.id)}}` | Resolved provider secret. |
-| `{{tier.tools}}` | Legacy tier tool list joined by commas, if present. |
-| `{{worktreeBoundaryPrompt}}` | Runtime-specific worktree boundary prompt. |
+| Placeholder                  | Meaning                                                    |
+| ---------------------------- | ---------------------------------------------------------- |
+| `{{model.id}}`               | Selected model id.                                         |
+| `{{session.id}}`             | Assigned or captured session id; empty when none is known. |
+| `{{reasoningEffort}}`        | Resolved reasoning effort, if any.                         |
+| `{{permissionMode}}`         | Resolved permission mode, if any.                          |
+| `{{worktree}}`               | Run worktree path.                                         |
+| `{{promptFile}}`             | Temp prompt file path for `prompt.mode: file`.             |
+| `{{budget.wallClockMs}}`     | Wall-clock budget in milliseconds.                         |
+| `{{provider.baseUrl}}`       | Provider base URL, if any.                                 |
+| `{{provider.id}}`            | Provider id.                                               |
+| `{{secret}}`                 | Resolved provider secret.                                  |
+| `{{secret(provider.id)}}`    | Resolved provider secret.                                  |
+| `{{tier.tools}}`             | Legacy tier tool list joined by commas, if present.        |
+| `{{worktreeBoundaryPrompt}}` | Runtime-specific worktree boundary prompt.                 |
 
 Defaulted token syntax is accepted; shipped descriptors use:
 
 ```yaml
 args:
-  - "{{reasoningEffort:medium}}"
-  - "{{permissionMode:bypassPermissions}}"
+  - '{{reasoningEffort:medium}}'
+  - '{{permissionMode:bypassPermissions}}'
 ```
 
 Builtin parser preset ids in `src/parsers/registry.ts` are exactly:

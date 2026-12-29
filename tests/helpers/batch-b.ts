@@ -1,9 +1,6 @@
 import assert from 'node:assert/strict';
-import childProcess from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import { syncBuiltinESMExports } from 'node:module';
 import type {
   DelegatorConfig,
   ProviderConfig,
@@ -328,7 +325,7 @@ export function buildOrphanWorkerScript(pidFile: string, exitAfterOutput: boolea
 }
 
 export function withTempDir<T>(prefix: string, run: (dir: string) => T): T {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  const dir = makeTempDir(prefix);
   try {
     return run(dir);
   } finally {
@@ -341,41 +338,6 @@ export function buildModelChainLines(count: number): string[] {
     const suffix = i + 1 < count ? `{ fallback: p/m${i + 1} }` : '{}';
     return `      m${i}: ${suffix}`;
   });
-}
-
-export interface ProcessMockOptions {
-  platform: NodeJS.Platform;
-  kill: (target: number, signal?: NodeJS.Signals | number) => unknown;
-  spawnSync: (
-    command: string,
-    args?: readonly string[],
-    options?: childProcess.SpawnSyncOptions,
-  ) => Partial<childProcess.SpawnSyncReturns<string | null>>;
-  readFileSync?: (file: fs.PathOrFileDescriptor, encoding?: BufferEncoding) => string;
-}
-
-export async function withProcessMocks(opts: ProcessMockOptions, run: () => Promise<void>): Promise<void> {
-  const platformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform');
-  const killDescriptor = Object.getOwnPropertyDescriptor(process, 'kill');
-  const spawnSyncDescriptor = Object.getOwnPropertyDescriptor(childProcess, 'spawnSync');
-  const readFileSyncDescriptor = Object.getOwnPropertyDescriptor(fs, 'readFileSync');
-
-  try {
-    Object.defineProperty(process, 'platform', { ...platformDescriptor, value: opts.platform });
-    Object.defineProperty(process, 'kill', { ...killDescriptor, value: opts.kill });
-    Object.defineProperty(childProcess, 'spawnSync', { ...spawnSyncDescriptor, value: opts.spawnSync });
-    if (opts.readFileSync) {
-      Object.defineProperty(fs, 'readFileSync', { ...readFileSyncDescriptor, value: opts.readFileSync });
-    }
-    syncBuiltinESMExports();
-    await run();
-  } finally {
-    if (platformDescriptor) Object.defineProperty(process, 'platform', platformDescriptor);
-    if (killDescriptor) Object.defineProperty(process, 'kill', killDescriptor);
-    if (spawnSyncDescriptor) Object.defineProperty(childProcess, 'spawnSync', spawnSyncDescriptor);
-    if (readFileSyncDescriptor) Object.defineProperty(fs, 'readFileSync', readFileSyncDescriptor);
-    syncBuiltinESMExports();
-  }
 }
 
 export function opencodeSessionCtx(baseCtx: RuntimeContext, mode: 'new' | 'resume', effort?: string): RuntimeContext {
@@ -420,18 +382,21 @@ export function verifyOpenCodeVersionMatrix(
     const command = path.join(dir, `opencode${major}.cmd`);
     fs.writeFileSync(command, `@echo off\r\necho ${version}\r\n`);
     const runtime = buildAdapter('opencode', { ...descriptor, command });
-    const ctx: RuntimeContext = {
-      ...baseCtx,
-      resolved: { ...baseCtx.resolved, worker: { ...baseCtx.resolved.worker, extraArgs: [] } },
-    };
-    const args = runtime.buildSpawn(ctx).args;
-    assert.equal(args.includes('--standalone'), major === 2);
-    assert.equal(args.includes('--auto'), major === 2);
-    assert.equal(args.includes('--pure'), major === 1);
-    assert.equal(args[args.indexOf('-m') + 1], major === 2 ? 'provider/model#high' : 'provider/model');
-    assert.equal(args.at(-1), 'BRIEF');
-    if (major === 2) {
-      assertOpenCodeV2StandaloneOverrides(command, descriptor, ctx, buildAdapter);
+    for (const dirty of [false, true]) {
+      const ctx: RuntimeContext = {
+        ...baseCtx,
+        dirty,
+        resolved: { ...baseCtx.resolved, worker: { ...baseCtx.resolved.worker, extraArgs: [] } },
+      };
+      const args = runtime.buildSpawn(ctx).args;
+      assert.equal(args.includes('--standalone'), major === 2);
+      assert.equal(args.includes('--auto'), major === 2);
+      assert.equal(args.includes('--pure'), major === 1);
+      assert.equal(args[args.indexOf('-m') + 1], major === 2 ? 'provider/model#high' : 'provider/model');
+      assert.equal(args.at(-1), 'BRIEF');
+      if (major === 2) {
+        assertOpenCodeV2StandaloneOverrides(command, descriptor, ctx, buildAdapter);
+      }
     }
   }
 }
@@ -499,7 +464,7 @@ function buildPosixVersionScript(version: string, probes: string, handler: strin
 }
 
 export function opencodeVersionCommand(version: string, handler?: string): { command: string; probes: string } {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-oc-version-'));
+  const dir = makeTempDir('dlg-oc-version-');
   const command = path.join(dir, process.platform === 'win32' ? 'opencode.cmd' : 'opencode');
   const probes = path.join(dir, 'probes');
   const script =

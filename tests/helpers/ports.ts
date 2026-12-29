@@ -1,11 +1,4 @@
-import {
-  defaultClock,
-  defaultFs,
-  resetRuntimePorts,
-  setRuntimePorts,
-  type ClockPort,
-  type FsPort,
-} from '../../src/ports.ts';
+import { createRuntimePorts, defaultClock, defaultFs, type ClockPort, type FsPort } from '../../src/ports.ts';
 
 export interface FakeClock extends ClockPort {
   currentMs: number;
@@ -73,6 +66,23 @@ export function createRecordingScaledClock(maxDelayMs = 100): RecordingScaledClo
   return clock;
 }
 
+export interface FastSleepClock extends ClockPort {
+  readonly sleepCalls: number[];
+}
+
+export function createFastSleepClock(): FastSleepClock {
+  const clock: FastSleepClock = {
+    sleepCalls: [],
+    now: () => defaultClock.now(),
+    setTimeout: (fn, ms) => defaultClock.setTimeout(fn, ms),
+    clearTimeout: (handle) => defaultClock.clearTimeout(handle),
+    sleepSync: (ms) => {
+      clock.sleepCalls.push(ms);
+    },
+  };
+  return clock;
+}
+
 export function createFsError(code: string, message: string): NodeJS.ErrnoException {
   const err: NodeJS.ErrnoException = new Error(message);
   err.code = code;
@@ -83,4 +93,4 @@ export function createFaultFs(overrides: Partial<FsPort>): FsPort {
   return { ...defaultFs, ...overrides };
 }
 
-export { resetRuntimePorts, setRuntimePorts };
+export { createRuntimePorts };

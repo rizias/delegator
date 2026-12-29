@@ -1,10 +1,10 @@
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { envWithPath } from './helpers/batch-c.ts';
+import { makeTempDir } from './helpers/git.ts';
 
 const { preferExecutableSibling } = await import('../src/proc.ts');
 
@@ -37,7 +37,7 @@ function probe(body: string, searchPath: string): ProbeResult {
 }
 
 test('a .ps1 shim resolves to its runnable .cmd sibling when present', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-shim-'));
+  const dir = makeTempDir('dlg-shim-');
   const ps1 = path.join(dir, 'codex.ps1');
   const cmd = path.join(dir, 'codex.cmd');
   fs.writeFileSync(ps1, '# powershell shim');
@@ -46,7 +46,7 @@ test('a .ps1 shim resolves to its runnable .cmd sibling when present', () => {
 });
 
 test('a lone .ps1 shim with no runnable sibling is returned unchanged (PowerShell fallback handles it)', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-shim-'));
+  const dir = makeTempDir('dlg-shim-');
   const ps1 = path.join(dir, 'tool.ps1');
   fs.writeFileSync(ps1, '# powershell shim');
   assert.equal(preferExecutableSibling(ps1), ps1);
@@ -89,7 +89,7 @@ test(
   'Windows runs an earlier PATH cmd shim before a later exe and ignores extensionless shims',
   { skip: process.platform !== 'win32' },
   () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-path-order-'));
+    const dir = makeTempDir('dlg-path-order-');
     const first = path.join(dir, 'first');
     const second = path.join(dir, 'second');
     fs.mkdirSync(first);
@@ -122,7 +122,7 @@ test(
 );
 
 test('Windows recognizes a COM executable before a later PATH exe', { skip: process.platform !== 'win32' }, () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-path-com-'));
+  const dir = makeTempDir('dlg-path-com-');
   const first = path.join(dir, 'first');
   const second = path.join(dir, 'second');
   fs.mkdirSync(first);

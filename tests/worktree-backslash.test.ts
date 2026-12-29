@@ -2,14 +2,14 @@ import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import os from 'node:os';
+import { makeTempDir } from './helpers/git.ts';
 
-const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-bs-home-'));
+const home = makeTempDir('dlg-bs-home-');
 process.env.DELEGATOR_HOME = home;
 const { extractWorkspacePatch } = await import('../src/worktree.ts');
 
 function snapshots(prefix: string): { pristine: string; workspace: string } {
-  const base = fs.mkdtempSync(path.join(os.tmpdir(), `dlg-bs-${prefix}-`));
+  const base = makeTempDir(`dlg-bs-${prefix}-`);
   const pristine = path.join(base, 'pristine');
   const workspace = path.join(base, 'workspace');
   fs.mkdirSync(pristine);

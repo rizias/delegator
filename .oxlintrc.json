@@ -5,7 +5,7 @@
     { "name": "local", "specifier": "./eslint.config.mjs" },
     { "name": "@stylistic", "specifier": "@stylistic/eslint-plugin" }
   ],
-  "categories": { "correctness": "off" },
+  "categories": { "correctness": "error" },
   "options": { "respectEslintDisableDirectives": false },
   "ignorePatterns": ["dist/**", "coverage/**", ".claude/**"],
   "rules": {
@@ -46,6 +46,12 @@
         "vitest/no-focused-tests": "error",
         "vitest/no-disabled-tests": "error",
         "vitest/warn-todo": "error"
+      }
+    },
+    {
+      "files": ["tests/helpers/**/*.ts"],
+      "rules": {
+        "local/no-builtin-patch": "error"
       }
     }
   ]

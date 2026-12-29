@@ -16,7 +16,7 @@ import type * as RunStore from '../../src/runstore.ts';
 import { createWorktree } from '../../src/worktree.ts';
 import { acquireSlot, tryAcquireSlot } from '../../src/semaphore.ts';
 import { killTree, processAlive } from '../../src/proc.ts';
-import { defaultFs, resetRuntimePorts, setRuntimePorts } from '../../src/ports.ts';
+import { createRuntimePorts, defaultFs, type RuntimePorts } from '../../src/ports.ts';
 import { createFaultFs } from './ports.ts';
 
 export type BatchConfigOverrides = Omit<Partial<DelegatorConfig>, 'defaults'> & {
@@ -158,8 +158,8 @@ export async function assertSlotAvailableAndRelease(
   }
 }
 
-export function createMetadataFailurePort(state: { injected: boolean; pid: number | undefined }): void {
-  setRuntimePorts({
+export function createMetadataFailurePorts(state: { injected: boolean; pid: number | undefined }): RuntimePorts {
+  return createRuntimePorts({
     fs: createFaultFs({
       writeFileSync: (...args: Parameters<typeof fs.writeFileSync>) => {
         const [file, data] = args;
@@ -220,15 +220,13 @@ export function createStateRenameFailureSpy(
 export function installPostSpawnFailure(
   failure: 'metadata' | 'guardian',
   state: { injected: boolean; pid: number | undefined },
-): void {
+): { ports?: RuntimePorts } {
   if (failure === 'metadata') {
-    createMetadataFailurePort(state);
-    return;
+    return { ports: createMetadataFailurePorts(state) };
   }
   createGuardianFailureSpy(state);
+  return {};
 }
-
-export { resetRuntimePorts };
 
 export function createAtomicRecordFaultFs(opts: {
   record: 'meta' | 'envelope';

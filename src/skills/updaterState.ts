@@ -1,5 +1,7 @@
-import fs from 'node:fs';
+import crypto from 'node:crypto';
 import path from 'node:path';
+import { getRuntimePorts, isFsErrorCode, type RuntimePorts } from '../ports.js';
+import { tryAcquireSlot } from '../semaphore.js';
 
 export type AgentKind = 'claude' | 'codex' | 'agents';
 
@@ -27,11 +29,24 @@ export interface Ask {
 
 export type SkipReason = 'foreign-files' | 'unavailable' | 'failed';
 
-export interface SkippedPath {
-  path: string;
-  reason: SkipReason;
-  files?: string[];
-  message?: string;
+export type SkippedPath =
+  | { path: string; reason: 'foreign-files'; files: string[]; message: string }
+  | { path: string; reason: 'unavailable'; message?: string }
+  | { path: string; reason: 'failed'; message?: string };
+
+export function formatSkippedPath(item: SkippedPath): string {
+  switch (item.reason) {
+    case 'foreign-files':
+      return `${item.path}: foreign-files (${item.files.join(', ')})`;
+    case 'unavailable':
+      return item.message ? `${item.path}: unavailable (${item.message})` : `${item.path}: unavailable`;
+    case 'failed':
+      return item.message ? `${item.path}: failed (${item.message})` : `${item.path}: failed`;
+    default: {
+      const _exhaustive: never = item;
+      return String(_exhaustive);
+    }
+  }
 }
 
 export interface InstallReport {
@@ -66,6 +81,7 @@ export interface InstallOptions {
   stateDir: string;
   ask: Ask;
   projectDir?: string;
+  ports?: RuntimePorts;
 }
 
 export interface RefreshOptions {
@@ -74,6 +90,7 @@ export interface RefreshOptions {
   templates: Templates;
   stateDir: string;
   quiet?: boolean;
+  ports?: RuntimePorts;
 }
 
 export const DAY_MS = 24 * 60 * 60 * 1000;
@@ -100,27 +117,90 @@ export const note = (quiet: boolean | undefined, message: string): void => {
   process.stderr.write(`\x1b[2m${message}\x1b[0m\n`);
 };
 
-const registryPath = (stateDir: string): string => path.join(path.resolve(stateDir), 'skills-registry.json');
+const RETRY_DELAYS_MS = [20, 40, 80, 160, 320] as const;
 
-const readJsonFile = <T>(file: string, fallback: T): T => {
-  try {
-    return JSON.parse(fs.readFileSync(file, 'utf8')) as T;
-  } catch {
-    return fallback;
+const isTransientFsError = (err: unknown): boolean => isFsErrorCode(err, 'EBUSY', 'EPERM', 'EACCES');
+
+export const withTransientFsRetry = <T>(fn: () => T, ports: RuntimePorts = getRuntimePorts()): T => {
+  for (let i = 0; ; i += 1) {
+    try {
+      return fn();
+    } catch (err) {
+      if (i >= RETRY_DELAYS_MS.length || !isTransientFsError(err)) throw err;
+      ports.clock.sleepSync(RETRY_DELAYS_MS[i]!);
+    }
   }
 };
 
-const writeJsonFile = (file: string, value: unknown): void => {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const staging = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(staging, JSON.stringify(value, null, 2), 'utf8');
-  fs.renameSync(staging, file);
+export const withSkillsRegistryLock = <T>(runId: string, fn: () => T, ports: RuntimePorts = getRuntimePorts()): T => {
+  for (let i = 0; ; i += 1) {
+    const slot = tryAcquireSlot('skills-registry', { limit: 1, runId });
+    if (slot) {
+      try {
+        return fn();
+      } finally {
+        slot.release();
+      }
+    }
+    if (i >= RETRY_DELAYS_MS.length) {
+      throw new Error('skills-registry is busy in another delegator process');
+    }
+    ports.clock.sleepSync(RETRY_DELAYS_MS[i]!);
+  }
 };
 
-export const readRegistry = (stateDir: string): Registry => readJsonFile<Registry>(registryPath(stateDir), {});
+const isPlainObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
 
-export const writeRegistry = (stateDir: string, registry: Registry): void =>
-  writeJsonFile(registryPath(stateDir), registry);
+const registryPath = (stateDir: string): string => path.join(path.resolve(stateDir), 'skills-registry.json');
+
+const unlinkStagingQuiet = (file: string, ports: RuntimePorts): void => {
+  try {
+    ports.fs.unlinkSync(file);
+  } catch (err) {
+    if (!isFsErrorCode(err, 'ENOENT')) {
+      const msg = err instanceof Error ? err.message : String(err);
+      process.stderr.write(`warning: could not remove staging file ${file}: ${msg}\n`);
+    }
+  }
+};
+
+export const readRegistry = (stateDir: string, ports: RuntimePorts = getRuntimePorts()): Registry => {
+  const file = registryPath(stateDir);
+  let raw: string;
+  try {
+    raw = withTransientFsRetry(() => ports.fs.readFileSync(file, 'utf8'), ports);
+  } catch (err) {
+    if (isFsErrorCode(err, 'ENOENT')) return {};
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new Error(`failed to read ${file}: ${msg}`);
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new Error(`corrupt JSON in ${file}: ${msg}`);
+  }
+  if (!isPlainObject(parsed)) {
+    throw new Error(`invalid ${file}: expected a JSON object`);
+  }
+  return parsed as Registry;
+};
+
+export const writeRegistry = (stateDir: string, registry: Registry, ports: RuntimePorts = getRuntimePorts()): void => {
+  const file = registryPath(stateDir);
+  ports.fs.mkdirSync(path.dirname(file), { recursive: true });
+  const staging = `${file}.${process.pid}.${crypto.randomUUID()}.tmp`;
+  const payload = JSON.stringify(registry, null, 2);
+  try {
+    withTransientFsRetry(() => ports.fs.writeFileSync(staging, payload, 'utf8'), ports);
+    withTransientFsRetry(() => ports.fs.renameSync(staging, file), ports);
+  } catch (err) {
+    unlinkStagingQuiet(staging, ports);
+    throw err;
+  }
+};
 
 export const recordInstall = (
   registry: Registry,

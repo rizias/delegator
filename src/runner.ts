@@ -22,26 +22,15 @@ import type {
 } from './types.js';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
-import fs from 'node:fs';
 import { provisionNodeModules } from './deps.js';
 import { workerMessages } from './messages.js';
 import { startGuardian } from './guardian.js';
 import { pristineDir } from './paths.js';
-import {
-  assertWorkerEnabled,
-  isWorkerDisabled,
-  resolveRunPlan,
-  resolveCandidate,
-  resolveWorkerHandle,
-  workerInfo,
-  type RunPlan,
-} from './registry.js';
+import { assertWorkerEnabled, resolveRunPlan, resolveCandidate, type RunPlan } from './registry.js';
 import { initProject } from './scaffold.js';
 import {
   applyPatch,
   applyWorkspacePatch,
-  reverseApplyPatch,
-  reverseApplyWorkspacePatch,
   assertGitRepo,
   countDiffLines,
   createDirtySnapshot,
@@ -49,7 +38,6 @@ import {
   createWorktree,
   currentCommit,
   diffHash,
-  captureTree,
   extractPatch,
   extractWorkspacePatch,
   removeDirtySnapshot,
@@ -67,8 +55,19 @@ import { ConfigError, loadSecretPools, normalizeRuntimeId } from './config.js';
 import { buildRuntimeRegistry } from './runtimes/index.js';
 import { checkOpenCodeSession } from './runtimes/factory.js';
 import { runVerification, skippedBecause } from './verify.js';
-import { getRuntimePorts } from './ports.js';
+import { getRuntimePorts, isFsErrorCode, type RuntimePorts } from './ports.js';
 import * as store from './runstore.js';
+import {
+  ContinueError,
+  findPendingOpInChain,
+  formatPendingOpMessage,
+  selectChainPatch,
+  applyRun,
+  undoRun,
+} from './chain-apply.js';
+import { executeContinue, usageSince, type RunContinuation } from './continue.js';
+
+export { executeContinue, applyRun, undoRun };
 
 function isInProcess(r: AnyRuntime): r is InProcessRuntime {
   return typeof (r as InProcessRuntime).execute === 'function';
@@ -88,255 +87,7 @@ export interface ExecuteRequest {
   includeUntracked?: boolean;
   deps?: DepsMode;
   skipPrune?: boolean;
-}
-
-export interface ContinueRequest {
-  parentRunId: string;
-  brief: string;
-  cwd: string;
-  policy: Policy;
-  budgetOverride?: Partial<BudgetSpec>;
-  effortOverride?: ReasoningEffort;
-  onStart?(info: NonNullable<Envelope['continuation']>, workerId: string): void;
-}
-
-interface RunContinuation {
-  root: RunMeta;
-  session: NonNullable<RunMeta['session']>;
-  parentTree: string;
-  resolved: ResolvedWorker;
-  info: NonNullable<Envelope['continuation']>;
-  usageBefore?: TokenUsage | undefined;
-}
-
-class ContinueError extends Error {
-  constructor(
-    readonly type: ErrorEntry['type'],
-    message: string,
-  ) {
-    super(message);
-  }
-}
-
-function sessionUsageBefore(parentId: string, runtime: WorkerRuntimeAdapter): TokenUsage | undefined {
-  for (const m of store.runChain(parentId).reverse()) {
-    const events = store.readEventsTail(m.id, Infinity).flatMap((line) => {
-      try {
-        return [JSON.parse(line) as WorkerEvent];
-      } catch {
-        return [];
-      }
-    });
-    const { tokens } = runtime.finalUsage(events);
-    if (tokens) return tokens;
-  }
-  return undefined;
-}
-
-function usageSince(now: TokenUsage | undefined, before: TokenUsage | undefined): TokenUsage | undefined {
-  if (!now || !before || (now.total ?? 0) <= (before.total ?? 0)) return now;
-  const since: TokenUsage = {};
-  for (const key of ['input', 'output', 'reasoning', 'total'] as const) {
-    const value = now[key];
-    if (value !== undefined) since[key] = Math.max(0, value - (before[key] ?? 0));
-  }
-  return since;
-}
-
-function validateContinuePreconditions(
-  parent: RunMeta,
-  parentEnvelope: Envelope | null,
-  root: RunMeta,
-  runtimeId: string,
-  runtime: AnyRuntime | undefined,
-  workerId: string,
-): NonNullable<RunMeta['session']> {
-  if (!runtime) {
-    throw new ContinueError('continue-unsupported', `runtime "${runtimeId}" is not configured`);
-  }
-  if (isInProcess(runtime)) {
-    throw new ContinueError(
-      'continue-unsupported',
-      `runtime "${runtimeId}" runs in-process (direct-api) and cannot resume worker sessions`,
-    );
-  }
-  if (!runtime.session?.resumeArgs) {
-    throw new ContinueError('continue-unsupported', `runtime "${runtimeId}" has no session.resumeArgs`);
-  }
-  if (parent.request.dirty) {
-    throw new ContinueError(
-      'continue-unsupported',
-      `run ${parent.id} used a dirty snapshot; continue requires Git isolation`,
-    );
-  }
-  if (parent.baseCommit === 'no-git') {
-    throw new ContinueError(
-      'continue-unsupported',
-      `run ${parent.id} used a non-Git workspace; continue requires Git isolation`,
-    );
-  }
-  if (parentEnvelope?.status === 'rejected') {
-    throw new ContinueError('continue-unsupported', `run ${parent.id} was rejected and cannot be continued`);
-  }
-  if (!parent.session?.id) {
-    throw new ContinueError('continue-no-session', `run ${parent.id} has no saved session`);
-  }
-  if (!root.worktree || !fs.existsSync(root.worktree)) {
-    throw new ContinueError(
-      'continue-worktree-gone',
-      `worktree is gone; start a new run: dlg run -w ${workerId} -f brief.md`,
-    );
-  }
-  return parent.session;
-}
-
-function checkContinueWorker(
-  parent: RunMeta,
-  workerId: string,
-  model: string | undefined,
-  cfg: DelegatorConfig,
-): { worker: NonNullable<ReturnType<typeof resolveWorkerHandle>>; provider: DelegatorConfig['providers'][string] } {
-  const worker = resolveWorkerHandle(workerId, cfg);
-  const info = workerInfo(workerId, cfg);
-  if (!worker || (info.status !== 'available' && info.status !== 'degraded')) {
-    throw new ContinueError(
-      'continue-worker-unavailable',
-      `worker "${workerId}" is unavailable: ${info.reason ?? info.status}`,
-    );
-  }
-  const provider = cfg.providers[parent.providerId];
-  if (!provider || worker.provider !== parent.providerId || isWorkerDisabled({ model }, provider)) {
-    throw new ContinueError('continue-worker-unavailable', `worker "${workerId}" provider changed or disappeared`);
-  }
-  return { worker, provider };
-}
-
-function buildRejectedContinuation(
-  req: ContinueRequest,
-  parent: RunMeta,
-  root: RunMeta,
-  cfg: DelegatorConfig,
-  workerId: string,
-  model: string | undefined,
-  runtimeId: string,
-  type: ErrorEntry['type'],
-  message: string,
-): Envelope {
-  const meta = store.createRun(
-    {
-      ...parent,
-      id: store.newRunId(),
-      createdAt: new Date().toISOString(),
-      state: 'preparing',
-      ownerPid: process.pid,
-      pid: undefined,
-      endedAt: undefined,
-      parentRunId: parent.id,
-      rootRunId: root.id,
-      workerId,
-      model,
-      runtime: runtimeId,
-      request: { cwd: req.cwd, workerId, policy: req.policy, budget: cfg.defaults.budget },
-    },
-    req.brief,
-  );
-  const env = finalize(meta.id, 'rejected', workerId, model, runtimeId, {
-    summary: message,
-    stopReason: message,
-    errors: [{ type, message }],
-    verification: SKIPPED,
-    wallClockMs: 0,
-  });
-  store.updateMeta(meta.id, { state: 'done', endedAt: new Date().toISOString() });
-  return env;
-}
-
-function buildContinuationState(
-  parent: RunMeta,
-  root: RunMeta,
-  session: NonNullable<RunMeta['session']>,
-  resolved: ResolvedWorker,
-  runtime: WorkerRuntimeAdapter,
-  cfg: DelegatorConfig,
-): RunContinuation {
-  const endedRef = parent.endedAt ?? parent.createdAt;
-  const sessionAgeMs = Math.max(0, getRuntimePorts().clock.now() - new Date(endedRef).getTime());
-  const depth = store.runChain(parent.id).filter((m) => store.readEnvelope(m.id)?.status !== 'rejected').length;
-  return {
-    root,
-    session,
-    resolved,
-    parentTree: captureTree(root.worktree),
-    info: {
-      parentRunId: parent.id,
-      rootRunId: root.id,
-      depth,
-      sessionId: session.id,
-      sessionAgeMs,
-      cacheLikelyWarm: sessionAgeMs <= cfg.defaults.continue.cacheTtlWarnMs,
-    },
-    usageBefore: runtime.sessionTotalUsage ? sessionUsageBefore(parent.id, runtime) : undefined,
-  };
-}
-
-function validateChainLockAndHead(parent: RunMeta, root: RunMeta, chainSlot: SlotHandle | null): void {
-  if (!chainSlot) throw new ContinueError('continue-locked', `chain ${root.id} is already being continued`);
-  const head = store.chainHead(parent.id);
-  if (head.id !== parent.id) {
-    throw new ContinueError('continue-not-chain-head', `continue chain head ${head.id} instead of ${parent.id}`);
-  }
-  if (store.runChain(parent.id).some((m) => m.state !== 'done')) {
-    throw new ContinueError('continue-locked', `chain ${root.id} has an active run`);
-  }
-}
-
-export async function executeContinue(
-  req: ContinueRequest,
-  cfg: DelegatorConfig,
-  runtimes?: Record<string, AnyRuntime>,
-): Promise<Envelope> {
-  store.setRunsProject(req.cwd);
-  const parent = store.readMeta(req.parentRunId);
-  const parentEnvelope = store.readEnvelope(parent.id);
-  const root = store.readMeta(parent.rootRunId ?? parent.id);
-  const workerId = parentEnvelope?.workerId ?? parent.workerId;
-  const model = parentEnvelope?.model ?? parent.model;
-  const runtimeId = parentEnvelope?.runtime ?? parent.runtime;
-  const registry = runtimes ?? buildRuntimeRegistry(cfg);
-  const reject = (type: ErrorEntry['type'], message: string) =>
-    buildRejectedContinuation(req, parent, root, cfg, workerId, model, runtimeId, type, message);
-  let chainSlot: SlotHandle | null = null;
-  try {
-    const runtime = registry[normalizeRuntimeId(runtimeId)];
-    const session = validateContinuePreconditions(parent, parentEnvelope, root, runtimeId, runtime, workerId);
-    chainSlot = await acquireSlot(store.chainLockScope(store.currentProjectKey(), root.id), {
-      limit: 1,
-      runId: root.id,
-      queueTimeoutMs: 0,
-      pollMs: 0,
-    });
-    validateChainLockAndHead(parent, root, chainSlot);
-    const { worker, provider } = checkContinueWorker(parent, workerId, model, cfg);
-    const resolved = await resolveCandidate(
-      {
-        workerId,
-        available: true,
-        provider,
-        providerId: parent.providerId,
-        worker: { ...worker, model, runtime: runtimeId, reasoningEffort: parent.reasoningEffort },
-      },
-      cfg,
-    );
-    const continuation = buildContinuationState(parent, root, session, resolved, runtime as WorkerRuntimeAdapter, cfg);
-    req.onStart?.(continuation.info, workerId);
-    return await executeRun({ ...req, workerId }, cfg, registry, continuation);
-  } catch (err) {
-    if (err instanceof ContinueError) return reject(err.type, err.message);
-    if (err instanceof ConfigError) throw err;
-    return reject('internal', err instanceof Error ? err.message : String(err));
-  } finally {
-    chainSlot?.release();
-  }
+  ports?: RuntimePorts;
 }
 
 const skippedAll = (reason: string): VerificationResult => ({
@@ -344,7 +95,7 @@ const skippedAll = (reason: string): VerificationResult => ({
   test: skippedBecause(reason),
   lint: skippedBecause(reason),
 });
-const SKIPPED: VerificationResult = skippedAll('run ended before a worker produced a patch — nothing to verify');
+export const SKIPPED: VerificationResult = skippedAll('run ended before a worker produced a patch — nothing to verify');
 const MERGED_DELTA_CAP = 262_144;
 
 export function briefIsValid(brief: string): boolean {
@@ -476,14 +227,15 @@ function genericErrorSignal(text: string): FailureVerdict {
   };
 }
 
-const sleep = (ms: number): Promise<void> =>
+const sleep = (ms: number, ports: RuntimePorts): Promise<void> =>
   new Promise((r) => {
-    getRuntimePorts().clock.setTimeout(r, ms);
+    ports.clock.setTimeout(r, ms);
   });
 
 interface AttemptOutcome {
   incrementalPatch?: string;
   incrementalDiffStat?: string;
+  incrementalFilesTouched?: string[];
   ran: boolean;
   status: TerminalStatus;
   stopReason: string;
@@ -517,7 +269,7 @@ function useGitIsolation(cwd: string): boolean {
 
 export function reclaimAttemptWorkspace(outcome: AttemptOutcome, reqCwd: string, keepWorktree = false): string | null {
   try {
-    if (outcome.dirty && outcome.worktree) removeDirtySnapshot(outcome.worktree);
+    if (outcome.dirty && outcome.worktree && !keepWorktree) removeDirtySnapshot(outcome.worktree);
     else if (outcome.noGit && outcome.worktree) removeWorkspace(outcome.pristine, outcome.worktree);
     else if (outcome.worktree && !keepWorktree) removeWorktree(reqCwd, outcome.worktree);
     return null;
@@ -599,6 +351,7 @@ function rejectAndCloseRun(
   stopReason: string,
   errors: ErrorEntry[],
   wallClockMs: number,
+  ports: RuntimePorts,
   attempts?: AttemptRecord[],
 ): Envelope {
   const env = finalize(id, 'rejected', meta.workerId, meta.model, meta.runtime, {
@@ -607,9 +360,10 @@ function rejectAndCloseRun(
     errors,
     verification: SKIPPED,
     wallClockMs,
+    ports,
     ...(attempts ? { attempts } : {}),
   });
-  store.updateMeta(id, { state: 'done', endedAt: new Date().toISOString() });
+  store.updateMeta(id, { state: 'done', endedAt: new Date(ports.clock.now()).toISOString() }, ports);
   return env;
 }
 
@@ -643,6 +397,7 @@ function prepareCandidateRuntime(
   req: ExecuteRequest,
   plan: RunPlan,
   attempts: AttemptRecord[],
+  ports: RuntimePorts,
 ): AnyRuntime | null {
   const effort = applyEffortSelection(resolved, req);
   if (!effort.ok) {
@@ -662,30 +417,42 @@ function prepareCandidateRuntime(
   const pre = isInProcess(runtime) ? null : (runtime.preflight?.() ?? null);
   if (pre) {
     attempts.push({ workerId: resolved.workerId, outcome: 'skipped', reason: pre.reason });
-    store.appendEvent(id, {
-      ts: getRuntimePorts().clock.now(),
-      stream: 'system',
-      kind: 'output',
-      raw: `skipped ${resolved.workerId}: ${pre.reason}`,
-    });
+    store.appendEvent(
+      id,
+      {
+        ts: ports.clock.now(),
+        stream: 'system',
+        kind: 'output',
+        raw: `skipped ${resolved.workerId}: ${pre.reason}`,
+      },
+      ports,
+    );
     return null;
   }
-  store.updateMeta(id, {
-    workerId: resolved.workerId,
-    providerId: resolved.providerId,
-    model: resolved.worker.model,
-    runtime: runtimeId,
-    reasoningEffort: resolved.worker.reasoningEffort,
-    session: undefined,
-  });
+  store.updateMeta(
+    id,
+    {
+      workerId: resolved.workerId,
+      providerId: resolved.providerId,
+      model: resolved.worker.model,
+      runtime: runtimeId,
+      reasoningEffort: resolved.worker.reasoningEffort,
+      session: undefined,
+    },
+    ports,
+  );
   if (attempts.length > 0) {
     const routeLabel = plan.tierName !== undefined ? `tier "${plan.tierName}"` : 'model fallback';
-    store.appendEvent(id, {
-      ts: getRuntimePorts().clock.now(),
-      stream: 'system',
-      kind: 'output',
-      raw: `fallback: ${routeLabel} advancing to ${resolved.workerId} (${attempts.length} prior attempt(s))`,
-    });
+    store.appendEvent(
+      id,
+      {
+        ts: ports.clock.now(),
+        stream: 'system',
+        kind: 'output',
+        raw: `fallback: ${routeLabel} advancing to ${resolved.workerId} (${attempts.length} prior attempt(s))`,
+      },
+      ports,
+    );
   }
   return runtime;
 }
@@ -697,6 +464,7 @@ function recordFailoverAttempt(
   plan: RunPlan,
   req: ExecuteRequest,
   attempts: AttemptRecord[],
+  ports: RuntimePorts,
 ): void {
   const errType = firstErrType(outcome.errors);
   attempts.push({
@@ -708,12 +476,16 @@ function recordFailoverAttempt(
     reason: outcome.stopReason,
   });
   const source = plan.tierName !== undefined ? 'tier.fallback' : 'model fallback';
-  store.appendEvent(id, {
-    ts: getRuntimePorts().clock.now(),
-    stream: 'system',
-    kind: 'output',
-    raw: `worker ${resolved.workerId} failed (${outcome.stopReason}); falling over (${source}: auto)`,
-  });
+  store.appendEvent(
+    id,
+    {
+      ts: ports.clock.now(),
+      stream: 'system',
+      kind: 'output',
+      raw: `worker ${resolved.workerId} failed (${outcome.stopReason}); falling over (${source}: auto)`,
+    },
+    ports,
+  );
   cleanupAttempt(req.cwd, outcome);
 }
 
@@ -725,6 +497,7 @@ async function runCandidateLoop(
   cfg: DelegatorConfig,
   startedAt: number,
   attempts: AttemptRecord[],
+  ports: RuntimePorts,
   continuation?: RunContinuation,
 ): Promise<Envelope | null> {
   for (let i = 0; i < plan.candidates.length; i++) {
@@ -739,13 +512,13 @@ async function runCandidateLoop(
     }
     assertWorkerEnabled(cand.workerId, cand.worker!, cand.providerId!, cand.provider!);
     const resolved = continuation?.resolved ?? (await resolveCandidate(cand, cfg));
-    const runtime = prepareCandidateRuntime(id, resolved, runtimeRegistry, req, plan, attempts);
+    const runtime = prepareCandidateRuntime(id, resolved, runtimeRegistry, req, plan, attempts, ports);
     if (!runtime) continue;
     const budget = mergeBudget(cfg, plan.tierCfg, resolved.worker, req.budgetOverride);
-    const outcome = await runWorkerAttempt(id, resolved, runtime, budget, plan.tierCfg, req, cfg, continuation);
+    const outcome = await runWorkerAttempt(id, resolved, runtime, budget, plan.tierCfg, req, cfg, ports, continuation);
     const moreAvailableAhead = plan.candidates.slice(i + 1).some((c) => c.available);
     if (outcome.ran && outcome.shouldFallback && plan.fallback === 'auto' && moreAvailableAhead) {
-      recordFailoverAttempt(id, resolved, outcome, plan, req, attempts);
+      recordFailoverAttempt(id, resolved, outcome, plan, req, attempts, ports);
       continue;
     }
     const errType = firstErrType(outcome.errors);
@@ -756,11 +529,55 @@ async function runCandidateLoop(
       status: outcome.status,
       ...(errType ? { errType } : {}),
     });
-    const env = finalizeAttempt(id, resolved, outcome, budget, req, cfg, startedAt, attempts, continuation?.info);
-    store.updateMeta(id, { state: 'done', endedAt: new Date().toISOString() });
+    const env = finalizeAttempt({
+      id,
+      resolved,
+      outcome,
+      budget,
+      req,
+      cfg,
+      startedAt,
+      attempts,
+      continuation: continuation?.info,
+      ports,
+    });
+    store.updateMeta(id, { state: 'done', endedAt: new Date(ports.clock.now()).toISOString() }, ports);
     return env;
   }
   return null;
+}
+
+function closeMetaBestEffort(id: string, ports: RuntimePorts): void {
+  try {
+    store.updateMeta(id, { state: 'done', endedAt: new Date(ports.clock.now()).toISOString() }, ports);
+  } catch (metaErr) {
+    const metaMsg = metaErr instanceof Error ? metaErr.message : String(metaErr);
+    console.error(`warning: failed to mark meta.json done for ${id} (${metaMsg})`);
+  }
+}
+
+function handlePostFinalizationError(id: string, existing: Envelope, err: unknown, ports: RuntimePorts): Envelope {
+  const msg = err instanceof Error ? err.message : String(err);
+  const detail = err instanceof Error ? (err.stack ?? err.message) : String(err);
+  closeMetaBestEffort(id, ports);
+  const pendingOp = existing.changes.pendingOp;
+  if (pendingOp) {
+    const message =
+      `interrupted ${pendingOp} operation on run ${id}: failed to save final envelope (${msg}); ` +
+      'inspect `git status` before retrying apply/undo';
+    console.error(`warning: post-finalization error for ${id} (${message})`);
+    if (err instanceof ConfigError) throw err;
+    return {
+      ...existing,
+      status: 'failed',
+      stopReason:
+        `post-finalization failure during ${pendingOp}: ${msg}; ` + 'inspect git status before retrying apply/undo',
+      errors: [...existing.errors, { type: 'internal', message, detail }],
+    };
+  }
+  console.error(`warning: post-finalization error for ${id} (${msg}); keeping saved ${existing.status} envelope`);
+  if (err instanceof ConfigError) throw err;
+  return existing;
 }
 
 function handleExecuteRunError(
@@ -768,25 +585,37 @@ function handleExecuteRunError(
   baseMeta: RunMeta,
   err: unknown,
   req: ExecuteRequest,
+  cfg: DelegatorConfig,
   startedAt: number,
   attempts: AttemptRecord[],
+  ports: RuntimePorts,
 ): Envelope {
+  const existing = store.readEnvelope(id, ports);
+  if (existing) {
+    return handlePostFinalizationError(id, existing, err, ports);
+  }
   const detail = err instanceof Error ? (err.stack ?? err.message) : String(err);
   if (req.dirty) {
     try {
-      const worktree = store.readMeta(id).worktree;
-      if (worktree) removeDirtySnapshot(worktree);
-    } catch {}
+      const meta = store.readMeta(id, ports);
+      if (meta.worktree && !store.keepContinuationWorktree(meta, cfg, ports)) removeDirtySnapshot(meta.worktree);
+    } catch (cleanupErr) {
+      if (!isFsErrorCode(cleanupErr, 'ENOENT')) {
+        const msg = cleanupErr instanceof Error ? cleanupErr.message : String(cleanupErr);
+        console.error(`warning: failed to clean up dirty snapshot for ${id} (${msg})`);
+      }
+    }
   }
-  const env = rejectAndCloseRun(
-    id,
-    baseMeta,
-    `worker "${baseMeta.workerId}" run failed before completion`,
-    `run failed before producing an envelope: ${err instanceof Error ? err.message : String(err)}`,
-    [{ type: 'internal', message: 'run failed before producing an envelope', detail }],
-    getRuntimePorts().clock.now() - startedAt,
-    attemptsForEnvelope(attempts),
-  );
+  const env = finalize(id, 'rejected', baseMeta.workerId, baseMeta.model, baseMeta.runtime, {
+    summary: `worker "${baseMeta.workerId}" run failed before completion`,
+    stopReason: `run failed before producing an envelope: ${err instanceof Error ? err.message : String(err)}`,
+    errors: [{ type: 'internal', message: 'run failed before producing an envelope', detail }],
+    verification: SKIPPED,
+    wallClockMs: ports.clock.now() - startedAt,
+    attempts: attemptsForEnvelope(attempts),
+    ports,
+  });
+  closeMetaBestEffort(id, ports);
   if (err instanceof ConfigError) throw err;
   return env;
 }
@@ -797,6 +626,7 @@ function buildNoCandidateRejection(
   req: ExecuteRequest,
   attempts: AttemptRecord[],
   startedAt: number,
+  ports: RuntimePorts,
 ): Envelope {
   const detail = attempts.map((a) => `${a.workerId}: ${a.reason ?? a.outcome}`).join('; ');
   return rejectAndCloseRun(
@@ -805,7 +635,8 @@ function buildNoCandidateRejection(
     req.tier ? `no available worker in tier "${req.tier}"` : `worker "${baseMeta.workerId}" is not available`,
     `all candidates were skipped or unavailable (${detail || 'none'})`,
     [{ type: 'internal', message: 'no available worker', ...(detail ? { detail } : {}) }],
-    getRuntimePorts().clock.now() - startedAt,
+    ports.clock.now() - startedAt,
+    ports,
     attemptsForEnvelope(attempts),
   );
 }
@@ -815,6 +646,7 @@ async function acquireRootChainLockIfNeeded(
   baseMeta: RunMeta,
   needsRootLock: boolean,
   startedAt: number,
+  ports: RuntimePorts,
 ): Promise<{ ok: true; slot: SlotHandle | null } | { ok: false; envelope: Envelope }> {
   if (!needsRootLock) return { ok: true, slot: null };
   const slot = await acquireSlot(store.chainLockScope(store.currentProjectKey(), id), {
@@ -832,7 +664,8 @@ async function acquireRootChainLockIfNeeded(
       `could not acquire chain lock for run ${id}`,
       `could not acquire chain lock for run ${id}`,
       [{ type: 'internal', message: `chain lock unavailable for run ${id}` }],
-      getRuntimePorts().clock.now() - startedAt,
+      ports.clock.now() - startedAt,
+      ports,
     ),
   };
 }
@@ -843,6 +676,7 @@ export async function executeRun(
   runtimes?: Record<string, AnyRuntime>,
   continuation?: RunContinuation,
 ): Promise<Envelope> {
+  const ports = req.ports ?? getRuntimePorts();
   const runtimeRegistry = runtimes ?? buildRuntimeRegistry(cfg);
   const gitIsolation = validateRunRequest(req);
   store.setRunsProject(req.cwd);
@@ -850,10 +684,12 @@ export async function executeRun(
   const plan: RunPlan = continuation
     ? { candidates: [{ ...continuation.resolved, available: true }], fallback: 'report' }
     : resolveRunPlan(cfg, { workerId: req.workerId, tier: req.tier });
-  const startedAt = getRuntimePorts().clock.now();
+  const startedAt = ports.clock.now();
   const baseMeta = store.createRun(
     buildInitialRunMeta(store.newRunId(), startedAt, req, cfg, plan, continuation),
     req.brief,
+    store.newRunId,
+    ports,
   );
   const id = baseMeta.id;
   if (!briefIsValid(req.brief)) {
@@ -864,41 +700,41 @@ export async function executeRun(
       'brief is empty — pass a real task description (-f <file> or -m "<text>")',
       [{ type: 'brief-invalid', message: 'brief is empty' }],
       0,
+      ports,
     );
   }
   if (continuation) {
-    store.appendEvent(id, {
-      ts: getRuntimePorts().clock.now(),
-      stream: 'system',
-      kind: 'output',
-      raw:
-        `continue: parent ${continuation.info.parentRunId} ` +
-        `session ${continuation.session.id} age ${continuation.info.sessionAgeMs}ms`,
-    });
+    store.appendEvent(
+      id,
+      {
+        ts: ports.clock.now(),
+        stream: 'system',
+        kind: 'output',
+        raw:
+          `continue: parent ${continuation.info.parentRunId} ` +
+          `session ${continuation.session.id} age ${continuation.info.sessionAgeMs}ms`,
+      },
+      ports,
+    );
   }
-  const lockRes = await acquireRootChainLockIfNeeded(
-    id,
-    baseMeta,
-    !continuation && !req.dirty && gitIsolation,
-    startedAt,
-  );
+  const lockRes = await acquireRootChainLockIfNeeded(id, baseMeta, !continuation && gitIsolation, startedAt, ports);
   if (!lockRes.ok) return lockRes.envelope;
   const attempts: AttemptRecord[] = [];
   let finishedNormally = false;
   try {
-    const env = await runCandidateLoop(id, plan, runtimeRegistry, req, cfg, startedAt, attempts, continuation);
+    const env = await runCandidateLoop(id, plan, runtimeRegistry, req, cfg, startedAt, attempts, ports, continuation);
     if (env) {
       finishedNormally = true;
       return env;
     }
-    return buildNoCandidateRejection(id, baseMeta, req, attempts, startedAt);
+    return buildNoCandidateRejection(id, baseMeta, req, attempts, startedAt, ports);
   } catch (err) {
-    return handleExecuteRunError(id, baseMeta, err, req, startedAt, attempts);
+    return handleExecuteRunError(id, baseMeta, err, req, cfg, startedAt, attempts, ports);
   } finally {
     lockRes.slot?.release();
     if (finishedNormally && !req.skipPrune) {
-      store.pruneRuns(cfg.defaults.keepRuns);
-      store.autoGcIfDue(cfg);
+      store.pruneRuns(cfg.defaults.keepRuns, cfg, ports);
+      store.autoGcIfDue(cfg, ports.clock.now(), ports);
     }
   }
 }
@@ -912,6 +748,7 @@ async function runInProcessAttempt(
   req: ExecuteRequest,
   cfg: DelegatorConfig,
   attemptStart: number,
+  ports: RuntimePorts,
 ): Promise<AttemptOutcome> {
   const ctx: RuntimeContext = {
     brief: req.brief,
@@ -923,50 +760,62 @@ async function runInProcessAttempt(
     ...(cfg.defaults.tools !== undefined ? { defaultsTools: cfg.defaults.tools } : {}),
   };
 
-  store.updateMeta(id, { state: 'running' });
-  store.appendEvent(id, {
-    ts: getRuntimePorts().clock.now(),
-    stream: 'system',
-    kind: 'output',
-    raw: `budgets: wallClock ${Math.round(budget.wallClockMs / 1000)}s (api-oneshot: one HTTP call, no agent loop)`,
-  });
+  store.updateMeta(id, { state: 'running' }, ports);
+  store.appendEvent(
+    id,
+    {
+      ts: ports.clock.now(),
+      stream: 'system',
+      kind: 'output',
+      raw: `budgets: wallClock ${Math.round(budget.wallClockMs / 1000)}s (api-oneshot: one HTTP call, no agent loop)`,
+    },
+    ports,
+  );
 
   const result = await runtime.execute(ctx, { timeoutMs: budget.wallClockMs });
 
-  store.appendEvent(id, {
-    ts: getRuntimePorts().clock.now(),
-    stream: 'stdout',
-    kind: 'result',
-    raw: result.summary,
-    ...(result.tokens ? { tokens: result.tokens } : {}),
-  });
+  store.appendEvent(
+    id,
+    {
+      ts: ports.clock.now(),
+      stream: 'stdout',
+      kind: 'result',
+      raw: result.summary,
+      ...(result.tokens ? { tokens: result.tokens } : {}),
+    },
+    ports,
+  );
 
-  recordAttemptAccounting(id, () => {
-    if (result.status === 'completed') {
-      recordWorkerOutcome(resolved.workerId, { kind: 'success' }, cfg);
-    } else if (result.failure) {
-      recordWorkerOutcome(
-        resolved.workerId,
-        {
-          kind: 'provider-failure',
-          class: result.failure.class,
-          ...(result.failure.retryAfterMs !== undefined ? { retryAfterMs: result.failure.retryAfterMs } : {}),
-          ...(result.failure.evidence ? { evidence: result.failure.evidence } : {}),
-        },
-        cfg,
-      );
-      if ((result.failure.class === 'rate-limit' || result.failure.class === 'auth') && resolved.apiKey) {
-        const pool = loadSecretPools()[resolved.providerId];
-        if (pool && pool.length > 1) {
-          const raMs = result.failure.retryAfterMs;
-          const until = getRuntimePorts().clock.now() + (raMs && raMs > 0 ? raMs : cfg.defaults.keyCooldownMs);
-          parkKey(resolved.providerId, resolved.apiKey, until, result.failure.class);
+  recordAttemptAccounting(
+    id,
+    () => {
+      if (result.status === 'completed') {
+        recordWorkerOutcome(resolved.workerId, { kind: 'success' }, cfg);
+      } else if (result.failure) {
+        recordWorkerOutcome(
+          resolved.workerId,
+          {
+            kind: 'provider-failure',
+            class: result.failure.class,
+            ...(result.failure.retryAfterMs !== undefined ? { retryAfterMs: result.failure.retryAfterMs } : {}),
+            ...(result.failure.evidence ? { evidence: result.failure.evidence } : {}),
+          },
+          cfg,
+        );
+        if ((result.failure.class === 'rate-limit' || result.failure.class === 'auth') && resolved.apiKey) {
+          const pool = loadSecretPools()[resolved.providerId];
+          if (pool && pool.length > 1) {
+            const raMs = result.failure.retryAfterMs;
+            const until = ports.clock.now() + (raMs && raMs > 0 ? raMs : cfg.defaults.keyCooldownMs);
+            parkKey(resolved.providerId, resolved.apiKey, until, result.failure.class);
+          }
         }
+      } else {
+        recordWorkerOutcome(resolved.workerId, { kind: 'ignore' }, cfg);
       }
-    } else {
-      recordWorkerOutcome(resolved.workerId, { kind: 'ignore' }, cfg);
-    }
-  });
+    },
+    ports,
+  );
 
   const errors: ErrorEntry[] = [];
   if (result.status === 'failed') {
@@ -986,7 +835,7 @@ async function runInProcessAttempt(
     verification: SKIPPED,
     summary: result.summary,
     messages: result.status === 'completed' ? [result.summary] : [],
-    wallClockMs: getRuntimePorts().clock.now() - attemptStart,
+    wallClockMs: ports.clock.now() - attemptStart,
     ...(result.tokens ? { tokens: result.tokens } : {}),
     iterations: 1,
     diffStat: '',
@@ -1000,16 +849,17 @@ async function runInProcessAttempt(
   };
 }
 
-function recordAttemptAccounting(id: string, update: () => void): void {
+function recordAttemptAccounting(id: string, update: () => void, ports: RuntimePorts): void {
   try {
     update();
   } catch (error) {
     const errMsg = error instanceof Error ? error.message : String(error);
     const warning = `warning: worker accounting update failed: ${errMsg}`;
     try {
-      store.appendEvent(id, { ts: getRuntimePorts().clock.now(), stream: 'system', kind: 'output', raw: warning });
-    } catch {
-      console.error(warning);
+      store.appendEvent(id, { ts: ports.clock.now(), stream: 'system', kind: 'output', raw: warning }, ports);
+    } catch (logErr) {
+      const logMsg = logErr instanceof Error ? logErr.message : String(logErr);
+      console.error(`${warning} (event log unavailable: ${logMsg})`);
     }
   }
 }
@@ -1022,6 +872,7 @@ function makeAttemptRejection(
   stopReason: string,
   errs: ErrorEntry[],
   worktree: string,
+  ports: RuntimePorts,
   pristine = '',
   noGit = false,
 ): AttemptOutcome {
@@ -1034,7 +885,7 @@ function makeAttemptRejection(
     verification: SKIPPED,
     summary: stopReason,
     messages: [],
-    wallClockMs: getRuntimePorts().clock.now() - attemptStart,
+    wallClockMs: ports.clock.now() - attemptStart,
     diffStat: '',
     filesTouched: [],
     patch: '',
@@ -1052,6 +903,7 @@ async function acquireAttemptSlots(
   cfg: DelegatorConfig,
   attemptStart: number,
   dirty: boolean,
+  ports: RuntimePorts,
 ): Promise<
   { ok: true; providerSlot: SlotHandle; modelSlot: SlotHandle | null } | { ok: false; outcome: AttemptOutcome }
 > {
@@ -1060,19 +912,23 @@ async function acquireAttemptSlots(
   const modelId = resolved.worker.model ?? resolved.workerId;
   const modelLimit = resolved.worker.limits?.concurrent ?? 0;
   const modelScope = `${resolved.providerId}/${modelId}`;
-  if (limit > 0 || modelLimit > 0) store.updateMeta(id, { state: 'queued' });
+  if (limit > 0 || modelLimit > 0) store.updateMeta(id, { state: 'queued' }, ports);
   const providerSlot = await acquireSlot(scope, {
     limit,
     runId: id,
     queueTimeoutMs: cfg.defaults.queueTimeoutSeconds * 1000,
     pollMs: cfg.defaults.queuePollSeconds * 1000,
     onWait: (ms) => {
-      store.appendEvent(id, {
-        ts: getRuntimePorts().clock.now(),
-        stream: 'system',
-        kind: 'output',
-        raw: `queued: scope "${scope}" at capacity (${limit}); waiting for a free slot (${Math.round(ms / 1000)}s)`,
-      });
+      store.appendEvent(
+        id,
+        {
+          ts: ports.clock.now(),
+          stream: 'system',
+          kind: 'output',
+          raw: `queued: scope "${scope}" at capacity (${limit}); waiting for a free slot (${Math.round(ms / 1000)}s)`,
+        },
+        ports,
+      );
     },
   });
   if (!providerSlot) {
@@ -1086,6 +942,7 @@ async function acquireAttemptSlots(
         `queue timeout: scope "${scope}" stayed full for ${cfg.defaults.queueTimeoutSeconds}s`,
         [{ type: 'internal', message: `concurrency queue timeout (scope ${scope}, limit ${limit})` }],
         '',
+        ports,
       ),
     };
   }
@@ -1096,14 +953,18 @@ async function acquireAttemptSlots(
     queueTimeoutMs: cfg.defaults.queueTimeoutSeconds * 1000,
     pollMs: cfg.defaults.queuePollSeconds * 1000,
     onWait: (ms) => {
-      store.appendEvent(id, {
-        ts: getRuntimePorts().clock.now(),
-        stream: 'system',
-        kind: 'output',
-        raw:
-          `queued: model "${modelScope}" at capacity (${modelLimit}); ` +
-          `waiting for a free slot (${Math.round(ms / 1000)}s)`,
-      });
+      store.appendEvent(
+        id,
+        {
+          ts: ports.clock.now(),
+          stream: 'system',
+          kind: 'output',
+          raw:
+            `queued: model "${modelScope}" at capacity (${modelLimit}); ` +
+            `waiting for a free slot (${Math.round(ms / 1000)}s)`,
+        },
+        ports,
+      );
     },
   });
   if (!modelSlot) {
@@ -1118,6 +979,7 @@ async function acquireAttemptSlots(
         `queue timeout: model "${modelScope}" stayed full for ${cfg.defaults.queueTimeoutSeconds}s`,
         [{ type: 'internal', message: `concurrency queue timeout (model ${modelScope}, limit ${modelLimit})` }],
         '',
+        ports,
       ),
     };
   }
@@ -1139,6 +1001,7 @@ async function provisionAttemptDeps(
   wtDir: string,
   attemptStart: number,
   dirty: boolean,
+  ports: RuntimePorts,
 ): Promise<{ ok: true; externalLinks: string[] } | { ok: false; outcome: AttemptOutcome }> {
   const depsMode = req.deps ?? cfg.defaults.deps?.mode ?? 'copy';
   const copyConcurrency = cfg.defaults.deps?.copyConcurrency ?? 16;
@@ -1150,28 +1013,41 @@ async function provisionAttemptDeps(
       copyConcurrency,
     });
     if (depResult.kind === 'skipped') {
-      store.appendEvent(id, {
-        ts: getRuntimePorts().clock.now(),
-        stream: 'system',
-        kind: 'output',
-        raw: 'dependencies skipped (deps.mode=none / --no-deps)',
-      });
+      store.appendEvent(
+        id,
+        {
+          ts: ports.clock.now(),
+          stream: 'system',
+          kind: 'output',
+          raw: 'dependencies skipped (deps.mode=none / --no-deps)',
+        },
+        ports,
+      );
       return { ok: true, externalLinks: [] };
     }
     const externalLinks = depResult.kind === 'copied' ? [...depResult.externalLinks] : [];
     for (const entry of externalLinks) {
-      store.appendEvent(id, {
-        ts: getRuntimePorts().clock.now(),
-        stream: 'system',
-        kind: 'output',
-        raw: 'dependency link points outside the repository: ' + entry,
-      });
+      store.appendEvent(
+        id,
+        {
+          ts: ports.clock.now(),
+          stream: 'system',
+          kind: 'output',
+          raw: 'dependency link points outside the repository: ' + entry,
+        },
+        ports,
+      );
     }
     return { ok: true, externalLinks };
   } catch (e) {
     try {
       removeWorktree(req.cwd, wtDir);
-    } catch {}
+    } catch (cleanupErr) {
+      if (!isFsErrorCode(cleanupErr, 'ENOENT')) {
+        const msg = cleanupErr instanceof Error ? cleanupErr.message : String(cleanupErr);
+        console.error(`warning: failed to remove worktree ${wtDir} after dep error (${msg})`);
+      }
+    }
     return {
       ok: false,
       outcome: makeAttemptRejection(
@@ -1182,6 +1058,7 @@ async function provisionAttemptDeps(
         'dependency copy failed: ' + String(e instanceof Error ? e.message : e),
         [{ type: 'internal', message: 'dependency copy failed', detail: String(e) }],
         '',
+        ports,
       ),
     };
   }
@@ -1200,13 +1077,13 @@ function allocateWorkspaceDir(
   return createWorkspace(req.cwd, id);
 }
 
-function initialCheckoutState(id: string, worktree: string, cfg: DelegatorConfig): CheckoutState {
+function initialCheckoutState(id: string, worktree: string, cfg: DelegatorConfig, ports: RuntimePorts): CheckoutState {
   return {
     kind: 'present',
     protocolVersion: 2,
     rootRunId: id,
     worktree,
-    lastUsedAt: new Date().toISOString(),
+    lastUsedAt: new Date(ports.clock.now()).toISOString(),
     sizeBytes: null,
     retention: cfg.defaults.worktreeRetention,
     continueTtlMs: cfg.defaults.continue?.keepWorktreeMs ?? 3_600_000,
@@ -1218,6 +1095,7 @@ async function prepareAttemptWorkspace(
   req: ExecuteRequest,
   cfg: DelegatorConfig,
   attemptStart: number,
+  ports: RuntimePorts,
   continuation?: RunContinuation,
 ): Promise<{ ok: true; ws: PreparedWorkspace } | { ok: false; outcome: AttemptOutcome }> {
   const dirty = req.dirty === true;
@@ -1226,14 +1104,14 @@ async function prepareAttemptWorkspace(
   try {
     const wt = allocateWorkspaceDir(id, req, dirty, gitIsolation, continuation);
     if (gitIsolation && !dirty && !continuation) {
-      const depRes = await provisionAttemptDeps(id, req, cfg, wt.dir, attemptStart, dirty);
+      const depRes = await provisionAttemptDeps(id, req, cfg, wt.dir, attemptStart, dirty, ports);
       if (!depRes.ok) return depRes;
       externalLinks = depRes.externalLinks;
     }
     const noGit = !gitIsolation;
     const pristine = noGit ? pristineDir(req.cwd, id) : '';
-    const checkout = gitIsolation && !dirty && !continuation ? initialCheckoutState(id, wt.dir, cfg) : undefined;
-    store.updateMeta(id, { worktree: wt.dir, baseCommit: wt.baseCommit, ...(checkout ? { checkout } : {}) });
+    const checkout = gitIsolation && !continuation ? initialCheckoutState(id, wt.dir, cfg, ports) : undefined;
+    store.updateMeta(id, { worktree: wt.dir, baseCommit: wt.baseCommit, ...(checkout ? { checkout } : {}) }, ports);
     return { ok: true, ws: { worktree: wt.dir, pristine, noGit, dirty, externalLinks } };
   } catch (e) {
     const msg = dirty
@@ -1251,6 +1129,7 @@ async function prepareAttemptWorkspace(
         String(e instanceof Error ? e.message : e),
         [{ type: 'internal', message: msg, detail: String(e) }],
         '',
+        ports,
       ),
     };
   }
@@ -1286,6 +1165,7 @@ function updateStreamSession(
   spec: ReturnType<WorkerRuntimeAdapter['buildSpawn']>,
   ev: WorkerEvent,
   state: StreamState,
+  ports: RuntimePorts,
   continuation?: RunContinuation,
 ): void {
   const sessionId = runtime.sessionId?.([ev]);
@@ -1297,7 +1177,7 @@ function updateStreamSession(
   if (state.session?.id !== sessionId) {
     const configDir = spec.env.CLAUDE_CONFIG_DIR;
     state.session = { id: sessionId, source: 'parsed', ...(configDir ? { configDir } : {}) };
-    store.updateMeta(id, { session: state.session });
+    store.updateMeta(id, { session: state.session }, ports);
   }
 }
 
@@ -1323,19 +1203,22 @@ function unrefTimer(timer: ReturnType<typeof setTimeout>): void {
   }
 }
 
-function scheduleLingerTimer(id: string, state: StreamState, getPid: () => number): void {
-  const ports = getRuntimePorts();
+function scheduleLingerTimer(id: string, state: StreamState, getPid: () => number, ports: RuntimePorts): void {
   const graceMs = ports.turnDoneGraceMs;
   const timer = ports.clock.setTimeout(() => {
     if (state.killInfo || state.killing) return;
     state.lingered = true;
-    store.appendEvent(id, {
-      ts: ports.clock.now(),
-      stream: 'system',
-      kind: 'output',
-      raw: `worker still running ${graceMs / 1000}s after its final turn; stopping it`,
-    });
     state.killing = killTree(getPid());
+    store.appendEvent(
+      id,
+      {
+        ts: ports.clock.now(),
+        stream: 'system',
+        kind: 'output',
+        raw: `worker still running ${graceMs / 1000}s after its final turn; stopping it`,
+      },
+      ports,
+    );
   }, graceMs);
   state.lingerTimer = timer;
   unrefTimer(timer);
@@ -1349,21 +1232,22 @@ function handleStreamEvent(
   stream: 'stdout' | 'stderr',
   state: StreamState,
   getPid: () => number,
+  ports: RuntimePorts,
   continuation?: RunContinuation,
 ): void {
   const ev = runtime.parseLine(line, stream);
-  updateStreamSession(id, runtime, spec, ev, state, continuation);
-  ev.ts = getRuntimePorts().clock.now();
+  updateStreamSession(id, runtime, spec, ev, state, ports, continuation);
+  ev.ts = ports.clock.now();
   state.lastEventTs = ev.ts;
   if (ev.kind === 'turn') state.iterations += 1;
   appendMergedStreamEvent(state.events, ev);
-  store.appendEvent(id, ev);
+  store.appendEvent(id, ev, ports);
   if (stream === 'stdout' && ev.kind !== 'noise') state.stdoutBuf += line + '\n';
-  if (!state.lingerTimer && runtime.endsRun?.(ev)) scheduleLingerTimer(id, state, getPid);
+  if (!state.lingerTimer && runtime.endsRun?.(ev)) scheduleLingerTimer(id, state, getPid, ports);
 }
 
-function clearLingerTimer(timer: ReturnType<typeof setTimeout> | undefined): void {
-  if (timer !== undefined) getRuntimePorts().clock.clearTimeout(timer);
+function clearLingerTimer(timer: ReturnType<typeof setTimeout> | undefined, ports: RuntimePorts): void {
+  if (timer !== undefined) ports.clock.clearTimeout(timer);
 }
 
 async function runSingleSpawn(
@@ -1375,12 +1259,13 @@ async function runSingleSpawn(
   cfg: DelegatorConfig,
   ws: PreparedWorkspace,
   sessionRef: { current: RunMeta['session']; unexpectedSessionId?: string },
+  ports: RuntimePorts,
   continuation?: RunContinuation,
 ): Promise<SpawnOk | SpawnErr> {
   const state: StreamState = {
     events: [],
     stdoutBuf: '',
-    lastEventTs: getRuntimePorts().clock.now(),
+    lastEventTs: ports.clock.now(),
     iterations: 0,
     killInfo: null,
     killing: null,
@@ -1389,24 +1274,28 @@ async function runSingleSpawn(
     session: sessionRef.current,
     unexpectedSessionId: sessionRef.unexpectedSessionId,
   };
-  store.appendEvent(id, {
-    ts: getRuntimePorts().clock.now(),
-    stream: 'system',
-    kind: 'output',
-    raw: describeSpawn(spec, resolved.apiKey),
-  });
+  store.appendEvent(
+    id,
+    {
+      ts: ports.clock.now(),
+      stream: 'system',
+      kind: 'output',
+      raw: describeSpawn(spec, resolved.apiKey),
+    },
+    ports,
+  );
   let proc: SpawnedProc;
   try {
     proc = spawnStreaming(spec, (line, stream) =>
-      handleStreamEvent(id, runtime, spec, line, stream, state, () => proc.pid, continuation),
+      handleStreamEvent(id, runtime, spec, line, stream, state, () => proc.pid, ports, continuation),
     );
   } catch (e) {
     const msg = String(e instanceof Error ? e.message : e);
     return { ok: false, msg, isEnoent: msg.includes('ENOENT') };
   }
   try {
-    store.updateMeta(id, { state: 'running', pid: proc.pid });
-    if (proc.pid) startGuardian(process.pid, proc.pid, path.dirname(store.eventsPath(id)));
+    store.updateMeta(id, { state: 'running', pid: proc.pid }, ports);
+    if (proc.pid) startGuardian(process.pid, proc.pid, path.dirname(store.eventsPath(id, ports)));
   } catch (error) {
     await killTree(proc.pid);
     throw error;
@@ -1434,7 +1323,7 @@ async function runSingleSpawn(
     const res = await proc.wait();
     checkpointer.stop();
     if (state.killing) await state.killing;
-    if (!state.killInfo && store.killRequested(id)) {
+    if (!state.killInfo && store.killRequested(id, ports)) {
       state.killInfo = { reason: 'manual-kill', diagnosis: 'killed manually (dlg kill)' };
     }
     sessionRef.current = state.session;
@@ -1454,7 +1343,7 @@ async function runSingleSpawn(
     const msg = String(e instanceof Error ? e.message : e);
     return { ok: false, msg, isEnoent: msg.includes('ENOENT') };
   } finally {
-    clearLingerTimer(state.lingerTimer);
+    clearLingerTimer(state.lingerTimer, ports);
     for (const signal of stopSignals) process.off(signal, onStop);
   }
 }
@@ -1465,6 +1354,7 @@ interface PatchExtractionResult {
   filesTouched: string[];
   incrementalPatch: string;
   incrementalDiffStat: string;
+  incrementalFilesTouched: string[];
   extractFailed: boolean;
 }
 
@@ -1480,6 +1370,7 @@ function extractAttemptPatch(
       filesTouched: [],
       incrementalPatch: '',
       incrementalDiffStat: '',
+      incrementalFilesTouched: [],
       extractFailed: false,
     };
   }
@@ -1487,10 +1378,12 @@ function extractAttemptPatch(
     const p = ws.noGit ? extractWorkspacePatch(ws.pristine, ws.worktree) : extractPatch(ws.worktree);
     let incrementalPatch = '';
     let incrementalDiffStat = '';
-    if (continuation) {
+    let incrementalFilesTouched: string[] = [];
+    if (continuation?.parentTree) {
       const incremental = extractPatch(ws.worktree, continuation.parentTree);
       incrementalPatch = incremental.patch;
       incrementalDiffStat = incremental.diffStat;
+      incrementalFilesTouched = incremental.filesTouched;
     }
     return {
       patch: p.patch,
@@ -1498,6 +1391,7 @@ function extractAttemptPatch(
       filesTouched: p.filesTouched,
       incrementalPatch,
       incrementalDiffStat,
+      incrementalFilesTouched,
       extractFailed: false,
     };
   } catch (e) {
@@ -1508,6 +1402,7 @@ function extractAttemptPatch(
       filesTouched: [],
       incrementalPatch: '',
       incrementalDiffStat: '',
+      incrementalFilesTouched: [],
       extractFailed: true,
     };
   }
@@ -1573,14 +1468,23 @@ async function executeSpawnLoop(
   cfg: DelegatorConfig,
   ws: PreparedWorkspace,
   attemptStart: number,
+  ports: RuntimePorts,
   continuation?: RunContinuation,
 ): Promise<{ ok: true; data: SpawnLoopResult } | { ok: false; outcome: AttemptOutcome }> {
   const errors: ErrorEntry[] = [];
   const sessionRef: { current: RunMeta['session']; unexpectedSessionId?: string } = { current: spec.session };
   let retries = 0;
   for (;;) {
-    const spawned = await runSingleSpawn(id, runtime, spec, resolved, budget, cfg, ws, sessionRef, continuation);
+    const spawned = await runSingleSpawn(id, runtime, spec, resolved, budget, cfg, ws, sessionRef, ports, continuation);
     if (!spawned.ok) {
+      if (continuation) {
+        try {
+          store.updateMeta(id, { worktree: '' }, ports);
+        } catch (metaErr) {
+          const msg = metaErr instanceof Error ? metaErr.message : String(metaErr);
+          console.error(`warning: failed to clear worktree field on rejected continuation ${id} (${msg})`);
+        }
+      }
       return {
         ok: false,
         outcome: makeAttemptRejection(
@@ -1590,13 +1494,14 @@ async function executeSpawnLoop(
           'rejected',
           spawned.msg,
           [{ type: spawned.isEnoent ? 'cli-missing' : 'internal', message: spawned.msg }],
-          ws.worktree,
+          continuation ? '' : ws.worktree,
+          ports,
           ws.pristine,
           ws.noGit,
         ),
       };
     }
-    store.updateMeta(id, { state: 'collecting' });
+    store.updateMeta(id, { state: 'collecting' }, ports);
     const extracted = extractAttemptPatch(ws, errors, continuation);
     const { providerFailure, exitVerdict, sessionNotFound } = classifyAttemptFailure(
       runtime,
@@ -1604,21 +1509,25 @@ async function executeSpawnLoop(
       sessionRef.unexpectedSessionId,
       continuation,
     );
-    const remainingMs = budget.wallClockMs - (getRuntimePorts().clock.now() - attemptStart);
+    const remainingMs = budget.wallClockMs - (ports.clock.now() - attemptStart);
     const targetPatch = continuation ? extracted.incrementalPatch : extracted.patch;
     const plan = retryPlan(providerFailure, !targetPatch.trim(), retries, cfg.defaults.retries, remainingMs);
     if (plan.retry && providerFailure) {
       retries += 1;
       const cap = providerFailure.class === 'rate-limit' ? cfg.defaults.retries.rateLimit : cfg.defaults.retries.server;
-      store.appendEvent(id, {
-        ts: getRuntimePorts().clock.now(),
-        stream: 'system',
-        kind: 'output',
-        raw:
-          `transient ${providerFailure.class} from ${resolved.workerId}; ` +
-          `retry ${retries}/${cap} after ${Math.round(plan.delayMs / 1000)}s`,
-      });
-      await sleep(plan.delayMs);
+      store.appendEvent(
+        id,
+        {
+          ts: ports.clock.now(),
+          stream: 'system',
+          kind: 'output',
+          raw:
+            `transient ${providerFailure.class} from ${resolved.workerId}; ` +
+            `retry ${retries}/${cap} after ${Math.round(plan.delayMs / 1000)}s`,
+        },
+        ports,
+      );
+      await sleep(plan.delayMs, ports);
       continue;
     }
     return {
@@ -1679,6 +1588,7 @@ function resolveAttemptStatus(
   data: SpawnLoopResult,
   verifyFailed: boolean,
   noGit: boolean,
+  ports: RuntimePorts,
   continuation?: RunContinuation,
 ): { status: TerminalStatus; stopReason: string } {
   const failure = resolveFailureStatus(data, continuation);
@@ -1700,7 +1610,7 @@ function resolveAttemptStatus(
       : 'worker exited 0 but patch extraction failed — work is preserved in the worktree, not lost';
     return { status: 'failed', stopReason };
   }
-  const graceSec = getRuntimePorts().turnDoneGraceMs / 1000;
+  const graceSec = ports.turnDoneGraceMs / 1000;
   const stopReason = spawned.lingered
     ? `worker finished; stopped ${graceSec}s after its final turn because it did not exit`
     : 'worker finished';
@@ -1759,32 +1669,37 @@ function recordOutcomeHealth(
   status: TerminalStatus,
   providerFailure: FailureVerdict | null,
   cfg: DelegatorConfig,
+  ports: RuntimePorts,
 ): void {
-  recordAttemptAccounting(id, () => {
-    if (status === 'completed' || status === 'partial' || status === 'requires-review') {
-      recordWorkerOutcome(resolved.workerId, { kind: 'success' }, cfg);
-      return;
-    }
-    if (!providerFailure) return;
-    recordWorkerOutcome(
-      resolved.workerId,
-      {
-        kind: 'provider-failure',
-        class: providerFailure.class,
-        ...(providerFailure.retryAfterMs !== undefined ? { retryAfterMs: providerFailure.retryAfterMs } : {}),
-        ...(providerFailure.evidence ? { evidence: providerFailure.evidence } : {}),
-      },
-      cfg,
-    );
-    if ((providerFailure.class === 'rate-limit' || providerFailure.class === 'auth') && resolved.apiKey) {
-      const pool = loadSecretPools()[resolved.providerId];
-      if (pool && pool.length > 1) {
-        const raMs = providerFailure.retryAfterMs;
-        const until = getRuntimePorts().clock.now() + (raMs && raMs > 0 ? raMs : cfg.defaults.keyCooldownMs);
-        parkKey(resolved.providerId, resolved.apiKey, until, providerFailure.class);
+  recordAttemptAccounting(
+    id,
+    () => {
+      if (status === 'completed' || status === 'partial' || status === 'requires-review') {
+        recordWorkerOutcome(resolved.workerId, { kind: 'success' }, cfg);
+        return;
       }
-    }
-  });
+      if (!providerFailure) return;
+      recordWorkerOutcome(
+        resolved.workerId,
+        {
+          kind: 'provider-failure',
+          class: providerFailure.class,
+          ...(providerFailure.retryAfterMs !== undefined ? { retryAfterMs: providerFailure.retryAfterMs } : {}),
+          ...(providerFailure.evidence ? { evidence: providerFailure.evidence } : {}),
+        },
+        cfg,
+      );
+      if ((providerFailure.class === 'rate-limit' || providerFailure.class === 'auth') && resolved.apiKey) {
+        const pool = loadSecretPools()[resolved.providerId];
+        if (pool && pool.length > 1) {
+          const raMs = providerFailure.retryAfterMs;
+          const until = ports.clock.now() + (raMs && raMs > 0 ? raMs : cfg.defaults.keyCooldownMs);
+          parkKey(resolved.providerId, resolved.apiKey, until, providerFailure.class);
+        }
+      }
+    },
+    ports,
+  );
 }
 
 function buildAttemptOutcome(
@@ -1796,6 +1711,7 @@ function buildAttemptOutcome(
   verification: VerificationResult,
   attemptStart: number,
   cfg: DelegatorConfig,
+  ports: RuntimePorts,
   continuation?: RunContinuation,
 ): AttemptOutcome {
   const usage = runtime.finalUsage(data.spawned.events);
@@ -1808,7 +1724,7 @@ function buildAttemptOutcome(
       message: 'one or more verification commands failed in the worktree',
     });
   }
-  const resolvedStatus = resolveAttemptStatus(data, verifyFailed, ws.noGit, continuation);
+  const resolvedStatus = resolveAttemptStatus(data, verifyFailed, ws.noGit, ports, continuation);
   const guarded = applyOutcomeGuards(
     runtime,
     data.spawned.events,
@@ -1818,7 +1734,7 @@ function buildAttemptOutcome(
     resolvedStatus.stopReason,
     data.errors,
   );
-  recordOutcomeHealth(id, resolved, guarded.status, data.providerFailure, cfg);
+  recordOutcomeHealth(id, resolved, guarded.status, data.providerFailure, cfg, ports);
   const ki = data.spawned.killInfo;
   const iterations = usage.iterations ?? (data.spawned.iterations > 0 ? data.spawned.iterations : undefined);
   return {
@@ -1830,16 +1746,17 @@ function buildAttemptOutcome(
     verification,
     summary: ki ? ki.diagnosis + '\n---\nlast worker output:\n' + workerSummary : workerSummary,
     messages: runtime.messages ? runtime.messages(data.spawned.events) : workerMessages(data.spawned.events),
-    wallClockMs: getRuntimePorts().clock.now() - attemptStart,
+    wallClockMs: ports.clock.now() - attemptStart,
     ...(tokens ? { tokens } : {}),
     iterations,
     diffStat: data.extracted.diffStat,
     filesTouched: data.extracted.filesTouched,
     patch: data.extracted.patch,
-    ...(continuation
+    ...(continuation && !ws.dirty
       ? {
           incrementalPatch: data.extracted.incrementalPatch,
           incrementalDiffStat: data.extracted.incrementalDiffStat,
+          incrementalFilesTouched: data.extracted.incrementalFilesTouched,
         }
       : {}),
     worktree: ws.worktree,
@@ -1876,13 +1793,14 @@ async function runSpawnedAttempt(
   req: ExecuteRequest,
   cfg: DelegatorConfig,
   attemptStart: number,
+  ports: RuntimePorts,
   continuation?: RunContinuation,
 ): Promise<AttemptOutcome> {
-  const wsRes = await prepareAttemptWorkspace(id, req, cfg, attemptStart, continuation);
+  const wsRes = await prepareAttemptWorkspace(id, req, cfg, attemptStart, ports, continuation);
   if (!wsRes.ok) return wsRes.outcome;
   const ws = wsRes.ws;
   const spec = runtime.buildSpawn(buildSpawnContext(req, ws, resolved, tier, budget, cfg, continuation));
-  if (spec.session) store.updateMeta(id, { session: spec.session });
+  if (spec.session) store.updateMeta(id, { session: spec.session }, ports);
   if (continuation && runtime.id === 'opencode') {
     const invalid = checkOpenCodeSession(spec, continuation.session.id);
     if (invalid) {
@@ -1894,29 +1812,56 @@ async function runSpawnedAttempt(
         invalid.reason,
         [{ type: invalid.errType, message: invalid.reason }],
         ws.worktree,
+        ports,
         ws.pristine,
         ws.noGit,
       );
     }
   }
-  store.updateMeta(id, { state: 'preparing' });
-  store.appendEvent(id, {
-    ts: getRuntimePorts().clock.now(),
-    stream: 'system',
-    kind: 'output',
-    raw:
-      `budget: wallClock ${Math.round(budget.wallClockMs / 1000)}s ` +
-      '(time is the only limit; iterations are counted for stats, not capped)',
-  });
-  const loopRes = await executeSpawnLoop(id, runtime, spec, resolved, budget, cfg, ws, attemptStart, continuation);
+  store.updateMeta(id, { state: 'preparing' }, ports);
+  store.appendEvent(
+    id,
+    {
+      ts: ports.clock.now(),
+      stream: 'system',
+      kind: 'output',
+      raw:
+        `budget: wallClock ${Math.round(budget.wallClockMs / 1000)}s ` +
+        '(time is the only limit; iterations are counted for stats, not capped)',
+    },
+    ports,
+  );
+  const loopRes = await executeSpawnLoop(
+    id,
+    runtime,
+    spec,
+    resolved,
+    budget,
+    cfg,
+    ws,
+    attemptStart,
+    ports,
+    continuation,
+  );
   if (!loopRes.ok) return loopRes.outcome;
-  store.updateMeta(id, { state: 'verifying' });
+  store.updateMeta(id, { state: 'verifying' }, ports);
   const verification = ws.dirty
     ? skippedAll('dirty review snapshot — verification disabled')
     : loopRes.data.extracted.patch.trim()
-      ? runVerification(cfg.verify, ws.worktree, path.dirname(store.eventsPath(id)))
+      ? runVerification(cfg.verify, ws.worktree, path.dirname(store.eventsPath(id, ports)))
       : skippedAll('no patch produced — nothing to verify');
-  return buildAttemptOutcome(id, resolved, runtime, ws, loopRes.data, verification, attemptStart, cfg, continuation);
+  return buildAttemptOutcome(
+    id,
+    resolved,
+    runtime,
+    ws,
+    loopRes.data,
+    verification,
+    attemptStart,
+    cfg,
+    ports,
+    continuation,
+  );
 }
 
 async function runWorkerAttempt(
@@ -1927,10 +1872,11 @@ async function runWorkerAttempt(
   tier: TierConfig | undefined,
   req: ExecuteRequest,
   cfg: DelegatorConfig,
+  ports: RuntimePorts,
   continuation?: RunContinuation,
 ): Promise<AttemptOutcome> {
-  const attemptStart = getRuntimePorts().clock.now();
-  const slotRes = await acquireAttemptSlots(id, resolved, cfg, attemptStart, req.dirty === true);
+  const attemptStart = ports.clock.now();
+  const slotRes = await acquireAttemptSlots(id, resolved, cfg, attemptStart, req.dirty === true, ports);
   if (!slotRes.ok) return slotRes.outcome;
   const { providerSlot, modelSlot } = slotRes;
   try {
@@ -1938,9 +1884,9 @@ async function runWorkerAttempt(
       if (req.dirty === true) {
         throw new ConfigError('--dirty is not supported for a direct-API worker — it has no filesystem to snapshot');
       }
-      return await runInProcessAttempt(id, resolved, runtime, budget, tier, req, cfg, attemptStart);
+      return await runInProcessAttempt(id, resolved, runtime, budget, tier, req, cfg, attemptStart, ports);
     }
-    return await runSpawnedAttempt(id, resolved, runtime, budget, tier, req, cfg, attemptStart, continuation);
+    return await runSpawnedAttempt(id, resolved, runtime, budget, tier, req, cfg, attemptStart, ports, continuation);
   } finally {
     try {
       modelSlot?.release();
@@ -1950,37 +1896,122 @@ async function runWorkerAttempt(
   }
 }
 
-function tryAutoApplyAttempt(
+function appendDroppedEventsWarning(errors: ErrorEntry[], droppedEvents: number): void {
+  if (droppedEvents > 0) {
+    errors.push({
+      type: 'internal',
+      message: `${droppedEvents} event log entries could not be written to events.jsonl`,
+    });
+  }
+}
+
+function autoApplyDowngradeReason(
   id: string,
   outcome: AttemptOutcome,
-  patchFile: string,
-  incrementalPatchFile: string | undefined,
-  baseCommit: string,
-  req: ExecuteRequest,
   cfg: DelegatorConfig,
-  errors: ErrorEntry[],
-): { applied: boolean; appliedPatchKind: Envelope['changes']['appliedPatchKind'] } {
-  const sensitive = touchesSensitive(outcome.filesTouched, cfg.privacy.sensitivePaths);
-  const lines = countDiffLines(outcome.diffStat);
-  if (sensitive) {
-    errors.push({
-      type: 'internal',
-      message: 'auto-apply downgraded to review: sensitive path touched (' + sensitive + ')',
-    });
-    return { applied: false, appliedPatchKind: undefined };
+  ports: RuntimePorts,
+): string | null {
+  const pending = findPendingOpInChain(store.runChain(id, ports), ports);
+  if (pending) return 'auto-apply downgraded to review: ' + formatPendingOpMessage(pending);
+  const files = outcome.filesTouched.length > 0 ? outcome.filesTouched : (outcome.incrementalFilesTouched ?? []);
+  const stat = outcome.diffStat || outcome.incrementalDiffStat || '';
+  const sensitive = touchesSensitive(files, cfg.privacy.sensitivePaths);
+  if (sensitive) return 'auto-apply downgraded to review: sensitive path touched (' + sensitive + ')';
+  const lines = countDiffLines(stat);
+  if (files.length > cfg.defaults.autoApply.maxFiles || lines > cfg.defaults.autoApply.maxLines) {
+    return 'auto-apply downgraded to review: diff exceeds thresholds ' + `(${files.length} files, ${lines} lines)`;
   }
-  if (outcome.filesTouched.length > cfg.defaults.autoApply.maxFiles || lines > cfg.defaults.autoApply.maxLines) {
-    errors.push({
-      type: 'internal',
-      message:
-        'auto-apply downgraded to review: diff exceeds thresholds ' +
-        `(${outcome.filesTouched.length} files, ${lines} lines)`,
-    });
+  return null;
+}
+
+interface AutoApplyContext {
+  readonly id: string;
+  readonly resolved: ResolvedWorker;
+  readonly outcome: AttemptOutcome;
+  readonly budget: BudgetSpec;
+  readonly startedAt: number;
+  readonly attempts: AttemptRecord[];
+  readonly patchFile: string | undefined;
+  readonly patchSha256: string | undefined;
+  readonly incrementalPatchFile: string | undefined;
+  readonly continuation: Envelope['continuation'] | undefined;
+  readonly baseCommit: string;
+  readonly droppedEvents: number;
+  readonly req: ExecuteRequest;
+  readonly cfg: DelegatorConfig;
+  readonly errors: ErrorEntry[];
+  readonly ports: RuntimePorts;
+}
+
+function tryAutoApplyAttempt(ctx: AutoApplyContext): {
+  applied: boolean;
+  appliedPatchKind: Envelope['changes']['appliedPatchKind'];
+} {
+  const {
+    id,
+    resolved,
+    outcome,
+    budget,
+    startedAt,
+    attempts,
+    patchFile,
+    patchSha256,
+    incrementalPatchFile,
+    continuation,
+    baseCommit,
+    droppedEvents,
+    req,
+    cfg,
+    errors,
+    ports,
+  } = ctx;
+  if (!patchFile) {
+    const hasAppliedAncestor = store
+      .runChain(id, ports)
+      .some((m) => m.id !== id && store.readEnvelope(m.id, ports)?.changes.applied);
+    if (!hasAppliedAncestor) {
+      return { applied: false, appliedPatchKind: undefined };
+    }
+  }
+  const downgrade = autoApplyDowngradeReason(id, outcome, cfg, ports);
+  if (downgrade) {
+    errors.push({ type: 'internal', message: downgrade });
     return { applied: false, appliedPatchKind: undefined };
   }
   try {
-    const chosen = selectChainPatch(store.readMeta(id), patchFile, incrementalPatchFile);
-    if (fs.readFileSync(chosen.file, 'utf8').trim()) {
+    const chosen = selectChainPatch(store.readMeta(id, ports), patchFile, incrementalPatchFile, ports);
+    const preErrors: ErrorEntry[] = [...errors];
+    for (const entry of outcome.externalLinks) {
+      preErrors.push({ type: 'internal', message: 'dependency link points outside the repository: ' + entry });
+    }
+    appendDroppedEventsWarning(preErrors, droppedEvents);
+    const runtimeId = normalizeRuntimeId(resolved.worker.runtime);
+    writeEnvelopeOnly(id, outcome.status, resolved.workerId, resolved.worker.model, runtimeId, {
+      summary: outcome.summary,
+      messages: outcome.messages,
+      stopReason: outcome.stopReason,
+      errors: preErrors,
+      verification: outcome.verification,
+      wallClockMs: ports.clock.now() - startedAt,
+      ...(outcome.tokens ? { tokens: outcome.tokens } : {}),
+      ...(outcome.iterations !== undefined ? { iterations: outcome.iterations } : {}),
+      budget,
+      diffStat: outcome.diffStat,
+      filesTouched: outcome.filesTouched,
+      patchFile,
+      applied: false,
+      appliedPatchKind: chosen.kind,
+      pendingOp: 'applying',
+      ...(baseCommit ? { baseCommit } : {}),
+      ...(patchSha256 ? { patchSha256 } : {}),
+      worktree: outcome.worktree,
+      attempts: attemptsForEnvelope(attempts),
+      continuation,
+      incrementalPatchFile,
+      incrementalDiffStat: outcome.incrementalDiffStat,
+      ports,
+    });
+    if (ports.fs.readFileSync(chosen.file, 'utf8').trim()) {
       if (baseCommit === 'no-git') applyWorkspacePatch(req.cwd, chosen.file);
       else applyPatch(req.cwd, chosen.file);
     }
@@ -2000,6 +2031,7 @@ function shouldKeepAttemptWorktree(
   outcome: AttemptOutcome,
   applied: boolean,
   cfg: DelegatorConfig,
+  ports: RuntimePorts,
 ): boolean {
   let keepWorktree = false;
   if (!outcome.dirty && !outcome.noGit && outcome.worktree) {
@@ -2007,7 +2039,9 @@ function shouldKeepAttemptWorktree(
     const cleanlyDone = outcome.status === 'completed';
     keepWorktree = wr === 'keep' ? !applied : wr === 'on-finish' ? false : !cleanlyDone && !applied;
   }
-  if (store.keepContinuationWorktree(store.readMeta(id), cfg)) keepWorktree = true;
+  if (outcome.status !== 'rejected' && store.keepContinuationWorktree(store.readMeta(id, ports), cfg, ports)) {
+    keepWorktree = true;
+  }
   return keepWorktree;
 }
 
@@ -2016,9 +2050,11 @@ function buildFinalCheckoutState(
   worktree: string,
   keepWorktree: boolean,
   applied: boolean,
+  dirty: boolean,
   cfg: DelegatorConfig,
+  ports: RuntimePorts,
 ): CheckoutState {
-  const nowIso = new Date().toISOString();
+  const nowIso = new Date(ports.clock.now()).toISOString();
   if (keepWorktree) {
     return {
       kind: 'present',
@@ -2031,11 +2067,18 @@ function buildFinalCheckoutState(
       continueTtlMs: cfg.defaults.continue?.keepWorktreeMs ?? 3_600_000,
     };
   }
+  const reason = applied
+    ? 'applied'
+    : cfg.defaults.worktreeRetention === 'on-finish'
+      ? 'on-finish'
+      : dirty
+        ? 'dirty'
+        : 'clean-finish';
   return {
     kind: 'reclaimed',
     rootRunId: rootId,
     reclaimedAt: nowIso,
-    reason: applied ? 'applied' : cfg.defaults.worktreeRetention === 'on-finish' ? 'on-finish' : 'clean-finish',
+    reason,
     freedBytes: 0,
   };
 }
@@ -2045,99 +2088,155 @@ function persistAttemptCleanup(
   outcome: AttemptOutcome,
   keepWorktree: boolean,
   applied: boolean,
+  isRejectedContinuation: boolean,
   reqCwd: string,
   cfg: DelegatorConfig,
+  ports: RuntimePorts,
 ): string | null {
+  if (isRejectedContinuation) return null;
   const cleanupWarning = reclaimAttemptWorkspace(outcome, reqCwd, keepWorktree);
-  if (outcome.dirty || outcome.noGit) return cleanupWarning;
-  const meta = store.readMeta(id);
-  if (!keepWorktree) store.removeSessionConfig(meta);
+  if (outcome.noGit) return cleanupWarning;
+  const meta = store.readMeta(id, ports);
+  if (!keepWorktree) store.removeSessionConfig(meta, ports);
   if (outcome.worktree) {
     const rootId = meta.rootRunId ?? id;
-    const checkout = buildFinalCheckoutState(rootId, outcome.worktree, keepWorktree, applied, cfg);
+    const checkout = buildFinalCheckoutState(
+      rootId,
+      outcome.worktree,
+      keepWorktree,
+      applied,
+      outcome.dirty,
+      cfg,
+      ports,
+    );
     try {
-      store.updateMeta(rootId, { checkout });
-    } catch {}
+      store.updateMeta(rootId, { checkout }, ports);
+    } catch (metaErr) {
+      const msg = metaErr instanceof Error ? metaErr.message : String(metaErr);
+      console.error(`warning: failed to persist checkout state for ${rootId} (${msg})`);
+    }
   }
   return cleanupWarning;
 }
 
-function finalizeAttempt(
-  id: string,
-  resolved: ResolvedWorker,
-  outcome: AttemptOutcome,
-  budget: BudgetSpec,
-  req: ExecuteRequest,
-  cfg: DelegatorConfig,
-  startedAt: number,
-  attempts: AttemptRecord[],
-  continuation?: Envelope['continuation'],
-): Envelope {
-  const errors = [...outcome.errors];
-  const hasPatch = outcome.patch.trim().length > 0;
-  const patchFile = hasPatch ? store.writePatch(id, outcome.patch) : undefined;
-  const patchSha256 = hasPatch ? createHash('sha256').update(outcome.patch).digest('hex') : undefined;
-  const baseCommit = store.readMeta(id).baseCommit;
-  const incrementalPatchFile =
-    outcome.incrementalPatch !== undefined ? store.writeIncrementalPatch(id, outcome.incrementalPatch) : undefined;
-
-  let applied = false;
-  let appliedPatchKind: Envelope['changes']['appliedPatchKind'];
-  if (outcome.status === 'completed' && patchFile && req.policy === 'auto') {
-    ({ applied, appliedPatchKind } = tryAutoApplyAttempt(
-      id,
-      outcome,
-      patchFile,
-      incrementalPatchFile,
-      baseCommit,
-      req,
-      cfg,
-      errors,
-    ));
-  }
-  const keepWorktree = shouldKeepAttemptWorktree(id, outcome, applied, cfg);
-  const cleanupWarning = persistAttemptCleanup(id, outcome, keepWorktree, applied, req.cwd, cfg);
+function buildFinalErrors(
+  errors: ErrorEntry[],
+  cleanupWarning: string | null,
+  externalLinks: string[],
+  droppedEvents: number,
+): ErrorEntry[] {
   const finalErrors: ErrorEntry[] = cleanupWarning
     ? [...errors, { type: 'internal', message: cleanupWarning }]
     : errors;
-  for (const entry of outcome.externalLinks) {
+  for (const entry of externalLinks) {
     finalErrors.push({ type: 'internal', message: 'dependency link points outside the repository: ' + entry });
   }
-  const iterations = outcome.iterations;
-  return finalize(
-    id,
-    outcome.status,
-    resolved.workerId,
-    resolved.worker.model,
-    normalizeRuntimeId(resolved.worker.runtime),
-    {
-      summary: outcome.summary,
-      messages: outcome.messages,
-      stopReason: outcome.stopReason,
-      errors: finalErrors,
-      verification: outcome.verification,
-      wallClockMs: getRuntimePorts().clock.now() - startedAt,
-      ...(outcome.tokens ? { tokens: outcome.tokens } : {}),
-      ...(iterations !== undefined ? { iterations } : {}),
+  appendDroppedEventsWarning(finalErrors, droppedEvents);
+  return finalErrors;
+}
+
+function shouldTryAutoApply(
+  outcome: AttemptOutcome,
+  req: ExecuteRequest,
+  patchFile: string | undefined,
+  incrementalPatchFile: string | undefined,
+): boolean {
+  if (outcome.status !== 'completed' || req.policy !== 'auto') return false;
+  if (patchFile) return true;
+  return Boolean(incrementalPatchFile && outcome.incrementalPatch?.trim());
+}
+
+interface FinalizeAttemptContext {
+  readonly id: string;
+  readonly resolved: ResolvedWorker;
+  readonly outcome: AttemptOutcome;
+  readonly budget: BudgetSpec;
+  readonly req: ExecuteRequest;
+  readonly cfg: DelegatorConfig;
+  readonly startedAt: number;
+  readonly attempts: AttemptRecord[];
+  readonly continuation?: Envelope['continuation'];
+  readonly ports: RuntimePorts;
+}
+
+function finalizeAttempt(ctx: FinalizeAttemptContext): Envelope {
+  const { id, resolved, outcome, budget, req, cfg, startedAt, attempts, continuation, ports } = ctx;
+  const errors = [...outcome.errors];
+  const hasPatch = outcome.patch.trim().length > 0;
+  const patchFile = hasPatch ? store.writePatch(id, outcome.patch, ports) : undefined;
+  const patchSha256 = hasPatch ? createHash('sha256').update(outcome.patch).digest('hex') : undefined;
+  const baseCommit = store.readMeta(id, ports).baseCommit;
+  const incrementalPatchFile =
+    outcome.incrementalPatch !== undefined
+      ? store.writeIncrementalPatch(id, outcome.incrementalPatch, ports)
+      : undefined;
+  const droppedEvents = store.consumeDroppedEvents(id);
+
+  let applied = false;
+  let appliedPatchKind: Envelope['changes']['appliedPatchKind'];
+  if (shouldTryAutoApply(outcome, req, patchFile, incrementalPatchFile)) {
+    ({ applied, appliedPatchKind } = tryAutoApplyAttempt({
+      id,
+      resolved,
+      outcome,
       budget,
-      diffStat: outcome.diffStat,
-      filesTouched: outcome.filesTouched,
+      startedAt,
+      attempts,
       patchFile,
-      applied,
-      appliedPatchKind,
-      ...(baseCommit ? { baseCommit } : {}),
-      ...(patchSha256 ? { patchSha256 } : {}),
-      worktree: keepWorktree ? outcome.worktree || undefined : undefined,
-      attempts: attemptsForEnvelope(attempts),
-      continuation,
+      patchSha256,
       incrementalPatchFile,
-      incrementalDiffStat: outcome.incrementalDiffStat,
-    },
+      continuation,
+      baseCommit,
+      droppedEvents,
+      req,
+      cfg,
+      errors,
+      ports,
+    }));
+  }
+  const isRejectedContinuation = Boolean(continuation && outcome.status === 'rejected');
+  const keepWorktree = shouldKeepAttemptWorktree(id, outcome, applied, cfg, ports);
+  const cleanupWarning = persistAttemptCleanup(
+    id,
+    outcome,
+    keepWorktree,
+    applied,
+    isRejectedContinuation,
+    req.cwd,
+    cfg,
+    ports,
   );
+  const finalErrors = buildFinalErrors(errors, cleanupWarning, outcome.externalLinks, droppedEvents);
+  const runtimeId = normalizeRuntimeId(resolved.worker.runtime);
+  return finalize(id, outcome.status, resolved.workerId, resolved.worker.model, runtimeId, {
+    summary: outcome.summary,
+    messages: outcome.messages,
+    stopReason: outcome.stopReason,
+    errors: finalErrors,
+    verification: outcome.verification,
+    wallClockMs: ports.clock.now() - startedAt,
+    ...(outcome.tokens ? { tokens: outcome.tokens } : {}),
+    ...(outcome.iterations !== undefined ? { iterations: outcome.iterations } : {}),
+    budget,
+    diffStat: outcome.diffStat,
+    filesTouched: outcome.filesTouched,
+    patchFile,
+    applied,
+    appliedPatchKind,
+    ...(baseCommit ? { baseCommit } : {}),
+    ...(patchSha256 ? { patchSha256 } : {}),
+    worktree: !isRejectedContinuation && keepWorktree ? outcome.worktree || undefined : undefined,
+    attempts: attemptsForEnvelope(attempts),
+    continuation,
+    incrementalPatchFile,
+    incrementalDiffStat: outcome.incrementalDiffStat,
+    ports,
+  });
 }
 
 interface FinalizeExtras {
   appliedPatchKind?: Envelope['changes']['appliedPatchKind'];
+  pendingOp?: Envelope['changes']['pendingOp'];
   continuation?: Envelope['continuation'];
   incrementalPatchFile?: string;
   incrementalDiffStat?: string;
@@ -2158,9 +2257,10 @@ interface FinalizeExtras {
   patchSha256?: string;
   worktree?: string;
   attempts?: AttemptRecord[];
+  ports?: RuntimePorts;
 }
 
-function finalize(
+function writeEnvelopeOnly(
   id: string,
   status: Envelope['status'],
   workerId: string,
@@ -2168,7 +2268,8 @@ function finalize(
   runtime: Envelope['runtime'],
   x: FinalizeExtras,
 ): Envelope {
-  const session = store.readMeta(id).session;
+  const ports = x.ports ?? getRuntimePorts();
+  const session = store.readMeta(id, ports).session;
   const env: Envelope = {
     envelopeVersion: 1,
     runId: id,
@@ -2186,6 +2287,7 @@ function finalize(
       patchFile: x.patchFile,
       applied: x.applied ?? false,
       ...(x.appliedPatchKind ? { appliedPatchKind: x.appliedPatchKind } : {}),
+      ...(x.pendingOp ? { pendingOp: x.pendingOp } : {}),
       ...(x.incrementalPatchFile
         ? { incrementalPatchFile: x.incrementalPatchFile, incrementalDiffStat: x.incrementalDiffStat }
         : {}),
@@ -2196,117 +2298,24 @@ function finalize(
     usage: { wallClockMs: x.wallClockMs, iterations: x.iterations, tokens: x.tokens, budget: x.budget },
     stopReason: x.stopReason,
     errors: x.errors,
-    logsPath: store.eventsPath(id),
+    logsPath: store.eventsPath(id, ports),
     worktree: x.worktree,
     ...(x.attempts ? { attempts: x.attempts } : {}),
   };
-  store.writeEnvelope(id, env);
-  store.journalAppend(env);
+  store.writeEnvelope(id, env, ports);
   return env;
 }
 
-function selectChainPatch(
-  meta: RunMeta,
-  cumulative?: string,
-  incremental?: string,
-): { file: string; kind: NonNullable<Envelope['changes']['appliedPatchKind']> } {
-  const applied = store.runChain(meta.id).filter((m) => m.id !== meta.id && store.readEnvelope(m.id)?.changes.applied);
-  if (applied.length > 0) {
-    const parent = applied[0];
-    if (applied.length !== 1 || parent?.id !== meta.parentRunId) {
-      throw new ContinueError(
-        'apply-chain-conflict',
-        `apply-chain-conflict: run ${parent?.id} is applied; dlg undo ${parent?.id} before dlg apply ${meta.id}`,
-      );
-    }
-    if (!incremental) throw new Error('run ' + meta.id + ' has no incremental patch to apply');
-    return { file: incremental, kind: 'incremental' };
-  }
-  if (!cumulative) throw new Error('run ' + meta.id + ' has no patch to apply');
-  return { file: cumulative, kind: 'cumulative' };
-}
-
-export function applyRun(id: string, config?: DelegatorConfig): Envelope {
-  const meta = store.readMeta(id);
-  const env = store.readEnvelope(id);
-  if (!env) throw new Error('run ' + id + ' has no envelope yet');
-  const chosen = selectChainPatch(meta, env.changes.patchFile, env.changes.incrementalPatchFile);
-  if (env.changes.applied) throw new Error('run ' + id + ' is already applied');
-  if (fs.readFileSync(chosen.file, 'utf8').trim()) {
-    if (meta.baseCommit === 'no-git') applyWorkspacePatch(meta.request.cwd, chosen.file);
-    else applyPatch(meta.request.cwd, chosen.file);
-  }
-  env.changes.appliedPatchKind = chosen.kind;
-  env.changes.applied = true;
-  store.writeEnvelope(id, env);
-  if (meta.worktree && meta.baseCommit !== 'no-git' && !store.keepContinuationWorktree(meta, config)) {
-    removeWorktree(meta.request.cwd, meta.worktree);
-    store.removeSessionConfig(meta);
-    const rootId = meta.rootRunId ?? meta.id;
-    try {
-      store.updateMeta(rootId, {
-        checkout: {
-          kind: 'reclaimed',
-          rootRunId: rootId,
-          reclaimedAt: new Date().toISOString(),
-          reason: 'applied',
-          freedBytes: 0,
-        },
-      });
-    } catch {}
-  }
-  if (config) store.autoGcIfDue(config);
-  return env;
-}
-
-function findAppliedDescendants(id: string): string[] {
-  const descendantIds = new Set([id]);
-  const appliedDescendants: string[] = [];
-  for (const member of store.runChain(id)) {
-    if (!member.parentRunId || !descendantIds.has(member.parentRunId)) continue;
-    descendantIds.add(member.id);
-    if (store.readEnvelope(member.id)?.changes.applied) appliedDescendants.push(member.id);
-  }
-  return appliedDescendants;
-}
-
-export function undoRun(id: string): Envelope {
-  const meta = store.readMeta(id);
-  const env = store.readEnvelope(id);
-  if (!env) throw new Error('run ' + id + ' has no envelope yet');
-  if (!env.changes.applied) throw new Error('run ' + id + ' was not applied — nothing to undo');
-  const appliedDescendants = findAppliedDescendants(id);
-  if (appliedDescendants.length > 0) {
-    const order = appliedDescendants
-      .reverse()
-      .map((childId) => `dlg undo ${childId}`)
-      .join(', ');
-    throw new ContinueError(
-      'apply-chain-conflict',
-      `apply-chain-conflict: cannot undo run ${id}; first undo applied continuations in this order: ${order}`,
-    );
-  }
-  if (!env.changes.patchFile) throw new Error('run ' + id + ' has no patch on record to reverse');
-  const patchFile =
-    env.changes.appliedPatchKind === 'incremental' ? env.changes.incrementalPatchFile : env.changes.patchFile;
-  if (!patchFile) throw new Error('run ' + id + ' has no applied patch on record to reverse');
-  try {
-    if (fs.readFileSync(patchFile, 'utf8').trim()) {
-      if (meta.baseCommit === 'no-git') reverseApplyWorkspacePatch(meta.request.cwd, patchFile);
-      else reverseApplyPatch(meta.request.cwd, patchFile);
-    }
-  } catch (e) {
-    throw new Error(
-      'could not cleanly reverse run ' +
-        id +
-        ' — the tree likely changed since it was applied; nothing was modified. ' +
-        'Resolve by hand if needed (patch: ' +
-        env.changes.patchFile +
-        '). ' +
-        String(e instanceof Error ? e.message : e),
-    );
-  }
-  env.changes.applied = false;
-  store.writeEnvelope(id, env);
+export function finalize(
+  id: string,
+  status: Envelope['status'],
+  workerId: string,
+  model: string | undefined,
+  runtime: Envelope['runtime'],
+  x: FinalizeExtras,
+): Envelope {
+  const ports = x.ports ?? getRuntimePorts();
+  const env = writeEnvelopeOnly(id, status, workerId, model, runtime, x);
+  store.journalAppend(env, store.currentProjectKey(), ports);
   return env;
 }

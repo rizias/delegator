@@ -2,6 +2,42 @@ import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
 import { createHash } from 'node:crypto';
+import { isFsErrorCode, type FsPort } from './ports.js';
+import type { ProjectKey, RunId } from './types.js';
+
+function isSafePathSegment(value: string): boolean {
+  return (
+    value.length > 0 &&
+    value !== '.' &&
+    value !== '..' &&
+    !value.includes('..') &&
+    !value.includes('/') &&
+    !value.includes('\\') &&
+    value === path.basename(value)
+  );
+}
+
+export function isRunId(value: string): value is RunId {
+  return isSafePathSegment(value);
+}
+
+export function parseRunId(value: string): RunId {
+  if (!isRunId(value)) {
+    throw new Error(`invalid run id: ${JSON.stringify(value)}`);
+  }
+  return value;
+}
+
+export function isProjectKey(value: string): value is ProjectKey {
+  return isSafePathSegment(value);
+}
+
+export function parseProjectKey(value: string): ProjectKey {
+  if (!isProjectKey(value)) {
+    throw new Error(`invalid project key: ${JSON.stringify(value)}`);
+  }
+  return value;
+}
 
 export function configHome(): string {
   return process.env.DELEGATOR_HOME ?? path.join(os.homedir(), '.delegator');
@@ -18,7 +54,7 @@ export const runsRoot = (): string => path.join(configHome(), 'runs');
 
 export const projectConfigPath = (cwd: string): string => path.join(cwd, '.delegator.yaml');
 
-export function projectKey(repo: string): string {
+export function projectKey(repo: string): ProjectKey {
   const resolved = path.resolve(repo);
   const hashInput = process.platform === 'win32' ? resolved.toLowerCase() : resolved;
   const hash = createHash('sha1').update(hashInput).digest('hex').slice(0, 8);
@@ -29,7 +65,7 @@ export function projectKey(repo: string): string {
       .replace(/^-+|-+$/g, '')
       .slice(0, 32)
       .replace(/[-.]+$/g, '') || 'project';
-  return `${base}-${hash}`;
+  return parseProjectKey(`${base}-${hash}`);
 }
 
 const projectDir = (repo: string): string => path.join(projectsRoot(), projectKey(repo));
@@ -42,21 +78,24 @@ export function ensureDir(p: string): void {
   fs.mkdirSync(p, { recursive: true });
 }
 
-export function dirSizeBytes(dir: string): number {
+export function dirSizeBytes(dir: string, fsPort: Pick<FsPort, 'readdirSync' | 'lstatSync'> = fs): number {
   let total = 0;
   let entries: fs.Dirent[];
   try {
-    entries = fs.readdirSync(dir, { withFileTypes: true });
-  } catch {
-    return 0;
+    entries = fsPort.readdirSync(dir, { withFileTypes: true });
+  } catch (err) {
+    if (isFsErrorCode(err, 'ENOENT', 'ENOTDIR', 'EACCES', 'EPERM')) return 0;
+    throw err;
   }
   for (const e of entries) {
     if (e.isSymbolicLink()) continue;
     const p = path.join(dir, e.name);
     try {
-      if (e.isDirectory()) total += dirSizeBytes(p);
-      else total += fs.lstatSync(p).size;
-    } catch {}
+      if (e.isDirectory()) total += dirSizeBytes(p, fsPort);
+      else total += fsPort.lstatSync(p).size;
+    } catch (err) {
+      if (!isFsErrorCode(err, 'ENOENT', 'ENOTDIR', 'EACCES', 'EPERM')) throw err;
+    }
   }
   return total;
 }

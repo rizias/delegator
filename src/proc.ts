@@ -2,6 +2,7 @@ import { spawnSync, spawn } from 'node:child_process';
 import { accessSync, constants, existsSync, readFileSync, statSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { createInterface } from 'node:readline';
+import { isFsErrorCode } from './ports.js';
 import type { SpawnSpec } from './types.js';
 
 const binaryCache = new Map<string, string | null>();
@@ -17,8 +18,9 @@ export function resolveBinary(name: string): string | null {
         if (process.platform !== 'win32') accessSync(name, constants.X_OK);
         resolved = process.platform === 'win32' ? preferExecutableSibling(name) : name;
       }
-    } catch {
-      return null;
+    } catch (err) {
+      if (isFsErrorCode(err, 'ENOENT', 'ENOTDIR', 'EACCES', 'EPERM')) return null;
+      throw err;
     }
     binaryCache.set(name, resolved);
     return resolved;
@@ -175,38 +177,60 @@ export function spawnStreaming(
   return proc;
 }
 
-function isZombie(pid: number): boolean {
-  if (process.platform === 'linux') {
+export interface ProcessPort {
+  readonly platform: NodeJS.Platform;
+  kill(pid: number, signal?: NodeJS.Signals | number): unknown;
+  spawnSync(
+    command: string,
+    args?: readonly string[],
+    options?: Parameters<typeof spawnSync>[2],
+  ): { status: number | null; stdout: string | Buffer | null; stderr?: string | Buffer | null; error?: Error };
+  readFileSync(file: string, encoding: BufferEncoding): string;
+}
+
+export const defaultProcessPort: ProcessPort = {
+  get platform(): NodeJS.Platform {
+    return process.platform;
+  },
+  kill: (pid, signal) => process.kill(pid, signal),
+  spawnSync: (command, args, options) => spawnSync(command, args, options),
+  readFileSync: (file, encoding) => readFileSync(file, encoding),
+};
+
+function isZombie(pid: number, proc: ProcessPort): boolean {
+  if (proc.platform === 'linux') {
     try {
-      const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+      const stat = proc.readFileSync(`/proc/${pid}/stat`, 'utf8');
       return stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3) === 'Z';
-    } catch {
-      return false;
+    } catch (err) {
+      if (isFsErrorCode(err, 'ENOENT', 'EACCES', 'EPERM', 'ESRCH') || err instanceof Error) return false;
+      throw err;
     }
   }
-  if (process.platform === 'darwin') {
+  if (proc.platform === 'darwin') {
     try {
-      const result = spawnSync('/bin/ps', ['-p', String(pid), '-o', 'state='], {
+      const result = proc.spawnSync('/bin/ps', ['-p', String(pid), '-o', 'state='], {
         encoding: 'utf8',
         windowsHide: true,
         shell: false,
       });
       if (result.status !== 0 || result.error || typeof result.stdout !== 'string') return false;
       return /^Z[+<>AELNSsVWX]*$/.test(result.stdout.trim());
-    } catch {
-      return false;
+    } catch (err) {
+      if (isFsErrorCode(err, 'ENOENT', 'EACCES', 'EPERM') || err instanceof Error) return false;
+      throw err;
     }
   }
   return false;
 }
 
-export function processAlive(pid: number): boolean {
+export function processAlive(pid: number, proc: ProcessPort = defaultProcessPort): boolean {
   try {
-    process.kill(pid, 0);
-    return !isZombie(pid);
+    proc.kill(pid, 0);
   } catch (e) {
-    return (e as NodeJS.ErrnoException).code === 'EPERM';
+    return isFsErrorCode(e, 'EPERM');
   }
+  return !isZombie(pid, proc);
 }
 
 export async function killTree(pid: number): Promise<{ terminated: boolean }> {

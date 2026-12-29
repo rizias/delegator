@@ -1,17 +1,13 @@
-import { afterEach, test } from 'vitest';
+import { test } from 'vitest';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
 import { createAtomicRecordFaultFs, makeEnvelope, makeRunMeta } from './helpers/batch-c.ts';
-import { resetRuntimePorts, setRuntimePorts } from './helpers/ports.ts';
+import { createRuntimePorts } from './helpers/ports.ts';
+import { makeTempDir } from './helpers/git.ts';
 
 const store = await import('../src/runstore.ts');
 
-afterEach(resetRuntimePorts);
-
 test('meta readers see complete records during overlapping publications', () => {
-  process.env.DELEGATOR_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-record-publish-'));
+  process.env.DELEGATOR_HOME = makeTempDir('dlg-record-publish-');
   const meta = store.createRun(
     makeRunMeta({
       id: 'dlg_atomic',
@@ -24,7 +20,7 @@ test('meta readers see complete records during overlapping publications', () => 
   );
   const previous = store.readMeta(meta.id);
   const state = { interrupted: false, interleaved: false };
-  setRuntimePorts({
+  const ports = createRuntimePorts({
     fs: createAtomicRecordFaultFs({
       record: 'meta',
       readCurrent: () => store.readMeta(meta.id),
@@ -35,15 +31,14 @@ test('meta readers see complete records during overlapping publications', () => 
       state,
     }),
   });
-  store.updateMeta(meta.id, { model: 'outer' });
-  resetRuntimePorts();
+  store.updateMeta(meta.id, { model: 'outer' }, ports);
   assert.equal(state.interrupted, true);
   assert.equal(state.interleaved, true);
   assert.equal(store.readMeta(meta.id).model, 'outer');
 });
 
 test('envelope readers see complete records during overlapping publications', () => {
-  process.env.DELEGATOR_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-record-publish-'));
+  process.env.DELEGATOR_HOME = makeTempDir('dlg-record-publish-');
   const meta = store.createRun(
     makeRunMeta({
       id: 'dlg_atomic',
@@ -63,7 +58,7 @@ test('envelope readers see complete records during overlapping publications', ()
   store.writeEnvelope(meta.id, envelope);
   const previous = store.readEnvelope(meta.id);
   const state = { interrupted: false, interleaved: false };
-  setRuntimePorts({
+  const ports = createRuntimePorts({
     fs: createAtomicRecordFaultFs({
       record: 'envelope',
       readCurrent: () => store.readEnvelope(meta.id),
@@ -74,8 +69,7 @@ test('envelope readers see complete records during overlapping publications', ()
       state,
     }),
   });
-  store.writeEnvelope(meta.id, { ...envelope, summary: 'outer' });
-  resetRuntimePorts();
+  store.writeEnvelope(meta.id, { ...envelope, summary: 'outer' }, ports);
   assert.equal(state.interrupted, true);
   assert.equal(state.interleaved, true);
   const finalEnv = store.readEnvelope(meta.id);

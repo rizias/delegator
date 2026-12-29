@@ -2,7 +2,6 @@ import { afterEach, test, vi } from 'vitest';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import os from 'node:os';
 import type { DelegatorConfig, WorkerEvent } from '../src/types.ts';
 import {
   assertFileDoesNotMatchIfExists,
@@ -13,9 +12,9 @@ import {
   makeFailingCopyFile,
   mustExist,
 } from './helpers/batch-a.ts';
-import { gitExec } from './helpers/git.ts';
+import { gitExec, makeTempDir } from './helpers/git.ts';
 
-process.env.DELEGATOR_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-deps-copy-home-'));
+process.env.DELEGATOR_HOME = makeTempDir('dlg-deps-copy-home-');
 const { copyNodeModules, depsPathspec } = await import('../src/deps.ts');
 const { createWorktree, removeWorktree } = await import('../src/worktree.ts');
 const { executeRun } = await import('../src/runner.ts');
@@ -37,7 +36,7 @@ function write(file: string, content = "module.exports = 'ok';\n"): void {
 }
 
 function makeRepo(): string {
-  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-deps-copy-repo-'));
+  const repo = makeTempDir('dlg-deps-copy-repo-');
   gitExec(repo, 'init', '-q');
   gitExec(repo, 'config', 'user.email', 'test@example.com');
   gitExec(repo, 'config', 'user.name', 'test');
@@ -131,7 +130,7 @@ test('repository dependency links resolve to committed workspace sources inside 
 
 test('external dependency directory links keep their original link text and are reported', async () => {
   const { repo, dir, dest } = fixture();
-  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-deps-outside-'));
+  const outside = makeTempDir('dlg-deps-outside-');
   write(path.join(outside, 'index.js'));
   const sourceLink = path.join(repo, 'node_modules', 'external');
   createExternalDirLink(outside, sourceLink);
@@ -146,7 +145,7 @@ test('external dependency directory links keep their original link text and are 
 
 test('a linked source node_modules is materialized and its internal links target the copy', async () => {
   const repo = makeRepo();
-  const realRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-deps-real-root-'));
+  const realRoot = makeTempDir('dlg-deps-real-root-');
   write(path.join(realRoot, '.store', 'a', 'index.js'));
   createDirectoryLink(path.join(realRoot, '.store', 'a'), path.join(realRoot, 'a'));
   createDirectoryLink(realRoot, path.join(repo, 'node_modules'));
@@ -203,7 +202,7 @@ test('executeRun loads copied deps, excludes them from its patch, and reports ex
   const repo = makeRepo();
   const source = path.join(repo, 'node_modules', 'pkg', 'index.js');
   write(source);
-  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-deps-run-outside-'));
+  const outside = makeTempDir('dlg-deps-run-outside-');
   write(path.join(outside, 'index.js'));
   createExternalDirLink(outside, path.join(repo, 'node_modules', 'external'));
   assert.equal(fs.existsSync(path.join(repo, '.gitignore')), false);
