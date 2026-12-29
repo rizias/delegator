@@ -1,32 +1,42 @@
 import { spawnSync, spawn } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { accessSync, constants, existsSync, readFileSync, statSync } from 'node:fs';
+import { isAbsolute } from 'node:path';
 import { createInterface } from 'node:readline';
 import type { SpawnSpec } from './types.js';
 
-// Cache of resolved binary paths (name → absolute path or null)
 const binaryCache = new Map<string, string | null>();
+
+// A grandchild that outlives the worker can hold the inherited pipes open indefinitely.
+const EXIT_DRAIN_MS = 3000;
 
 export function resolveBinary(name: string): string | null {
   if (binaryCache.has(name)) return binaryCache.get(name)!;
+  if (isAbsolute(name)) {
+    let resolved: string | null = null;
+    try {
+      if (statSync(name).isFile()) {
+        if (process.platform !== 'win32') accessSync(name, constants.X_OK);
+        resolved = process.platform === 'win32' ? preferExecutableSibling(name) : name;
+      }
+    } catch { return null; }
+    binaryCache.set(name, resolved);
+    return resolved;
+  }
   const cmd = process.platform === 'win32' ? 'where' : 'which';
   const result = spawnSync(cmd, [name], { encoding: 'utf8', windowsHide: true });
   const lines = result.status === 0
     ? result.stdout.split(/\r?\n/).map(l => l.trim()).filter(l => l.length > 0)
     : [];
-  // On Windows `where` may list an extensionless shim first (a bash script the
-  // OS cannot spawn) - prefer real executables.
+  // Windows cannot execute an extensionless shell shim returned before a runnable binary by 'where'.
   const trimmed = process.platform === 'win32'
-    ? (lines.find(l => /\.exe$/i.test(l)) ?? lines.find(l => /\.(cmd|bat)$/i.test(l)) ?? lines[0] ?? null)
+    ? (lines.find(l => /\.(exe|com|cmd|bat)$/i.test(l)) ?? lines[0] ?? null)
     : (lines[0] ?? null);
   const resolved = process.platform === 'win32' ? preferExecutableSibling(trimmed) : trimmed;
   binaryCache.set(name, resolved);
   return resolved;
 }
 
-/** A PowerShell-only shim (e.g. `codex.ps1`) cannot be spawned directly on Windows — Node returns
- *  `spawn EPERM`. npm installs a runnable `.cmd` alongside the `.ps1`; prefer that (cmd.exe runs it).
- *  Returns the input unchanged when it isn't a `.ps1` or no runnable sibling exists (spawnStreaming
- *  then falls back to invoking PowerShell). Exported for testing. */
+// Node cannot spawn a PowerShell shim on Windows; use its runnable npm sibling when available.
 export function preferExecutableSibling(resolved: string | null): string | null {
   if (!resolved || !/\.ps1$/i.test(resolved)) return resolved;
   for (const ext of ['.cmd', '.bat', '.exe']) {
@@ -42,16 +52,10 @@ export interface SpawnedProc {
   killed: boolean;
 }
 
-// Host env var NAMES that look like a credential — stripped before a worker is spawned.
 const CREDENTIAL_ENV =
   /API[_-]?KEY|ACCESS[_-]?KEY|PRIVATE[_-]?KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL|_KEY$|_PAT$/i;
 
-/** The worker's environment: the host env MINUS credential-looking vars, then the worker's own
- *  spec.env layered back on. An untrusted worker therefore cannot read OTHER providers' API keys
- *  or host secrets (ARCHITECTURE: a worker gets only its own provider's credential), while PATH /
- *  HOME / system / CLI-config vars stay so the worker CLI still finds its own auth and runs. Its
- *  own provider key + equipment arrive via spec.env. (A stricter positive allowlist is a follow-up;
- *  a denylist avoids breaking worker auth by accidentally dropping a var the CLI needs.) */
+// Drop unrelated credentials without hiding the worker CLI's own login configuration.
 export function workerEnv(
   specEnv?: Record<string, string>,
   preserveEnv?: string[],
@@ -60,17 +64,12 @@ export function workerEnv(
   const keep = preserveEnv ?? [];
   const out: NodeJS.ProcessEnv = {};
   for (const [k, v] of Object.entries(process.env)) {
-    // Strip credential-looking host vars — UNLESS the spawning runtime owns this namespace
-    // (subscription auth, e.g. claude's ANTHROPIC*/CLAUDE* login token). Those are this
-    // worker's own credential; stripping them broke native Claude subscription with a 401.
+    // The runtime's own subscription credentials must survive the general credential denylist.
     if (CREDENTIAL_ENV.test(k) && !keep.some((p) => k.startsWith(p))) continue;
     out[k] = v;
   }
   const merged: NodeJS.ProcessEnv = { ...out, ...specEnv };
-  // Removals win over inherited host env AND spec.env (see SpawnSpec.clearEnv). Windows env names are
-  // case-insensitive — the CLI honours a mixed-case `Anthropic_Base_Url`, but the spread above yields a
-  // case-SENSITIVE object, so a case-exact delete would miss it and the leak would survive. Match
-  // case-insensitively on win32; POSIX names are case-sensitive, so delete exactly there.
+  // Windows environment names are case-insensitive, but JavaScript object keys are not.
   if (process.platform === 'win32') {
     for (const name of clearEnv ?? []) {
       const lower = name.toLowerCase();
@@ -93,9 +92,7 @@ export function spawnStreaming(
 ): SpawnedProc {
   const env = workerEnv(spec.env, spec.preserveEnv, spec.clearEnv);
 
-  // Resolve the binary to an absolute path so we can detect .cmd/.bat shims on Windows.
-  // On Windows, npm-installed CLI tools (claude, codex) are .cmd wrappers. We cannot spawn
-  // a .cmd file with shell:false reliably when forwarding args, so we invoke cmd.exe directly.
+  // Windows .cmd and .bat shims need cmd.exe when arguments are forwarded without a shell.
   let command = spec.command;
   let args = spec.args;
   let useShell = false;
@@ -106,21 +103,16 @@ export function spawnStreaming(
   if (process.platform === 'win32' && resolved !== null) {
     const lower = resolved.toLowerCase();
     if (lower.endsWith('.cmd') || lower.endsWith('.bat')) {
-      // Invoke via cmd.exe /d /s /c so arg quoting is handled by Windows natively.
-      // This is the standard path for npm .cmd shims (claude.cmd, codex.cmd).
       command = process.env.ComSpec ?? 'cmd.exe';
       args = ['/d', '/s', '/c', resolved, ...spec.args];
       useShell = false;
-      // Do NOT set windowsVerbatimArguments — we want Node to quote args normally.
+      // Let Node quote forwarded arguments rather than treating them as already quoted.
     } else if (lower.endsWith('.ps1')) {
-      // A PowerShell-only shim (resolveBinary found no runnable .cmd/.exe sibling). Node cannot
-      // spawn a .ps1 directly (EPERM — on Windows, codex may install only as codex.ps1),
-      // so run it through Windows PowerShell, which is always present.
+      // A .ps1-only installation needs PowerShell because Node cannot execute the script directly.
       command = 'powershell.exe';
       args = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', resolved, ...spec.args];
       useShell = false;
     } else {
-      // Direct executable (e.g. git.exe)
       command = resolved;
     }
   } else if (resolved !== null) {
@@ -138,12 +130,8 @@ export function spawnStreaming(
   });
 
   if (spec.stdinData !== undefined && child.stdin) {
-    // Feeding the brief is best-effort. A worker that ignores stdin, reads only part of it, or exits
-    // early closes the read end while we are still writing — the async write then emits EPIPE on the
-    // stdin stream. With no handler Node escalates that to an uncaughtException and kills the run
-    // (races on macOS/Linux; Windows pipes mask it). Swallow it: a closed stdin is the worker's
-    // choice, not our failure — its real outcome is judged by exit code + output.
-    child.stdin.on('error', () => { /* EPIPE / ECONNRESET: worker closed stdin early — ignore */ });
+    // A worker may close stdin early; its pipe error must not crash the orchestrator.
+    child.stdin.on('error', () => {  });
     child.stdin.write(spec.stdinData);
     child.stdin.end();
   }
@@ -164,9 +152,16 @@ export function spawnStreaming(
         reject(err);
       });
 
-      // Resolve on 'close' (not 'exit') so all stream data is flushed.
+      // 'close' waits for stream buffers to drain; 'exit' can lose the final output.
       child.on('close', (exitCode, signal) => {
         resolve({ exitCode, signal });
+      });
+      child.on('exit', (exitCode, signal) => {
+        setTimeout(() => {
+          child.stdout?.destroy();
+          child.stderr?.destroy();
+          resolve({ exitCode, signal });
+        }, EXIT_DRAIN_MS).unref();
       });
     },
   );
@@ -222,19 +217,17 @@ export function processAlive(pid: number): boolean {
 
 export async function killTree(pid: number): Promise<{ terminated: boolean }> {
   if (process.platform === 'win32') {
-    // Graceful first, then forced
     spawnSync('taskkill', ['/PID', String(pid), '/T'], { encoding: 'utf8', windowsHide: true });
     await new Promise<void>((r) => setTimeout(r, 3000));
     spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { encoding: 'utf8', windowsHide: true });
   } else {
-    // POSIX: kill the entire process group (requires detached:true on spawn)
     const tryKill = (sig: NodeJS.Signals): void => {
       try {
         process.kill(-pid, sig);
       } catch (e) {
         const err = e as NodeJS.ErrnoException;
         if (err.code !== 'ESRCH') {
-          // If process group kill fails (e.g. not a group leader), fall back to single PID
+          // A process that is not a group leader still needs its own PID terminated.
           try {
             process.kill(pid, sig);
           } catch (e2) {

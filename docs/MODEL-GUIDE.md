@@ -2,7 +2,7 @@
 
 These are **priors, not measurements** — informed starting assumptions you calibrate with
 `dlg gain --history` and your own outcomes. Model lineups shift fast; recheck quarterly. delegator
-ships **no built-in model assignments**: every worker is a handle *you* declared in
+ships **no built-in model assignments**: every worker is a handle or named profile *you* declared in
 `~/.delegator/providers.yaml`, so read the names below as *examples* — yours depend on your config —
 and map them to your own handles.
 
@@ -17,12 +17,21 @@ dispatches, bounds, isolates, and verifies. Two ways to choose:
   (e.g. `zai/glm-5.2`, `openai-codex/gpt-6.1-sol`, `pi/openai-codex/gpt-6.1-sol`, `anthropic/claude-sonnet-5-5`). This is
   the primary path.
 - **Per-model `fallback:`** — a model can declare `fallback: <handle>` (or a list). If the primary
-  can't run (missing key, binary absent, disabled, out of scope for this project) the core transparently
-  advances down the chain. Recent failures do **not** count: a worker that just failed is marked, not
-  benched, and still runs when you ask for it. `defaults.model` is the worker a bare `dlg run` uses.
+  fails with a provider-class error, the core can advance to another available candidate.
+  An explicitly selected disabled, restricted, or unconfigured head fails configuration checks.
+  Recent failures only annotate a worker; they do not prevent it from running.
+  `defaults.model` is the worker a bare `dlg run` uses.
+
+Named `workers:` profiles inherit their provider/model's limits, tools, fallback, and other defaults;
+explicit profile values win. Select a profile with `-w <name>` like a handle.
 
 `dlg plan -w <handle>` and `dlg route -w <handle>` show the resolved chain, availability, and skip
 reasons **without launching a worker** — use them before committing a real run.
+
+`dlg continue <runId> --task "follow-up"` keeps the actual worker and model, with no fallback.
+It supports saved codex, grok, claude, and opencode sessions in Git worktrees. Unsupported run modes
+return `continue-unsupported`; an active chain returns `continue-locked`. Undo applied descendants
+before their parent. Unapplied descendants do not block undo.
 
 You still choose by **task shape**. The classes below are guidance for *which kind of worker fits* —
 not config you must create:
@@ -51,8 +60,8 @@ Apply in order; first match wins.
 2. **Trivial one-off** (one read, a one-line edit, a single command)? → do it yourself; delegation
    overhead exceeds the task.
 3. **Needs your session context** (depends on the conversation, on decisions written nowhere)? → do it
-   yourself, or a native subagent that inherits your harness. Workers start cold — they only know the
-   repo + the brief.
+   yourself, or put the missing context into the brief. A new `dlg run` knows the repo and brief,
+   not the host conversation. For follow-up work in an existing worker's context, use `dlg continue`.
 4. **Mechanical and fully specifiable?** → a fast mechanical handle from the right pool. Write the
    spec once, precisely.
 5. **Standard implementation from a clean brief?** → a mid handle, `policy: review`, with verification
@@ -67,28 +76,23 @@ Apply in order; first match wins.
 
 ### 2.1 Fan-out discipline
 
-Parallel workers are a power tool with a documented failure mode: **over-orchestration**. Real case
-(2026-06, frontier $200 plan): a routine documentation task spawned ~40 subagents and burned ~half of
-a 5-hour usage window. One standard worker with a good brief would have done it.
+Keep parallelism proportional to independent work; extra workers consume extra usage.
 
 - Default concurrency is 2–3 runs. Raise only after `gain --history` shows a batch actually paying off.
 - Fan out only over *genuinely independent* units (separate modules/files, no shared decisions).
   Sequential work — read, then synthesize, then write — is ONE worker, not a pipeline of swarms.
 - Bound the batch before launching: N runs × budget each, stated out loud. A batch is an orchestration
   decision, not a default.
-- Orchestration depth is one by default: workers should not spawn workers. The Claude runtime descriptor
-  excludes its `Task` tool; other runtimes have no equivalent core-wide restriction. Anything deeper
-  reinvents the runaway loop with extra steps.
+- Workers should not spawn workers. The packaged claude descriptor excludes `Task`, and grok excludes
+  `Agent`. Other runtimes do not share a core-wide subagent restriction.
 - "50 agents built a startup overnight" is marketing until proven on your own `runs.jsonl`. Default to
   skepticism; let telemetry promote parallelism.
 
-### 2.2 Mechanical-worker discipline (from real-world feedback, 2026-06)
-
-A user who ran mechanical workers on a real Java repo distilled rules we adopt verbatim:
+### 2.2 Mechanical-worker discipline
 
 - **No large integration tasks** for mechanical workers — pure state classes, DTOs, tests, simple hooks,
   mechanics only.
-- **Smallest compilable patch first**; grow by follow-up runs, not by bigger briefs.
+- **Smallest compilable patch first**; extend a saved worker session with `dlg continue` for follow-up work.
 - **Fewer files, less freedom**: exact file list in Scope, everything else in Forbidden.
 - **Wiring and hard parts** go to a strong worker or stay with the orchestrator.
 - **No exploration budgets**: give paths in the brief; Claude runtime workers have the `Task` tool disabled.
@@ -107,12 +111,8 @@ When a task is open-ended with no test/oracle (design decisions, reviews, analys
 `dlg council -w m1,m2,m3 -m "<task>"` is best used with 2–4 strong, different-family models in parallel;
 the code requires at least two distinct handles, warns on same-family choices, and has no upper limit. It
 returns every answer plus a synthesis `bundle`; the orchestrator writes the final (or a headless caller
-passes `--aggregate <model>`). In practice it beats the strongest single model on judgment tasks but
-LOSES on short-form writing (synthesis bloats tight prose), at ~4x the worker-pool tokens. Diversity
-comes from different families — self-ensembling ONE model (repeat sampling, with or without a
-temperature dial, prompt or aggregation tricks) showed no judge-distinguishable gain over a single
-call in measured evals (2026-07-03); a weak member drags the aggregate down. Not for mechanical
-coding — that is one worker. Full envelope: [USAGE.md](USAGE.md).
+passes `--aggregate <model>`). Each member uses its own budget and usage. Prefer one worker for a
+bounded mechanical task. Full envelope: [USAGE.md](USAGE.md).
 
 ## 3. The pool rule — shared vs separate pools
 
@@ -121,19 +121,21 @@ subscription as the orchestrator shares its usage window, so delegating to it do
 orchestrator's limit — the work just moves inside the same pool. A worker on a *different* subscription
 is a separate pool and genuinely buys back the orchestrator's own window.
 
+For native subscription examples using the same CLI login:
+
 - Orchestrator = **Claude** → `anthropic/*` (claude) workers **share** Claude's pool (no relief);
   Codex, GLM, MiMo, OpenCode are **separate** pools → delegate volume there.
 - Orchestrator = **Codex** → it flips: `anthropic/*` workers become the separate pool that offloads
   Codex.
 
-Claude Code and Codex both use **OAuth subscription logins** (website login, no key in `secrets.yaml`): a native
+Native Claude Code and Codex subscription workers use their CLI's own login: a native
 `anthropic/claude-sonnet-5-5` worker rides your installed `claude` CLI's subscription exactly the way an
 `openai-codex/*` worker rides your ChatGPT/Codex login. Only API-key providers (GLM, MiMo, DeepSeek,
-NVIDIA, local) read a key from `secrets.yaml`.
+NVIDIA, local) read a key from `secrets.yaml`. A configured launcher can use another provider or
+account; the billed account, not the runtime name, determines whether its pool is shared.
 
-So use native Claude workers for Sonnet-quality standard work **only when Claude is NOT the
-orchestrator** (otherwise it's the same pool); for volume under a Claude orchestrator, prefer
-Codex / GLM / MiMo. As a capability ladder: haiku ≈ mechanical, sonnet ≈ standard
+Native workers sharing the host's login give no usage-window relief; choose another configured
+pool for volume. As a capability ladder: haiku ≈ mechanical, sonnet ≈ standard
 engineering/docs/test interpretation, opus/Fable stays the orchestrator.
 
 ## 4. Worker priors (examples — map to your own handles)
@@ -155,18 +157,14 @@ config; calibrate with `gain`.
   when sol visibly struggles, at five times sol's price. Climb one rung at a time — the top rung costs several times the bottom one and
   buys nothing on work a lower rung already finishes. A different vendor's distinct failure modes are
   the whole point of keeping Codex for second opinions. **Note:** the `codex` runtime speaks only the OpenAI
-  Responses API — it runs only OpenAI/Codex models; a Chat-Completions-only vendor (z.ai/GLM, MiMo
+  Responses API; a Chat-Completions-only vendor (z.ai/GLM, MiMo
   over OpenAI, …) cannot be routed through `codex`, so reach those via the `claude` or `api` runtime.
 - **Native Claude (`anthropic/claude-haiku-4-5`, `anthropic/claude-sonnet-5-5`, `anthropic/claude-opus-5-5`)** — no API key;
   they authenticate through your installed `claude` CLI subscription. Subject to the pool rule above.
 - **Grok (`grok/grok-4.7`)** — runs the `grok` CLI on that CLI's own grok.com login; no API key is
-  stored, and it is a separate usage pool from both Claude and Codex. 500k context;
-  reasoning effort `low|medium|high` (default `high`). Measured strength so far: **review and
-  analysis** — on one real cross-model review in this project it produced the decisive finding at
-  roughly a third of the tokens of the strongest Codex model. It has also completed a real two-file
-  documentation edit through delegator with build and tests green; on *source-code* changes it is still
-  unmeasured. Note its stream reports no tool events — a grok run's progress shows the worker's own
-  narration, never the actions it took.
+  stored. The example config declares 500k context; the runtime accepts reasoning effort
+  `low|medium|high` (default `high`). Delegator shows its narration rather than a structured
+  tool-action log.
 
 Reasoning effort is set per worker by its runtime's own level names (e.g. claude
 `low|medium|high|xhigh|max|ultracode`, codex `minimal|low|medium|high|xhigh`) via `reasoningEffort:` on the model, or
@@ -177,11 +175,4 @@ overridden per run with `--effort`. See [CONFIG.md](CONFIG.md) for the per-runti
 1. Every run logs worker, status, duration, tokens, and verification outcome (`~/.delegator/runs.jsonl`).
 2. Periodically: `dlg gain --history` — look for workers with high `partial`/`failed` rates on a kind
    of task.
-3. Adjust your defaults and `fallback:` chains accordingly; note the change and date below.
-
-## Changelog
-
-- 2026-06-19 — rewritten for the shipped model: handle + per-model `fallback` routing,
-  `trust` removed, per-runtime reasoning-effort levels. The old "tiers" framing is retired (a `tiers:`
-  block remains supported as optional legacy).
-- 2026-06-12 — initial priors (no run data yet).
+3. Adjust your defaults and `fallback:` chains from those outcomes.

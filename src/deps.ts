@@ -1,6 +1,14 @@
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import type { DepsMode } from './types.js';
+
+const DEFAULT_COPY_CONCURRENCY = 16;
+
+export type DepsProvisionResult =
+  | { readonly kind: 'skipped' }
+  | { readonly kind: 'absent' }
+  | { readonly kind: 'copied'; readonly fileCount: number; readonly externalLinks: string[] };
 
 async function lstatIfExists(file: string): Promise<fs.Stats | undefined> {
   try {
@@ -16,14 +24,44 @@ function contains(root: string, target: string): boolean {
   return relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
 }
 
-export async function copyNodeModules(repo: string, worktree: string): Promise<{ copied: boolean; externalLinks: string[] }> {
+async function copyFilesBounded(
+  files: ReadonlyArray<{ from: string; to: string }>,
+  concurrency: number,
+): Promise<void> {
+  if (files.length === 0) return;
+  const limit = Math.max(1, Math.min(64, Math.floor(concurrency)));
+  let nextIndex = 0;
+  let firstError: unknown;
+  const worker = async (): Promise<void> => {
+    while (firstError === undefined) {
+      const idx = nextIndex++;
+      if (idx >= files.length) return;
+      const item = files[idx]!;
+      try {
+        await fs.promises.copyFile(item.from, item.to, fs.constants.COPYFILE_FICLONE);
+      } catch (err) {
+        if (firstError === undefined) firstError = err;
+        return;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, files.length) }, () => worker()));
+  if (firstError !== undefined) throw firstError;
+}
+
+async function copyNodeModulesInternal(
+  repo: string,
+  worktree: string,
+  options?: { concurrency?: number },
+): Promise<{ copied: boolean; externalLinks: string[]; fileCount: number }> {
   const repoRoot = path.resolve(repo);
   const src = path.resolve(repo, 'node_modules');
   const dest = path.resolve(worktree, 'node_modules');
   const sourceStat = await lstatIfExists(src);
-  if (!sourceStat || await lstatIfExists(dest)) return { copied: false, externalLinks: [] };
+  if (!sourceStat || await lstatIfExists(dest)) return { copied: false, externalLinks: [], fileCount: 0 };
   const sourceRoot = sourceStat.isSymbolicLink() ? fs.realpathSync(src) : src;
   const externalLinks: string[] = [];
+  const files: Array<{ from: string; to: string }> = [];
   const links: Array<{ source: string; dest: string }> = [];
 
   const walk = async (source: string, destination: string): Promise<void> => {
@@ -34,12 +72,14 @@ export async function copyNodeModules(repo: string, worktree: string): Promise<{
       const stat = await fs.promises.lstat(from);
       if (stat.isSymbolicLink()) links.push({ source: from, dest: to });
       else if (stat.isDirectory()) await walk(from, to);
-      else if (stat.isFile()) await fs.promises.copyFile(from, to);
+      else if (stat.isFile()) files.push({ from, to });
       else throw new Error('unsupported dependency entry: ' + from);
     }
   };
 
   await walk(sourceRoot, dest);
+  await copyFilesBounded(files, options?.concurrency ?? DEFAULT_COPY_CONCURRENCY);
+
   for (const link of links) {
     const original = fs.readlinkSync(link.source);
     let target = path.resolve(path.dirname(link.source), original);
@@ -61,7 +101,37 @@ export async function copyNodeModules(repo: string, worktree: string): Promise<{
     await fs.promises.symlink(newTarget, link.dest, directory ? process.platform === 'win32' ? 'junction' : 'dir' : 'file');
   }
   await fs.promises.writeFile(path.resolve(worktree, '..', 'deps-copied'), '');
-  return { copied: true, externalLinks };
+  return { copied: true, externalLinks, fileCount: files.length };
+}
+
+export async function copyNodeModules(
+  repo: string,
+  worktree: string,
+  options?: { concurrency?: number },
+): Promise<{ copied: boolean; externalLinks: string[] }> {
+  const res = await copyNodeModulesInternal(repo, worktree, options);
+  return { copied: res.copied, externalLinks: res.externalLinks };
+}
+
+export async function provisionNodeModules(opts: {
+  readonly repo: string;
+  readonly worktree: string;
+  readonly mode: DepsMode;
+  readonly copyConcurrency: number;
+}): Promise<DepsProvisionResult> {
+  switch (opts.mode) {
+    case 'none':
+      return { kind: 'skipped' };
+    case 'copy': {
+      const res = await copyNodeModulesInternal(opts.repo, opts.worktree, { concurrency: opts.copyConcurrency });
+      if (!res.copied) return { kind: 'absent' };
+      return { kind: 'copied', fileCount: res.fileCount, externalLinks: res.externalLinks };
+    }
+    default: {
+      const _exhaustive: never = opts.mode;
+      throw new Error(`unsupported deps mode: ${String(_exhaustive)}`);
+    }
+  }
 }
 
 export function depsPathspec(wt: string): string[] {

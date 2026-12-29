@@ -14,7 +14,8 @@ export const stateFilePath = (): string => path.join(configHome(), 'state.json')
 export const updateCheckPath = (): string => path.join(configHome(), 'update-check.json');
 export const runsJournalPath = (): string => path.join(configHome(), 'runs.jsonl');
 export const projectsRoot = (): string => path.join(configHome(), 'projects');
-// Legacy flat/grouped run root, kept only so old runs can still be read/cleaned.
+export const gcStatePath = (): string => path.join(configHome(), 'gc-state.json');
+// Existing receipts still need to resolve their recorded legacy run locations.
 export const runsRoot = (): string => path.join(configHome(), 'runs');
 
 export const projectConfigPath = (cwd: string): string => path.join(cwd, '.delegator.yaml');
@@ -31,8 +32,8 @@ export function projectKey(repo: string): string {
   return `${base}-${hash}`;
 }
 
-export const projectDir = (repo: string): string => path.join(projectsRoot(), projectKey(repo));
-export const projectRunDir = (repo: string, id: string): string => path.join(projectDir(repo), id);
+const projectDir = (repo: string): string => path.join(projectsRoot(), projectKey(repo));
+const projectRunDir = (repo: string, id: string): string => path.join(projectDir(repo), id);
 export const worktreeDir = (repo: string, id: string): string => path.join(projectRunDir(repo, id), 'worktree');
 export const workspaceDir = (repo: string, id: string): string => path.join(projectRunDir(repo, id), 'workspace');
 export const pristineDir = (repo: string, id: string): string => path.join(projectRunDir(repo, id), 'pristine');
@@ -41,7 +42,6 @@ export function ensureDir(p: string): void {
   fs.mkdirSync(p, { recursive: true });
 }
 
-/** Recursive on-disk size of a directory in bytes (best-effort; unreadable entries are skipped). */
 export function dirSizeBytes(dir: string): number {
   let total = 0;
   let entries: fs.Dirent[];
@@ -51,12 +51,12 @@ export function dirSizeBytes(dir: string): number {
     return 0;
   }
   for (const e of entries) {
+    if (e.isSymbolicLink()) continue;
     const p = path.join(dir, e.name);
     try {
       if (e.isDirectory()) total += dirSizeBytes(p);
-      else total += fs.statSync(p).size;
+      else total += fs.lstatSync(p).size;
     } catch {
-      // skip unreadable entry
     }
   }
   return total;

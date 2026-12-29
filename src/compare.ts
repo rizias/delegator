@@ -1,7 +1,3 @@
-// `dlg compare-runs`. Given several finished
-// runs of (usually) the same brief, lay them side by side from their envelopes — status,
-// verification, diff size, cost, and whether any two produced a byte-identical patch.
-// Pure: takes envelopes, returns a view. No spawning, no judging — the human picks.
 import type { Envelope } from './types.js';
 
 export interface RunCompareRow {
@@ -10,7 +6,7 @@ export interface RunCompareRow {
   workerId: string;
   model?: string;
   runtime: string;
-  build: string;          // passed | failed | skipped
+  build: string;
   test: string;
   lint: string;
   filesTouched: number;
@@ -25,8 +21,8 @@ export interface RunCompareRow {
 
 export interface ComparisonView {
   rows: RunCompareRow[];
-  completedRunIds: string[];          // status === 'completed' (clean, apply-ready)
-  identicalPatchGroups: string[][];   // groups (size > 1) whose patch bytes are identical
+  completedRunIds: string[];
+  identicalPatchGroups: string[][];
   fastestRunId?: string;
   fewestTokensRunId?: string;
 }
@@ -53,9 +49,7 @@ export function buildComparison(envelopes: Envelope[]): ComparisonView {
 
   const completedRunIds = rows.filter((r) => r.status === 'completed').map((r) => r.runId);
 
-  // Group runs by identical patch bytes (the SHA-256 the receipt records). A group of
-  // size > 1 means independent workers converged on the exact same patch — a strong
-  // signal in a tournament. Runs with no patch (no hash) never group.
+  // Missing hashes cannot establish identical patches and must not be grouped as converged work.
   const byHash = new Map<string, string[]>();
   for (const r of rows) {
     if (!r.patchSha256) continue;

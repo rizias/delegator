@@ -6,7 +6,7 @@
 
 <p align="center">
   <a href="https://www.npmjs.com/package/@rizias/delegator"><img alt="npm" src="https://img.shields.io/npm/v/@rizias/delegator"></a>
-  <img alt="Node.js 20+" src="https://img.shields.io/badge/node-%3E%3D20-339933">
+  <img alt="Node.js 22.18+" src="https://img.shields.io/badge/node-%3E%3D22.18-339933">
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue.svg"></a>
 </p>
 
@@ -17,7 +17,7 @@ hard budgets, your build/tests, and a patch you apply or undo. Delegator dispatc
 it never calls an LLM to decide.
 
 Delegator ships no models. Use a subscription CLI, an API-backed provider, or a local server:
-Claude Code, Codex, OpenCode, Grok, GLM, MiMo, DeepSeek, LM Studio, Ollama, vLLM, and compatible runtimes.
+Claude Code, Codex, OpenCode (1.x and 2.x), Grok, GLM, MiMo, DeepSeek, LM Studio, Ollama, vLLM, and compatible runtimes.
 
 ## Install
 
@@ -33,6 +33,8 @@ Delegator for this project"* — it runs these and drafts `providers.yaml`.
 Each worker logs in itself (`claude` → `/login`, `codex login`, `opencode auth login`, `grok login`, …); Delegator
 spawns it, never logs in for it. API keys go in `~/.delegator/secrets.yaml`.
 [Quickstart](docs/QUICKSTART.md): install to first run in five minutes.
+`dlg init` leaves runtime defaults in the package and creates a commented override template.
+`dlg doctor` flags redundant local copies of built-in runtimes.
 
 ## Why use it
 
@@ -87,6 +89,11 @@ providers:
 
 API-key providers (GLM, MiMo, DeepSeek, …) look the same — the key lives in
 `~/.delegator/secrets.yaml`, never in this file.
+Legacy inline keys produce a warning without changing either file. Store the key explicitly with
+`dlg key set <provider>` using stdin, then remove the inline value from `providers.yaml`.
+
+Optional named `workers:` profiles select a provider and model. They inherit model limits, tools,
+fallback, and other model defaults; explicit profile values win. Use `-w <profile>` like a handle.
 
 ```shell
 dlg providers      # every worker, and whether it can run now
@@ -127,6 +134,18 @@ dlg logs   <runId>                      # worker-event tail (40 lines; use --tai
 dlg apply  <runId>                      # write the reviewed patch to your tree
 dlg undo   <runId>                      # reverse an applied run
 ```
+
+For a follow-up in the same worker session and worktree:
+
+```shell
+dlg continue <runId> --task "Add the missing validation" --budget 10m
+```
+
+Use the returned child id to inspect or apply that result. Packaged codex, grok, claude, and opencode
+support continuation in Git worktrees; pi, direct-api, no-git, and dirty snapshots do not.
+`continue-unsupported` names the cause, such as missing resume arguments or an unsupported run mode.
+`continue-locked` means the chain is active or another continuation holds its slot. Undo later applied
+descendants first; unapplied descendants do not block undo. See [Usage](docs/USAGE.md#continue-a-worker-session).
 
 Target one worker with a `[runtime/]provider/model` handle; compare receipts to pit workers against
 each other:

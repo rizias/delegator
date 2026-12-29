@@ -13,8 +13,11 @@ export interface ParserPreset {
   finalSummary(stdoutTail: string, events: WorkerEvent[]): string;
   finalUsage(events: WorkerEvent[]): { tokens?: TokenUsage; iterations?: number };
   messages?(events: WorkerEvent[]): string[];
+  sessionId?(events: WorkerEvent[]): string | undefined;
   classifyExit?: WorkerRuntimeAdapter['classifyExit'];
   assessSandbox?: WorkerRuntimeAdapter['assessSandbox'];
+  sessionTotalUsage?: boolean;
+  endsRun?: WorkerRuntimeAdapter['endsRun'];
 }
 
 export interface ResponseParserPreset {
@@ -30,7 +33,7 @@ export const PARSERS: Record<string, ParserPreset> = {
   'builtin:pi-json-events': piNdjsonParser,
 };
 
-export const RESPONSE_PARSERS: Record<string, ResponseParserPreset> = {
+const RESPONSE_PARSERS: Record<string, ResponseParserPreset> = {
   'builtin:openai-chat': openaiChatParser,
   'openai-chat': openaiChatParser,
 };

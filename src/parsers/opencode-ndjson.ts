@@ -1,5 +1,8 @@
+import { z } from 'zod';
 import type { TokenUsage, WorkerEvent } from '../types.js';
 import type { ParserPreset } from './registry.js';
+
+const sessionEventSchema = z.object({ sessionID: z.string().min(1) });
 
 export const opencodeNdjsonParser: ParserPreset = {
   parseLine(line: string, stream: 'stdout' | 'stderr'): WorkerEvent {
@@ -38,19 +41,28 @@ export const opencodeNdjsonParser: ParserPreset = {
       return { ts: Date.now(), stream, kind: 'usage', raw, tokens: tokensFromStepFinish(part) };
     }
     if (partType === 'text') {
-      // Capture the text from the parsed part now so finalSummary later reads the parsed value
-      // instead of re-parsing the line.
       const text = part && typeof part['text'] === 'string' ? part['text'] : undefined;
       return { ts: Date.now(), stream, kind: 'output', raw, ...(text ? { text } : {}) };
     }
     return { ts: Date.now(), stream, kind: 'output', raw };
   },
 
+  sessionId(events: WorkerEvent[]): string | undefined {
+    for (const ev of events) {
+      if (ev.stream !== 'stdout') continue;
+      let parsed: unknown;
+      try { parsed = JSON.parse(ev.raw); }
+      catch { continue; }
+      const session = sessionEventSchema.safeParse(parsed);
+      if (session.success) return session.data.sessionID;
+    }
+    return undefined;
+  },
+
   finalSummary(stdoutTail: string, events: WorkerEvent[]): string {
     const texts: string[] = [];
     for (const ev of events) {
       if (ev.stream !== 'stdout') continue;
-      // Use ev.text captured from the FULL line at parse time instead of re-parsing the line.
       if (ev.text) texts.push(ev.text);
     }
     const msg = texts.join('').trim();
@@ -92,7 +104,7 @@ export const opencodeNdjsonParser: ParserPreset = {
   },
 };
 
-export function tokensFromStepFinish(part: Record<string, unknown> | null): TokenUsage | undefined {
+function tokensFromStepFinish(part: Record<string, unknown> | null): TokenUsage | undefined {
   if (!part) return undefined;
   const tk = part['tokens'];
   if (tk === null || typeof tk !== 'object' || Array.isArray(tk)) return undefined;
@@ -110,22 +122,7 @@ export function tokensFromStepFinish(part: Record<string, unknown> | null): Toke
   };
 }
 
-export function textPartOf(raw: string): string {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return '';
-  }
-  if (parsed === null || typeof parsed !== 'object') return '';
-  const part = (parsed as Record<string, unknown>)['part'];
-  if (part === null || typeof part !== 'object' || Array.isArray(part)) return '';
-  const p = part as Record<string, unknown>;
-  if (p['type'] !== 'text') return '';
-  return typeof p['text'] === 'string' ? p['text'] : '';
-}
-
-export function lastToolSummary(events: WorkerEvent[]): string {
+function lastToolSummary(events: WorkerEvent[]): string {
   for (let i = events.length - 1; i >= 0; i--) {
     const ev = events[i]!;
     if (ev.stream !== 'stdout') continue;

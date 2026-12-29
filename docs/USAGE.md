@@ -12,6 +12,12 @@ Before first use, open the worker CLI in its own terminal and authenticate there
 
 A binary shown as found by `dlg doctor` is not the same as a logged-in worker. A missing login surfaces
 as a 401 / "not logged in", and sometimes as a timeout while the CLI retries.
+When several CLI installations exist, command names follow PATH order across executable extensions.
+Set the runtime's `command` to an absolute executable path to select a specific installation.
+
+Keep keys in `secrets.yaml` or a provider-specific environment variable. Legacy inline keys in
+`providers.yaml` produce a warning without rewriting either file. Store the key explicitly with
+`dlg key set <provider>` using stdin, then remove the inline value.
 
 ## How a host "uses" delegator
 
@@ -25,6 +31,8 @@ dlg apply <runId>
 ```
 
 Handles shown here are examples; yours depend on your config.
+An optional named `workers:` profile is also accepted by `-w`. It inherits its provider/model's
+limits, tools, fallback, and other model defaults; explicit profile values take precedence.
 
 Two levels of integration, both optional:
 
@@ -83,9 +91,88 @@ restrict:
 
 Now `dlg providers` reports every other worker as `restricted`, and any attempt to run one is refused with a message naming the allowed set. This is the "open the project in Codex and say *use only your own models*" case: the allow-list is the hard cap — the global registry can only be narrowed here, never widened. Pin a repo to a chosen vendor in three lines. (`restrict.tiers` does the same if you still use the optional legacy `tiers:` block.)
 
+## Continue a worker session
+
+Use `dlg continue` to correct or extend a worker's result while keeping its session and worktree:
+
+```shell
+dlg continue <runId> --task "Add the missing validation" --budget 10m --json
+dlg continue --last -f followup.md --effort high
+```
+
+Pass exactly one run id or `--last`, and exactly one of `-m`, `--task`, or `-f`.
+`--last` selects the newest non-rejected run in the current project. Use `--cwd <dir>` for another
+project. The command also accepts `--budget`, `--effort`, `--policy`, and `--json`.
+
+Each continuation gets a new run id linked to its parent and root. Only the chain head can continue;
+a rejected attempt does not become the head. The model, runtime, worker, and default effort come from
+the parent's actual result, including a worker reached through fallback. There is no `-w` or `--tier`
+flag, and continuation does not fall back to another worker or a fresh session.
+
+Built-in codex, grok, claude, and opencode sessions support continuation in git worktrees. A completed,
+applied, failed, partial, or killed run can continue when its saved session and worktree remain.
+Pi, direct-api, no-git runs, and `--dirty` snapshots do not support continuation. Custom command
+runtimes need a `session` descriptor; see [CONFIG.md](CONFIG.md#runtime-descriptors).
+OpenCode 1.x and 2.x are supported; Delegator selects the matching effort and permission flags.
+Before resuming OpenCode 2.x, it verifies that the session exists without sending the new prompt.
+This prevents the CLI from silently recreating a deleted session under the same id.
+If OpenCode creates a new session instead of resuming the requested id, the child fails with
+`continue-session-not-found`, keeping the requested session id and leaving the patch unapplied.
+
+Human-readable output prints the session age since the parent ended. After `cacheTtlWarn` (default
+`5m`), stderr warns that the provider's prompt cache may have expired. This is an estimate, not a
+cache guarantee. JSON reports `continuation.sessionAgeMs` and `cacheLikelyWarm` without that warning.
+On Windows, opencode keeps its existing `argv-last` prompt delivery; multiline prompts through
+`.cmd` shims remain a known limitation.
+
+The child stores two patches:
+
+- `patch.diff` contains the whole result from the root's base commit.
+- `patch.incremental.diff` contains only this continuation's changes.
+
+`dlg apply <child>` uses the cumulative patch when the chain is unapplied. If only the immediate
+parent is applied, it uses the incremental patch. Any other applied ancestor or descendant causes
+`apply-chain-conflict`; undo the named applied run before applying a different result. `dlg undo`
+reverses the patch kind that was applied. It refuses to undo a run while applied descendants remain
+and lists their `dlg undo` commands in reverse chain order. Unapplied descendants do not block it.
+An order conflict leaves the working tree and applied flags unchanged.
+
+`dlg status <id>` shows the chain and applied flags. `dlg result <id>` shows continuation metadata and
+both diff statistics. `dlg logs <child>` contains only that turn's events, beginning with `continue:`
+and including its `spawn:` record.
+
+With default `keep-unfinished` retention, completed continuable worktrees remain warm for `1h`
+after the latest turn ends (`defaults.continue.keepWorktree`). Automatic cross-project garbage
+collection runs at most once per `worktrees.gcInterval` (`1h` default) after `dlg run`, `dlg apply`,
+or `dlg council` to drop expired worktrees, dead unfinished checkouts older than
+`worktrees.abandonedUnfinished` (`72h`), and oldest warm checkouts if total disk usage exceeds
+`worktrees.maxBytes` (`20GB`). Run `dlg gc [--dry-run]` to invoke policy GC manually, or
+`dlg clean --worktrees [--all-projects] [--dry-run]` to immediately drop all inactive checkouts while
+keeping receipts (`meta.json`, `envelope.json`, `patch.diff`) usable for `dlg result`, `dlg apply`,
+`dlg undo`, and `dlg gain`. Pass `--no-deps` (or `--deps none`) to `dlg run` or `dlg council` to skip
+copying `node_modules` when dependencies are not needed. `keepWorktree: 0` disables extra retention,
+while `on-finish` removes the worktree immediately. A positive `keepRuns` cap prunes older finished
+receipt chains as whole units.
+
+An impossible continuation creates a rejected child and exits `3`:
+
+| Error type | Meaning |
+|---|---|
+| `continue-worktree-gone` | The worktree was removed; start a new run. |
+| `continue-no-session` | No backend session id was saved. |
+| `continue-unsupported` | The message names the reason: unconfigured runtime, in-process execution, missing `session.resumeArgs`, dirty/non-Git run, or rejected parent. |
+| `continue-worker-unavailable` | The parent's actual worker cannot run now. |
+| `continue-locked` | A continuation holds the chain's admission slot, or a chain member is still active. Retry after it finishes. |
+| `continue-not-chain-head` | Continue the head id named in the message. |
+
+If the backend no longer knows the session, the child starts and fails with exit `4`. A matching
+runtime `notFoundPattern` classifies it as `continue-session-not-found`; otherwise normal worker
+failure classification applies. The pattern must be a valid regular expression; invalid syntax
+stops configuration loading at `runtimes.<id>.session.notFoundPattern`. It never retries as a cold run.
+
 ## Run statuses and exit codes
 
-`dlg run` (blocking) exits with:
+`dlg run` and `dlg continue` (blocking) exit with:
 
 | Exit code | Meaning |
 |---|---|
@@ -105,7 +192,7 @@ either way, so `dlg apply <id>` can apply it regardless.
 
 | Status | What it means | Worktree kept? (default `keep-unfinished`) |
 |---|---|---|
-| `completed` | Worker finished; auto-apply needs a saved patch and eligibility | No — checkout dropped; a non-empty `patch.diff` is kept. Set `worktreeRetention: keep` to retain |
+| `completed` | Worker finished; auto-apply needs a saved patch and eligibility | Continuable git sessions: kept until the continuation TTL permits cleanup. Other runs: checkout dropped, non-empty `patch.diff` kept. |
 | `partial` | Worker exited but verification failed | Yes — kept for inspection/recovery |
 | `requires-review` | Patch exists; verification not trustworthy (judge-tampered) | Yes |
 | `failed` | No usable patch, or a hard error | Yes |

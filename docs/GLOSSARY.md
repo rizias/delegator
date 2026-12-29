@@ -10,6 +10,9 @@ the first term.
 | Runtime | CLI adapter | The execution adapter for a worker, such as `claude`, `codex`, `opencode`, `pi`, `grok`, or `api`. |
 | Provider | Credentialed endpoint | A configured source of models and authentication, such as a subscription CLI, API endpoint, or local endpoint. |
 | Handle | `[runtime/]provider/model` | The runnable worker identifier selected with `-w` or `defaults.model`. |
+| Named worker profile | Profile alias | An optional `workers.<name>` entry selecting a provider and model, inheriting model defaults unless the profile overrides them. Selected with `-w <name>`. |
+| Worker session | Backend conversation | The worker CLI's saved context, identified by a backend session id; it is separate from the orchestrator's conversation. |
+| Continuation chain | Root and child runs | Runs linked by `dlg continue` that reuse a worker session and root worktree. Only the latest non-rejected member, the chain head, can continue. |
 | Envelope | Typed result object | The structured result for a run: status, attempts, diff, verification, usage, errors, and stop reason. |
 | Receipt | Kept run record | The lightweight retained run record, including the envelope, patch, and logs. |
 | Worktree | Isolated checkout | The separate git checkout where a worker runs and verification executes. |

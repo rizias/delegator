@@ -4,6 +4,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { execFileSync, spawnSync } from 'node:child_process';
+import { stringify } from 'yaml';
+import { loadPackagedRuntimes } from '../dist/config.js';
 
 const root = path.resolve('.');
 
@@ -66,6 +68,25 @@ test('startup version check does not break a normal json command', () => {
     env: { ...process.env, CI: '1', DELEGATOR_HOME: home },
   });
   assert.deepEqual(JSON.parse(out), []);
+});
+
+test('doctor reports redundant user runtime copies without changing configuration', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-doctor-runtimes-'));
+  const packaged = loadPackagedRuntimes();
+  const providers = stringify({ version: 1, providers: {}, runtimes: { grok: packaged.grok } });
+  const runtimes = stringify({ runtimes: { codex: packaged.codex, claude: { command: 'custom-claude' } } });
+  fs.writeFileSync(path.join(home, 'providers.yaml'), providers);
+  fs.writeFileSync(path.join(home, 'runtimes.yaml'), runtimes);
+  for (const args of [['doctor', '--json'], ['doctor']]) {
+    const result = runCli(args, { DELEGATOR_HOME: home });
+    assert.equal(result.status, 0, result.stderr);
+    const warnings = args.includes('--json') ? JSON.parse(result.stdout).warnings.join('\n') : result.stdout;
+    assert.match(warnings, /runtime "codex" in runtimes.yaml matches the built-in/);
+    assert.match(warnings, /runtime "grok" in providers.yaml runtimes matches the built-in/);
+    assert.doesNotMatch(warnings, /runtime "claude".*matches the built-in/);
+  }
+  assert.equal(fs.readFileSync(path.join(home, 'providers.yaml'), 'utf8'), providers);
+  assert.equal(fs.readFileSync(path.join(home, 'runtimes.yaml'), 'utf8'), runtimes);
 });
 
 test('skill help distinguishes a host skill from worker runtime equipment', () => {

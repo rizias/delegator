@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { opencodeVersionCommand } from './fixtures/opencode-version-command.mjs';
 
 import { descriptorToAdapter } from '../dist/runtimes/factory.js';
 import { buildRuntimeRegistry } from '../dist/runtimes/index.js';
@@ -10,6 +11,7 @@ import { ConfigError, mergedRuntimeDescriptors } from '../dist/config.js';
 
 process.env.DELEGATOR_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-runtime-factory-'));
 const runtimeDescriptors = mergedRuntimeDescriptors({});
+runtimeDescriptors.opencode.command = opencodeVersionCommand('1.18.34').command;
 
 function ctx(runtime, workerOver = {}, providerOver = {}) {
   return {
@@ -37,6 +39,110 @@ function ctx(runtime, workerOver = {}, providerOver = {}) {
     },
   };
 }
+
+test('session groups drop empty IDs, preassign UUIDs and render full resumeArgs', () => {
+  const descriptor = { command: 'node', parser: 'builtin:codex-exec-json-events',
+    args: ['start', ['-s', '{{session.id}}']],
+    session: { preassign: 'none', resumeArgs: ['resume', '{{session.id}}', ['-m', '{{model.id}}']] } };
+  const adapter = descriptorToAdapter('fake', descriptor);
+  assert.deepEqual(adapter.buildSpawn(ctx('fake')).args, ['start']);
+  const session = { id: 'saved-id', source: 'parsed' };
+  assert.deepEqual(adapter.buildSpawn({ ...ctx('fake'), session: { ...session, mode: 'new' } }).args,
+    ['start', '-s', 'saved-id']);
+  const resumed = adapter.buildSpawn({ ...ctx('fake'), session: { ...session, mode: 'resume' } });
+  assert.deepEqual(resumed.args, ['resume', 'saved-id', '-m', 'm']);
+  assert.equal(resumed.stdinData, 'line one\nline two');
+  const generated = descriptorToAdapter('fake', { ...descriptor,
+    session: { ...descriptor.session, preassign: 'uuid' } }).buildSpawn(ctx('fake'));
+  assert.match(generated.session.id, /^[0-9a-f-]{36}$/);
+  assert.equal(generated.session.source, 'preassigned');
+  assert.deepEqual(generated.args, ['start', '-s', generated.session.id]);
+  assert.equal(adapter.sessionId([adapter.parseLine('{"type":"thread.started","thread_id":"id"}', 'stdout')]), 'id');
+});
+
+test('resuming an unsupported runtime fails with continue-unsupported', () => {
+  const adapter = descriptorToAdapter('fake', { command: 'node', parser: 'builtin:generic-lines' });
+  assert.throws(() => adapter.buildSpawn({ ...ctx('fake'),
+    session: { mode: 'resume', id: 'id', source: 'parsed' } }),
+  (err) => err.type === 'continue-unsupported' && /fake.*session.resumeArgs/.test(err.message));
+  assert.throws(() => descriptorToAdapter('fake', { command: 'node', parser: 'builtin:generic-lines',
+    session: { preassign: 'none', resumeArgs: ['{{typo}}'] } }), /unknown template token/);
+});
+
+test('packaged session descriptors preserve runtime flags and prompt delivery', () => {
+  const runRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-descriptor-session-'));
+  const worktree = path.join(runRoot, 'worktree');
+  fs.mkdirSync(worktree);
+  for (const [id, flag] of [['codex', 'resume'], ['grok', '-r'], ['claude', '--resume'], ['opencode', '--session']]) {
+    const adapter = descriptorToAdapter(id, runtimeDescriptors[id]);
+    const c = { ...ctx(id), worktree };
+    const first = adapter.buildSpawn(c);
+    const resumed = adapter.buildSpawn({ ...c, session: { mode: 'resume', id: 'saved-id', source: 'parsed' } });
+    assert.equal(resumed.args[resumed.args.indexOf(flag) + 1], 'saved-id');
+    if (id === 'codex') {
+      assert.equal(resumed.args[resumed.args.indexOf('--sandbox') + 1], 'workspace-write');
+      assert.ok(resumed.args.includes('--skip-git-repo-check'));
+      assert.equal(resumed.stdinData, c.brief);
+    } else if (id === 'grok') {
+      assert.equal(first.args[first.args.indexOf('-s') + 1], first.session.id);
+      assert.ok(!resumed.args.includes('-s'));
+      assert.equal(resumed.args[resumed.args.indexOf('--disallowed-tools') + 1], 'Agent');
+      assert.ok(resumed.args.includes('--no-subagents'));
+      assert.equal(fs.readFileSync(resumed.args[resumed.args.indexOf('--prompt-file') + 1], 'utf8'), c.brief);
+    } else if (id === 'claude') {
+      assert.equal(first.args[first.args.indexOf('--session-id') + 1], first.session.id);
+      assert.ok(!resumed.args.includes('--session-id'));
+      assert.equal(resumed.args[resumed.args.indexOf('--disallowedTools') + 1], 'Task');
+      assert.ok(resumed.args.includes('--append-system-prompt'));
+    } else {
+      assert.equal(resumed.args.at(-1), c.brief);
+    }
+  }
+  assert.equal(runtimeDescriptors.pi.session, undefined);
+  assert.equal(runtimeDescriptors.api.session, undefined);
+  assert.ok(descriptorToAdapter('pi', runtimeDescriptors.pi).buildSpawn(ctx('pi')).args.includes('--no-session'));
+});
+
+test('claude continuation reuses its session config directory in the root run area', () => {
+  const runRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-session-config-'));
+  const worktree = path.join(runRoot, 'worktree');
+  fs.mkdirSync(worktree);
+  const adapter = descriptorToAdapter('claude', { ...runtimeDescriptors.claude,
+    session: { preassign: 'uuid', resumeArgs: ['--resume', '{{session.id}}'] } });
+  const context = { ...ctx('claude', {}, { auth: 'api-key' }), worktree };
+  const first = adapter.buildSpawn(context);
+  assert.equal(path.dirname(first.session.configDir), runRoot);
+  fs.writeFileSync(path.join(first.session.configDir, 'transcript.txt'), 'kept');
+  const resumed = adapter.buildSpawn({ ...context, session: { ...first.session, mode: 'resume' } });
+  assert.equal(resumed.env.CLAUDE_CONFIG_DIR, first.session.configDir);
+  assert.equal(resumed.session.configDir, first.session.configDir);
+  assert.equal(fs.readFileSync(path.join(resumed.session.configDir, 'transcript.txt'), 'utf8'), 'kept');
+});
+
+test('claude command wrappers receive new and resume arguments, stdin and the same clean profile', () => {
+  const runRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-claude-wrapper-'));
+  const worktree = path.join(runRoot, 'worktree');
+  fs.mkdirSync(worktree);
+  const prefix = ['wrapper.js', 'claude', '--provider', 'configured-provider'];
+  const base = runtimeDescriptors.claude;
+  const adapter = descriptorToAdapter('claude', { ...base, command: process.execPath,
+    args: [...prefix, ...base.args],
+    session: { ...base.session, resumeArgs: [...prefix, ...base.session.resumeArgs] } });
+  const context = { ...ctx('claude', { equip: { profile: 'clean' } }, { auth: 'subscription' }), worktree };
+  delete context.resolved.apiKey;
+  const first = adapter.buildSpawn(context);
+  const resumed = adapter.buildSpawn({ ...context, session: { ...first.session, mode: 'resume' } });
+  for (const spec of [first, resumed]) {
+    assert.equal(spec.command, process.execPath);
+    assert.deepEqual(spec.args.slice(0, prefix.length), prefix);
+    assert.equal(spec.stdinData, context.brief);
+    assert.equal(spec.cwd, worktree);
+    assert.equal(spec.env.ANTHROPIC_AUTH_TOKEN, undefined, 'the wrapper owns authentication');
+    assert.equal(spec.env.CLAUDE_CONFIG_DIR, first.session.configDir);
+  }
+  assert.equal(resumed.args[resumed.args.indexOf('--resume') + 1], first.session.id);
+  assert.equal(resumed.session.configDir, first.session.configDir);
+});
 
 test('reasoning effort wires to each runtime flag and drops when unset', () => {
   const args = (rt, eff) =>
@@ -76,7 +182,7 @@ test('built-in codex descriptor builds the codex spawn spec', () => {
 test('built-in opencode descriptor builds the opencode spawn spec', () => {
   const c = ctx('opencode', { model: 'opencode/big-pickle' }, { id: 'opencode', kind: 'opencode' });
   const spec = descriptorToAdapter('opencode', runtimeDescriptors.opencode).buildSpawn(c);
-  assert.equal(spec.command, 'opencode');
+  assert.equal(spec.command, runtimeDescriptors.opencode.command);
   assert.equal(spec.stdinData, undefined);
   assert.equal(spec.args.at(-1), c.brief);
   assert.equal(spec.env.PWD, c.worktree);

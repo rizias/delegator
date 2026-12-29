@@ -72,7 +72,7 @@ export const piNdjsonParser: ParserPreset = {
   },
 };
 
-export function assistantRole(obj: Record<string, unknown>): boolean {
+function assistantRole(obj: Record<string, unknown>): boolean {
   const message = obj.message;
   return message !== null &&
     typeof message === 'object' &&
@@ -80,7 +80,7 @@ export function assistantRole(obj: Record<string, unknown>): boolean {
     (message as Record<string, unknown>).role === 'assistant';
 }
 
-export function assistantText(obj: Record<string, unknown>): string {
+function assistantText(obj: Record<string, unknown>): string {
   const message = obj.message;
   if (message === null || typeof message !== 'object' || Array.isArray(message)) return '';
   const content = (message as Record<string, unknown>).content;
@@ -96,7 +96,7 @@ export function assistantText(obj: Record<string, unknown>): string {
     .join('');
 }
 
-export function usageFromObject(obj: Record<string, unknown>): TokenUsage | undefined {
+function usageFromObject(obj: Record<string, unknown>): TokenUsage | undefined {
   const message = obj.message;
   const messageUsage = message !== null && typeof message === 'object' && !Array.isArray(message)
     ? (message as Record<string, unknown>).usage
@@ -111,7 +111,7 @@ export function usageFromObject(obj: Record<string, unknown>): TokenUsage | unde
   return { input, output, total };
 }
 
-export function usageFromRaw(raw: string): TokenUsage | undefined {
+function usageFromRaw(raw: string): TokenUsage | undefined {
   try {
     const parsed = JSON.parse(raw) as unknown;
     if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined;
@@ -124,7 +124,7 @@ export function usageFromRaw(raw: string): TokenUsage | undefined {
   }
 }
 
-export function textFromRaw(raw: string, type?: string): string {
+function textFromRaw(raw: string, type?: string): string {
   try {
     const parsed = JSON.parse(raw) as unknown;
     if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return '';

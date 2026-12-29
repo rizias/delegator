@@ -60,7 +60,26 @@ function writeConfig(yaml) {
   return home;
 }
 
-test('config containing provider trust is rejected with a clear error', () => {
+test('loading legacy inline keys leaves provider and secret files unchanged and warns without values', (t) => {
+  const warnings = [];
+  t.mock.method(process.stderr, 'write', (chunk) => { warnings.push(String(chunk)); return true; });
+  for (const field of ['apiKey', 'apiKeyEnv']) {
+    const key = 'legacy-test-key-value';
+    const yaml = `version: 1\nproviders:\n  p:\n    kind: openai-compatible\n    ${field}: ${key}\nworkers: {}\ntiers: {}\n`;
+    const home = writeConfig(yaml);
+    const secrets = path.join(home, 'secrets.yaml');
+    const originalSecrets = 'p: existing-test-key\n';
+    fs.writeFileSync(secrets, originalSecrets);
+    loadConfig(home);
+    assert.equal(fs.readFileSync(path.join(home, 'providers.yaml'), 'utf8'), yaml);
+    assert.equal(fs.readFileSync(secrets, 'utf8'), originalSecrets);
+    assert.match(warnings.join(''), /dlg key set p/);
+    assert.ok(!warnings.join('').includes(key));
+    assert.ok(!warnings.join('').includes('existing-test-key'));
+  }
+});
+
+test('obsolete provider trust is ignored as an unknown key', () => {
   const home = writeConfig([
     'version: 1',
     'providers:',
@@ -71,13 +90,10 @@ test('config containing provider trust is rejected with a clear error', () => {
     'workers: {}',
     'tiers: {}',
   ].join('\n'));
-  assert.throws(
-    () => loadConfig(home),
-    (e) => e instanceof ConfigError && /removed field "providers\.p\.trust"/.test(e.message),
-  );
+  assert.equal(loadConfig(home).providers.p.trust, undefined);
 });
 
-test('config containing privacy.externalWorkers is rejected with a clear error', () => {
+test('obsolete privacy.externalWorkers is ignored as an unknown key', () => {
   const home = writeConfig([
     'version: 1',
     'privacy:',
@@ -86,10 +102,7 @@ test('config containing privacy.externalWorkers is rejected with a clear error',
     'workers: {}',
     'tiers: {}',
   ].join('\n'));
-  assert.throws(
-    () => loadConfig(home),
-    (e) => e instanceof ConfigError && /removed field "privacy\.externalWorkers"/.test(e.message),
-  );
+  assert.equal(loadConfig(home).privacy.externalWorkers, undefined);
 });
 
 test('numeric wallClock must be a positive integer (0 / -1 / 1.5 rejected, same as wallClockMs)', () => {

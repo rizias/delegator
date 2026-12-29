@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { isAlias, isMap, isScalar, isSeq, parse as parseYaml, parseDocument } from 'yaml';
 import { z } from 'zod';
 import type {
@@ -19,7 +20,7 @@ import { configHome, ensureDir, globalConfigPath, projectConfigPath, runtimesCon
 import { mutateState } from './state.js';
 import { activeParkedHashes, hashKey } from './keycooldown.js';
 
-export const RUNTIME_ALIASES: Record<string, RuntimeId> = {
+const RUNTIME_ALIASES: Record<string, RuntimeId> = {
   'claude-headless': 'claude',
   'codex-exec': 'codex',
   'opencode-run': 'opencode',
@@ -30,7 +31,6 @@ export function normalizeRuntimeId(id: string): string {
   return RUNTIME_ALIASES[id] ?? id;
 }
 
-// ---------- ConfigError ----------
 
 export class ConfigError extends Error {
   hint?: string;
@@ -41,12 +41,10 @@ export class ConfigError extends Error {
   }
 }
 
-/** The mapping pair whose scalar key equals `key`, or undefined. */
 function findMapPair(map: { items: Array<{ key: unknown; value: unknown }> }, key: string): { key: unknown; value: unknown } | undefined {
   return map.items.find((p) => isScalar(p.key) && (p.key as { value: unknown }).value === key);
 }
 
-/** The whitespace indentation of the source line that contains `offset`. */
 function indentAt(source: string, offset: number): string {
   const lineStart = source.lastIndexOf('\n', offset - 1) + 1;
   let i = lineStart;
@@ -54,20 +52,15 @@ function indentAt(source: string, offset: number): string {
   return source.slice(lineStart, i);
 }
 
-/**
- * Add or remove exactly one `disabled: true` entry on `targetMap`, editing the ORIGINAL source
- * string in place (via parsed node ranges) so every OTHER byte of the hand-maintained file is
- * preserved. `parentMap`/`key` locate the target's own key line (to place a new block entry).
- */
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
+// Preserve hand-edited formatting and comments instead of serializing the whole YAML document.
 function toggleDisabledEntry(source: string, parentMap: any, key: string, targetMap: any, disabled: boolean): string {
   const existing = findMapPair(targetMap, 'disabled') as any;
 
   if (disabled) {
     if (existing) {
-      if (isScalar(existing.value) && existing.value.value === true) return source; // already parked
+      if (isScalar(existing.value) && existing.value.value === true) return source;
       const [vs, ve] = existing.value.range;
-      return `${source.slice(0, vs)}true${source.slice(ve)}`; // normalise a hand-written `disabled: <other>`
+      return `${source.slice(0, vs)}true${source.slice(ve)}`;
     }
     if (targetMap.flow) {
       if (targetMap.items.length === 0) {
@@ -77,7 +70,6 @@ function toggleDisabledEntry(source: string, parentMap: any, key: string, target
       const at = source[open + 1] === ' ' ? open + 2 : open + 1;
       return `${source.slice(0, at)}disabled: true, ${source.slice(at)}`;
     }
-    // Block mapping: insert `disabled: true` as the first child, right after the target key line.
     const pair = findMapPair(parentMap, key) as any;
     const nl = source.indexOf('\n', pair.key.range[1]);
     const at = nl === -1 ? source.length : nl + 1;
@@ -88,7 +80,6 @@ function toggleDisabledEntry(source: string, parentMap: any, key: string, target
     return `${source.slice(0, at)}${prefix}${childIndent}disabled: true\n${source.slice(at)}`;
   }
 
-  // Enable: remove the `disabled` entry if present, otherwise leave the file untouched.
   if (!existing) return source;
   if (targetMap.flow) {
     if (targetMap.items.length === 1) {
@@ -109,7 +100,6 @@ function toggleDisabledEntry(source: string, parentMap: any, key: string, target
   return source.slice(0, lineStart) + source.slice(removeEnd);
 }
 
-/** Park or revive one existing provider/model without rebuilding hand-maintained YAML. */
 export function updateProviderDisabled(providerId: string, modelId: string | undefined, disabled: boolean): string {
   const file = globalConfigPath();
   let source: string;
@@ -146,19 +136,15 @@ export function updateProviderDisabled(providerId: string, modelId: string | und
 
     if (isSeq(models)) {
       const sequence = models;
-      // Enable only needs the TARGET to exist as a plain scalar id — it rewrites nothing, so an
-      // unrelated alias or non-scalar entry elsewhere in the list is irrelevant and must not make it
-      // fail. This still rejects `enable p <typo>` (a false success before), without over-rejecting.
+      // Enabling changes no model entries, so unrelated aliases need not block it.
       if (!disabled) {
         const targetHits = sequence.items.filter((item) => isScalar(item) && (item as { value: unknown }).value === modelId).length;
         if (targetHits !== 1) {
           throw new ConfigError(`model "${modelId}" does not exist uniquely under provider "${providerId}"`);
         }
-        return file; // a shorthand list carries no per-model fields → nothing is disabled → validated no-op
+        return file;
       }
-      // Disable converts the whole `[a, b]` list into a mapping — the one reflow path — so the ENTIRE
-      // list must be unambiguous (plain scalar ids, no aliases) before we rewrite it. Convert via the
-      // AST (carrying comments) and re-serialize.
+      // Disabling rewrites the entire shorthand list, so every model entry must be unambiguous.
       if (sequence.items.some(isAlias)) throw new ConfigError(`models for provider "${providerId}" contains an alias; refusing an ambiguous target`);
       if (!sequence.items.every((item) => isScalar(item) && typeof item.value === 'string')) {
         throw new ConfigError(`models for provider "${providerId}" is not an unambiguous list of model ids`);
@@ -190,7 +176,7 @@ export function updateProviderDisabled(providerId: string, modelId: string | und
       if (isMap(model)) {
         edited = toggleDisabledEntry(source, models, modelId, model, disabled);
       } else if (isScalar(model) && model.value === null) {
-        if (!disabled) return file; // a bare `model:` carries no fields to remove
+        if (!disabled) return file;
         const pair = findMapPair(models as any, modelId) as any;
         const nl = source.indexOf('\n', pair.key.range[1]);
         const at = nl === -1 ? source.length : nl + 1;
@@ -205,7 +191,7 @@ export function updateProviderDisabled(providerId: string, modelId: string | und
     }
   }
 
-  if (edited === source) return file; // already in the requested state — leave the file byte-for-byte
+  if (edited === source) return file;
 
   const tmp = path.join(path.dirname(file), `.${path.basename(file)}.${process.pid}.${Date.now()}.tmp`);
   try {
@@ -217,14 +203,12 @@ export function updateProviderDisabled(providerId: string, modelId: string | und
   return file;
 }
 
-// ---------- parseDuration ----------
 
 export function parseDuration(s: string): number {
   if (typeof s !== 'string' || s.trim() === '') {
     throw new ConfigError(`Invalid duration: ${JSON.stringify(s)}`);
   }
   const t = s.trim();
-  // plain integer string (ms)
   if (/^\d+$/.test(t)) return Number(t);
   const m = /^(\d+(?:\.\d+)?)(ms|s|m|h)$/.exec(t);
   if (!m) {
@@ -239,13 +223,56 @@ export function parseDuration(s: string): number {
     case 'm':  return Math.round(n * 60_000);
     case 'h':  return Math.round(n * 3_600_000);
   }
-  // unreachable
   throw new ConfigError(`Invalid duration "${s}"`);
 }
 
-// ---------- Zod helpers ----------
+export function parseBytes(input: string | number): number {
+  if (typeof input === 'number') {
+    if (!Number.isInteger(input) || input < 0) {
+      throw new ConfigError(`Invalid byte size ${input}: expected a non-negative integer`);
+    }
+    return input;
+  }
+  if (typeof input !== 'string' || input.trim() === '') {
+    throw new ConfigError(`Invalid byte size: ${JSON.stringify(input)}`);
+  }
+  const t = input.trim();
+  if (/^\d+$/.test(t)) return Number(t);
+  const m = /^(\d+(?:\.\d+)?)\s*(b|kb|kib|mb|mib|gb|gib|tb|tib)$/i.exec(t);
+  if (!m) {
+    throw new ConfigError(
+      `Invalid byte size "${input}": expected e.g. "500MB", "20GB", "20GiB" or non-negative integer bytes`,
+    );
+  }
+  const n = parseFloat(m[1]!);
+  const unit = m[2]!.toLowerCase();
+  const mult: Record<string, number> = {
+    b: 1,
+    kb: 1024, kib: 1024,
+    mb: 1024 ** 2, mib: 1024 ** 2,
+    gb: 1024 ** 3, gib: 1024 ** 3,
+    tb: 1024 ** 4, tib: 1024 ** 4,
+  };
+  return Math.round(n * mult[unit]!);
+}
 
-/** Accept a duration string or plain number (ms). Always produces a number. */
+const bytesSchema = z
+  .union([z.string(), z.number()])
+  .transform((v, ctx) => {
+    try {
+      const bytes = parseBytes(v);
+      if (!Number.isSafeInteger(bytes) || bytes < 0) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: `byte size out of range: ${bytes}` });
+        return z.NEVER;
+      }
+      return bytes;
+    } catch (e) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: (e as Error).message });
+      return z.NEVER;
+    }
+  });
+
+
 const durationSchema = z
   .union([z.string(), z.number()])
   .transform((v, ctx) => {
@@ -255,8 +282,6 @@ const durationSchema = z
       try { ms = parseDuration(v); }
       catch (e) { ctx.addIssue({ code: z.ZodIssueCode.custom, message: (e as Error).message }); return z.NEVER; }
     }
-    // A numeric duration must satisfy the SAME constraint as the wallClockMs form: a positive
-    // integer of milliseconds. Previously `wallClock: 0 / -1 / 1.5` slipped through the numeric branch.
     if (!Number.isInteger(ms) || ms <= 0) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, message: `duration must be a positive integer of milliseconds, got ${ms}` });
       return z.NEVER;
@@ -264,7 +289,6 @@ const durationSchema = z
     return ms;
   });
 
-/** YAML budget block: accept {wallClock: "10m"} OR {wallClockMs: number} */
 const budgetInputSchema = z.union([
   z.object({ wallClock: durationSchema }).strict(),
   z.object({ wallClockMs: z.number().int().positive() }).strict(),
@@ -277,7 +301,6 @@ function normaliseBudget(raw: z.infer<typeof budgetInputSchema>): { wallClockMs:
   return { wallClockMs: raw.wallClockMs };
 }
 
-// Partial budget — used in worker/tier overrides (both keys optional)
 const partialBudgetInputSchema = z.union([
   z.object({ wallClock: durationSchema.optional() }).strict(),
   z.object({ wallClockMs: z.number().int().positive().optional() }).strict(),
@@ -297,7 +320,6 @@ function normalisePartialBudget(
   return out;
 }
 
-// ---------- Zod schemas ----------
 
 const ProviderProtocolSchema = z.enum(['anthropic', 'openai', 'opencode', 'none']);
 const ProviderAuthSchema = z.enum(['api-key', 'subscription', 'none']);
@@ -339,29 +361,35 @@ const RuntimeEffortLevelsSchema = z
 
 const RuntimeDescriptorSchema = z
   .object({
-    mode: z.enum(['command', 'direct-api']).default('command'),
+    mode: z.enum(['command', 'direct-api']).optional(),
     command: z.string().optional(),
     protocol: ProviderProtocolSchema.optional(),
     auth: RuntimeAuthSchema.optional(),
     prompt: RuntimePromptSchema.optional(),
     args: z.array(RuntimeArgSchema).optional(),
+    session: z.object({
+      preassign: z.enum(['uuid', 'none']),
+      resumeArgs: z.array(RuntimeArgSchema),
+      notFoundPattern: z.string().refine((pattern) => {
+        try { new RegExp(pattern); return true; }
+        catch { return false; }
+      }, 'must be a valid regular expression').optional(),
+    }).strict().nullable().optional(),
     env: z.record(z.string()).optional(),
     request: RuntimeRequestSchema.optional(),
     output: RuntimeOutputSchema.optional(),
     equipment: z.record(z.unknown()).optional(),
     parser: z.string().optional(),
     effortLevels: RuntimeEffortLevelsSchema.optional(),
-    // Host env name-prefixes this runtime's CLI uses for its OWN subscription login (e.g.
-    // [ANTHROPIC, CLAUDE] for claude). Preserved past the credential denylist ONLY for
-    // auth: subscription workers — so a runtime's own login survives while api-key workers
-    // still get the host stripped. See proc.ts workerEnv / SpawnSpec.preserveEnv.
+    // Subscription runtimes need their own login namespace to survive credential filtering.
     authEnv: z.array(z.string()).optional(),
   })
   .strict()
   .transform((v) => ({
     ...v,
-    output: v.output ?? v.request?.output,
-    parser: v.parser ?? v.output?.parser ?? v.request?.output?.parser,
+    ...((v.output ?? v.request?.output) !== undefined ? { output: v.output ?? v.request?.output } : {}),
+    ...((v.parser ?? v.output?.parser ?? v.request?.output?.parser) !== undefined
+      ? { parser: v.parser ?? v.output?.parser ?? v.request?.output?.parser } : {}),
   }));
 
 const RuntimeDescriptorsFileSchema = z
@@ -420,8 +448,7 @@ const ModelConfigSchema = z
   })
   .strict();
 
-// A model entry may be written `glm-5.2: {…}` or bare `glm-5.2:` (null) when it carries no per-model
-// config — treat the bare/null form as an empty model config so hand-edited configs don't error.
+// YAML parses a bare model entry as null; it still represents a model with no overrides.
 const ModelEntrySchema = z.preprocess((v) => (v == null ? {} : v), ModelConfigSchema);
 const ModelsInputSchema = z.union([z.array(z.string()), z.record(ModelEntrySchema)]);
 
@@ -489,7 +516,7 @@ const WorkerConfigSchema = z
   .object({
     provider: z.string(),
     model: z.string().optional(),
-    runtime: z.string().optional(), // inferred from provider.kind/defaultRuntime when omitted
+    runtime: z.string().optional(),
     budget: partialBudgetInputSchema.optional(),
     limits: z.object({ concurrent: z.number().int().positive().optional() }).strict().optional(),
     card: WorkerCardSchema.optional(),
@@ -538,7 +565,6 @@ const RestrictSchema = z
   })
   .strict();
 
-/** Full DelegatorConfig schema (after normalisation — wallClockMs number). */
 const DelegatorConfigSchema = z
   .object({
     version: z.literal(1),
@@ -553,6 +579,20 @@ const DelegatorConfigSchema = z
         silenceKillSeconds: z.number().int().positive(),
         keepRuns: z.number().int().nonnegative(),
         worktreeRetention: z.enum(['keep-unfinished', 'on-finish', 'keep']).default('keep-unfinished'),
+        deps: z.object({
+          mode: z.enum(['copy', 'none']),
+          copyConcurrency: z.number().int().min(1).max(64),
+        }).strict(),
+        continue: z.object({
+          keepWorktreeMs: z.number().int().nonnegative(),
+          cacheTtlWarnMs: z.number().int().positive(),
+        }).strict(),
+        worktrees: z.object({
+          maxBytes: z.number().int().nonnegative().nullable(),
+          gcIntervalMs: z.number().int().nonnegative(),
+          abandonedUnfinishedMs: z.number().int().positive(),
+          autoGc: z.boolean(),
+        }).strict(),
         queueTimeoutSeconds: z.number().int().positive(),
         queuePollSeconds: z.number().int().positive(),
         autoApply: z.object({ maxFiles: z.number().int().positive(), maxLines: z.number().int().positive() }).strict(),
@@ -575,20 +615,33 @@ const DelegatorConfigSchema = z
   })
   .strict();
 
-// ---------- YAML raw schemas (before normalisation) ----------
 
 const RawDefaultsSchema = z
   .object({
     policy: z.enum(['auto', 'review', 'plan-first']).optional(),
     model: z.string().optional(),
     tools: z.array(z.string()).optional(),
-    isolation: z.string().optional(), // tolerated in global YAML (a legacy field, not in types)
+    isolation: z.string().optional(),
     budget: budgetInputSchema.optional(),
     checkpointSeconds: z.number().int().positive().optional(),
     stallSeconds: z.number().int().positive().optional(),
     silenceKillSeconds: z.number().int().positive().optional(),
     keepRuns: z.number().int().nonnegative().optional(),
     worktreeRetention: z.enum(['keep-unfinished', 'on-finish', 'keep']).optional(),
+    deps: z.object({
+      mode: z.enum(['copy', 'none']).optional(),
+      copyConcurrency: z.number().int().min(1).max(64).optional(),
+    }).strict().optional(),
+    continue: z.object({
+      keepWorktree: z.union([z.literal(0), durationSchema]).optional(),
+      cacheTtlWarn: durationSchema.optional(),
+    }).strict().optional(),
+    worktrees: z.object({
+      maxBytes: z.union([z.null(), bytesSchema]).optional(),
+      gcInterval: z.union([z.literal(0), durationSchema]).optional(),
+      abandonedUnfinished: durationSchema.optional(),
+      autoGc: z.boolean().optional(),
+    }).strict().optional(),
     queueTimeoutSeconds: z.number().int().positive().optional(),
     queuePollSeconds: z.number().int().positive().optional(),
     retries: z
@@ -606,7 +659,7 @@ const RawDefaultsSchema = z
       .strict()
       .optional(),
     keyCooldown: durationSchema.optional(),
-    escapeIgnore: z.array(z.string()).optional(), // legacy, ignored
+    escapeIgnore: z.array(z.string()).optional(),
     autoApply: z
       .object({ maxFiles: z.number().int().positive().optional(), maxLines: z.number().int().positive().optional() })
       .strict()
@@ -620,7 +673,6 @@ const RawPrivacySchema = z
   })
   .strict();
 
-/** Top-level YAML before merging/normalising */
 const RawGlobalYamlSchema = z
   .object({
     version: z.literal(1).optional(),
@@ -633,10 +685,8 @@ const RawGlobalYamlSchema = z
     verify: VerifySpecSchema.optional(),
     restrict: RestrictSchema.optional(),
   })
-  // NOTE: NOT strict — global file may carry extension fields we don't need to error on
   ;
 
-/** Project config: only these top-level keys allowed */
 const RawProjectYamlSchema = z
   .object({
     defaults: RawDefaultsSchema.optional(),
@@ -647,11 +697,54 @@ const RawProjectYamlSchema = z
   })
   .strict();
 
-// ---------- helpers ----------
 
 function zodError(err: z.ZodError, context: string): ConfigError {
   const msg = err.issues.map((i) => `  ${i.path.join('.')}: ${i.message}`).join('\n');
   return new ConfigError(`${context}:\n${msg}`);
+}
+
+function inputSchemas(schema: z.ZodTypeAny): z.ZodTypeAny[] {
+  if (schema instanceof z.ZodEffects) return inputSchemas(schema.innerType());
+  if (schema instanceof z.ZodOptional || schema instanceof z.ZodNullable) return inputSchemas(schema.unwrap());
+  if (schema instanceof z.ZodDefault) return inputSchemas(schema.removeDefault());
+  if (schema instanceof z.ZodUnion) return schema.options.flatMap(inputSchemas);
+  return [schema];
+}
+
+function knownConfigInput(schemas: z.ZodTypeAny[], raw: unknown, context: string, at: string[] = []): unknown {
+  const choices = schemas.flatMap(inputSchemas);
+  if (Array.isArray(raw)) {
+    const elements = choices.filter((s): s is z.ZodArray<z.ZodTypeAny> => s instanceof z.ZodArray).map(s => s.element);
+    return elements.length ? raw.map((value, i) => knownConfigInput(elements, value, context, [...at, String(i)])) : raw;
+  }
+  if (raw === null || typeof raw !== 'object') return raw;
+  // Extension values are opaque and must not be mistaken for schema keys.
+  if (choices.some(s => s instanceof z.ZodUnknown || s instanceof z.ZodAny)) return raw;
+  const records = choices.filter((s): s is z.ZodRecord => s instanceof z.ZodRecord);
+  const objects = choices.filter((s): s is z.AnyZodObject => s instanceof z.ZodObject);
+  if (!records.length && !objects.length) return raw;
+  const fields = new Map<string, z.ZodTypeAny[]>();
+  for (const object of objects) {
+    for (const [key, field] of Object.entries<z.ZodTypeAny>(object.shape)) {
+      fields.set(key, [...(fields.get(key) ?? []), field]);
+    }
+  }
+  const entries: [string, unknown][] = [];
+  for (const [key, value] of Object.entries(raw)) {
+    const fieldSchemas = [...(fields.get(key) ?? []), ...records.map(s => s.valueSchema)];
+    if (fieldSchemas.length) {
+      entries.push([key, knownConfigInput(fieldSchemas, value, context, [...at, key])]);
+    } else {
+      console.error(`warning: ${context}: unknown key ${JSON.stringify([...at, key].join('.'))} ignored; possibly a typo or a config from another version of dlg`);
+    }
+  }
+  return Object.fromEntries(entries);
+}
+
+function parseUserConfig<Schema extends z.ZodTypeAny>(schema: Schema, raw: unknown, context: string): z.output<Schema> {
+  const parsed = schema.safeParse(knownConfigInput([schema], raw, context));
+  if (!parsed.success) throw zodError(parsed.error, context);
+  return parsed.data;
 }
 
 function parseYamlFile(filePath: string, label: string): unknown {
@@ -699,39 +792,12 @@ export function loadUserRuntimes(): Record<string, RuntimeDescriptor> {
   const p = runtimesConfigPath();
   if (!fs.existsSync(p)) return {};
   const parsed = parseYamlFile(p, 'user runtimes config');
-  return normalizeRuntimeDescriptors(parsed, `User runtimes config (${p})`);
+  const context = `User runtimes config (${p})`;
+  return normalizeRuntimeDescriptors(knownConfigInput([RuntimeDescriptorsFileSchema], parsed ?? {}, context), context);
 }
 
-function assertNoRemovedFields(raw: unknown, label: string): void {
-  if (raw === null || typeof raw !== 'object') return;
-  const obj = raw as Record<string, unknown>;
-  const privacy = obj.privacy;
-  if (
-    privacy !== null &&
-    typeof privacy === 'object' &&
-    Object.prototype.hasOwnProperty.call(privacy, 'externalWorkers')
-  ) {
-    throw new ConfigError(`${label}: removed field "privacy.externalWorkers" is no longer supported`);
-  }
-  const providers = obj.providers;
-  if (providers === null || typeof providers !== 'object') return;
-  for (const [providerId, provider] of Object.entries(providers as Record<string, unknown>)) {
-    if (
-      provider !== null &&
-      typeof provider === 'object' &&
-      Object.prototype.hasOwnProperty.call(provider, 'trust')
-    ) {
-      throw new ConfigError(`${label}: removed field "providers.${providerId}.trust" is no longer supported`);
-    }
-  }
-}
-
-// ---------- secrets ----------
-// Keys live in secrets.yaml, a file only the core reads. The registry
-// (providers.yaml) carries no secret values and is safe for agents to edit.
 
 export type SecretsMap = Record<string, string>;
-/** A provider may hold a POOL of keys (e.g. many free-tier keys); runs rotate through them. */
 export type SecretPools = Record<string, string[]>;
 
 function poolsFromParsed(parsed: Record<string, unknown>): SecretPools {
@@ -746,8 +812,6 @@ function poolsFromParsed(parsed: Record<string, unknown>): SecretPools {
   return out;
 }
 
-/** Lenient load for READ paths (run-time key resolution): a missing OR unreadable/corrupt
- *  secrets.yaml yields {} so a run fails cleanly with "no key" rather than crashing. */
 export function loadSecretPools(): SecretPools {
   const p = secretsPath();
   if (!fs.existsSync(p)) return {};
@@ -760,10 +824,7 @@ export function loadSecretPools(): SecretPools {
   }
 }
 
-/** STRICT load for the WRITE path (saveSecret): an existing-but-unreadable/unparseable
- *  secrets.yaml must NOT be silently treated as empty — that would let the rewrite wipe
- *  every stored key (AGENTS.md §6: never destroy the user's secrets). Distinguishes
- *  "absent" (ok → {}) from "present but broken" (throw, refuse to overwrite). */
+// Treating a broken secrets file as empty would erase existing keys on the next save.
 function loadSecretPoolsStrict(): SecretPools {
   const p = secretsPath();
   if (!fs.existsSync(p)) return {};
@@ -779,14 +840,13 @@ function loadSecretPoolsStrict(): SecretPools {
   } catch (e) {
     throw new ConfigError(`${p} is present but not valid YAML (${(e as Error).message}) — fix or remove it before saving a key; refusing to overwrite and lose existing keys`);
   }
-  if (parsed === null) return {}; // genuinely empty file — no keys yet
+  if (parsed === null) return {};
   if (typeof parsed !== 'object') {
     throw new ConfigError(`${p} does not contain a provider→key map — refusing to overwrite it`);
   }
   return poolsFromParsed(parsed as Record<string, unknown>);
 }
 
-/** Back-compat single-key view: the first key of each pool. */
 export function loadSecrets(): SecretsMap {
   const pools = loadSecretPools();
   const out: SecretsMap = {};
@@ -800,8 +860,7 @@ export function saveSecret(providerId: string, key: string, opts?: { append?: bo
   ensureDir(configHome());
   const pools = loadSecretPoolsStrict();
   const k = key.trim();
-  // Never let an empty/whitespace key through: `set` would replace the pool with [""]
-  // and `add` would poison it — either way silently wiping a working key. Fail loudly.
+  // An empty key would replace or poison an existing working key pool.
   if (!k) {
     throw new ConfigError(`refusing to store an empty key for "${providerId}" — that would wipe the existing key pool`);
   }
@@ -817,27 +876,19 @@ export function saveSecret(providerId: string, key: string, opts?: { append?: bo
       .map(([pid, keys]) => (keys.length === 1 ? `${pid}: ${JSON.stringify(keys[0])}` : `${pid}: ${JSON.stringify(keys)}`))
       .join('\n') +
     '\n';
-  // Atomic write: a crash/partial write must never corrupt the existing secrets file
-  // (a corrupt file is exactly what would otherwise trip the strict-load guard above).
+  // A partial secrets write would make the existing key pool unreadable.
   const tmp = secretsPath() + '.tmp';
   fs.writeFileSync(tmp, body, 'utf8');
   if (process.platform !== 'win32') fs.chmodSync(tmp, 0o600);
   fs.renameSync(tmp, secretsPath());
 }
 
-// ---------- key rotation cursor (state.json, owned by src/state.ts) ----------
 
-/**
- * Round-robin key selection that SKIPS keys on cooldown. Advances the
- * provider's persisted cursor to the next key whose hash is not parked. If every
- * key is parked, picks the one whose cooldown expires soonest (most likely to
- * have recovered) so a run still goes out — honest best-effort, not a hard stop.
- */
 export function nextPoolKey(providerId: string, pool: string[]): string {
-  if (pool.length === 1) return pool[0]!; // nothing to rotate to; cooldown is a no-op
+  if (pool.length === 1) return pool[0]!;
   return mutateState((state) => {
     const now = Date.now();
-    const parked = activeParkedHashes(state, providerId, now); // prunes expired in place
+    const parked = activeParkedHashes(state, providerId, now);
     const cursor = state.keyCursor ?? {};
     let idx = cursor[providerId] ?? -1;
 
@@ -848,7 +899,6 @@ export function nextPoolKey(providerId: string, pool: string[]): string {
     }
 
     if (chosen === -1) {
-      // All keys parked → soonest-expiring wins.
       const entries = state.keyCooldown?.[providerId] ?? [];
       let bestUntil = Infinity;
       for (let i = 0; i < pool.length; i++) {
@@ -865,16 +915,14 @@ export function nextPoolKey(providerId: string, pool: string[]): string {
   });
 }
 
-/** A valid env var NAME. Anything else found in apiKeyEnv is a pasted secret. */
 const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
-/** How a worker is launched, derived from its provider's API dialect. */
 const RUNTIME_BY_KIND: Record<string, RuntimeId | undefined> = {
   anthropic: 'claude',
   'anthropic-compatible': 'claude',
   'codex-cli': 'codex',
-  opencode: 'opencode',        // opencode CLI owns its own auth; model = provider/model
-  'openai-compatible': 'api', // single OpenAI Chat Completions POST
+  opencode: 'opencode',
+  'openai-compatible': 'api',
 };
 
 const ID_RE = /^[a-z0-9][a-z0-9._-]*$/;
@@ -956,14 +1004,6 @@ function mergeCards(base?: WorkerConfig['card'], override?: WorkerConfig['card']
   return { ...base, ...override };
 }
 
-/**
- * Apply a provider's per-model defaults (reasoningEffort / contextWindow / price / card / budget)
- * to a bare `provider/model` handle worker. Named worker profiles get this merge at load time
- * (see the workers loop in loadConfig); a model addressed straight from a tier chain as
- * `provider/model` has no profile, so it inherits the model's config here. Without this,
- * provider-first data under `providers.<p>.models.<m>` would be invisible to handle addressing —
- * e.g. `openai-codex/gpt-6.1-sol` would silently lose its `reasoningEffort: high`.
- */
 export function withModelDefaults(base: WorkerConfig, provider: ProviderConfig | undefined): WorkerConfig {
   const modelDefaults = base.model !== undefined ? provider?.models?.[base.model] : undefined;
   if (modelDefaults === undefined) return base;
@@ -993,14 +1033,9 @@ export function withModelDefaults(base: WorkerConfig, provider: ProviderConfig |
   return w;
 }
 
+const warnedRuntimeArgs = new Set<string>();
+
 export function mergedRuntimeDescriptors(cfg: Pick<DelegatorConfig, 'runtimes'>): Record<string, RuntimeDescriptor> {
-  // A user/project runtimes override REPLACES the packaged runtime's identity (command, protocol,
-  // auth, args, parser, prompt) — omitting a field there means "unset", as it always has. But it must
-  // still INHERIT packaged *additive* defaults: the `env` map (merged key-by-key) and `authEnv`. A
-  // runtimes.yaml is typically a full copy (dlg init writes one) that goes STALE the moment delegator
-  // adds an env var or authEnv; a flat replace silently dropped those — that is how the
-  // Claude-subscription 401 slipped through here once. Override env values
-  // win on conflict; an explicit `authEnv: []` opts out of the inherited login namespace.
   const merged: Record<string, RuntimeDescriptor> = { ...loadPackagedRuntimes() };
   const overrides = [
     loadUserRuntimes(),
@@ -1010,11 +1045,20 @@ export function mergedRuntimeDescriptors(cfg: Pick<DelegatorConfig, 'runtimes'>)
     for (const [id, override] of Object.entries(layer)) {
       const base = merged[id];
       if (!base) { merged[id] = override; continue; }
+      if (override.args !== undefined && override.session === undefined && base.session
+        && !isDeepStrictEqual(override.args, base.args)) {
+        const key = JSON.stringify([configHome(), id, override.args]);
+        if (!warnedRuntimeArgs.has(key)) {
+          warnedRuntimeArgs.add(key);
+          console.error(`warning: runtime "${id}" overrides args but inherits session; check session.resumeArgs or set session: null to disable continue`);
+        }
+      }
       const env = { ...(base.env ?? {}), ...(override.env ?? {}) };
       merged[id] = {
+        ...base,
         ...override,
         ...(Object.keys(env).length ? { env } : {}),
-        ...(override.authEnv === undefined && base.authEnv !== undefined ? { authEnv: base.authEnv } : {}),
+        ...((override.authEnv ?? base.authEnv) !== undefined ? { authEnv: override.authEnv ?? base.authEnv } : {}),
       };
     }
   }
@@ -1082,9 +1126,7 @@ function inferRuntimeForProvider(
   );
 }
 
-/** Like inferRuntimeForProvider but returns undefined instead of throwing — for best-effort enrichment
- *  (effort-levels inheritance) that must NEVER break config loading when a provider has no/ambiguous
- *  runtime in this config's descriptor set. */
+// Runtime inference enriches optional metadata; ambiguity must not prevent configuration loading.
 function tryInferRuntimeForProvider(
   providerId: string,
   provider: ProviderConfig,
@@ -1196,63 +1238,9 @@ function tierChainWarnings(cfg: DelegatorConfig): string[] {
   return warnings;
 }
 
-/**
- * Move any secret values out of providers.yaml into secrets.yaml.
- * Covers both `apiKey: <value>` and the observed real-world mistake of pasting
- * the key into `apiKeyEnv:` (whose value must be an env var NAME).
- */
-function migrateInlineKeys(globalPath: string): number {
-  let text: string;
-  try {
-    text = fs.readFileSync(globalPath, 'utf8');
-  } catch {
-    return 0;
-  }
-  let parsed: unknown;
-  try {
-    parsed = parseYaml(text);
-  } catch {
-    return 0; // unparseable file will fail loudly later in loadConfig
-  }
-  const providers =
-    (parsed as { providers?: Record<string, { apiKey?: unknown; apiKeyEnv?: unknown }> } | null)
-      ?.providers ?? {};
-  let moved = 0;
-  const lineFilters: Array<(l: string) => boolean> = [];
-  for (const [pid, pv] of Object.entries(providers)) {
-    const k = pv?.apiKey;
-    if (typeof k === 'string' && k.trim() !== '') {
-      saveSecret(pid, k);
-      moved++;
-      lineFilters.push((l) => /^\s*apiKey\s*:/.test(l) && l.includes(k.trim()));
-    }
-    const ke = pv?.apiKeyEnv;
-    if (typeof ke === 'string' && ke.trim() !== '' && !ENV_NAME_RE.test(ke.trim())) {
-      // Not a legal env var name -> the user pasted the key itself here.
-      saveSecret(pid, ke);
-      moved++;
-      lineFilters.push((l) => /^\s*apiKeyEnv\s*:/.test(l) && l.includes(ke.trim()));
-    }
-  }
-  if (moved > 0) {
-    const stripped = text
-      .split(/\r?\n/)
-      .filter((l) => !lineFilters.some((f) => f(l)))
-      .join('\n');
-    fs.writeFileSync(globalPath, stripped, 'utf8');
-    process.stderr.write(
-      `delegator: moved ${moved} API key(s) from providers.yaml to secrets.yaml\n`,
-    );
-  }
-  return moved;
-}
-
-// ---------- loadConfig ----------
 
 export function loadConfig(cwd: string): DelegatorConfig {
-  // --- global ---
   const globalPath = globalConfigPath();
-  migrateInlineKeys(globalPath); // inline keys are rescued into secrets.yaml
   const globalRaw = parseYamlFile(globalPath, 'global config');
   if (globalRaw === undefined) {
     throw new ConfigError(
@@ -1260,13 +1248,8 @@ export function loadConfig(cwd: string): DelegatorConfig {
       'run: dlg init',
     );
   }
-  assertNoRemovedFields(globalRaw, `Global config (${globalPath})`);
+  const g = parseUserConfig(RawGlobalYamlSchema, globalRaw, `Global config (${globalPath})`);
 
-  const globalParsed = RawGlobalYamlSchema.safeParse(globalRaw);
-  if (!globalParsed.success) throw zodError(globalParsed.error, `Global config (${globalPath})`);
-  const g = globalParsed.data;
-
-  // --- project ---
   const projectPath = projectConfigPath(cwd);
   let p: z.infer<typeof RawProjectYamlSchema> | undefined;
   if (fs.existsSync(projectPath)) {
@@ -1282,27 +1265,17 @@ export function loadConfig(cwd: string): DelegatorConfig {
       );
     }
     const projectRaw = parseYaml(projectText) as unknown;
-    assertNoRemovedFields(projectRaw, `Project config (${projectPath})`);
-    // Check for unknown top-level keys
-    const projectParsed = RawProjectYamlSchema.safeParse(projectRaw);
-    if (!projectParsed.success) throw zodError(projectParsed.error, `Project config (${projectPath})`);
-    p = projectParsed.data;
+    p = parseUserConfig(RawProjectYamlSchema, projectRaw, `Project config (${projectPath})`);
   }
 
-  // --- merge: project wins over global per section ---
-
-  // defaults
   const gDef = g.defaults ?? {};
   const pDef = p?.defaults ?? {};
 
-  // budget: merge global budget then apply project override
   const gBudgetRaw = gDef.budget;
   const pBudgetRaw = pDef.budget;
   const gBudget = gBudgetRaw ? normaliseBudget(gBudgetRaw) : undefined;
   const pBudget = pBudgetRaw ? normaliseBudget(pBudgetRaw) : undefined;
   const mergedBudget: BudgetSpec = {
-    // Wall-clock is the ONLY run limit. Iterations (top-level model turns) are counted for
-    // statistics in the envelope, never capped; the stall detector guards stuck runs.
     wallClockMs: pBudget?.wallClockMs ?? gBudget?.wallClockMs ?? 900_000,
   };
 
@@ -1319,6 +1292,24 @@ export function loadConfig(cwd: string): DelegatorConfig {
     silenceKillSeconds: pDef.silenceKillSeconds ?? gDef.silenceKillSeconds ?? 300,
     keepRuns: pDef.keepRuns ?? gDef.keepRuns ?? 0,
     worktreeRetention: pDef.worktreeRetention ?? gDef.worktreeRetention ?? 'keep-unfinished',
+    deps: {
+      mode: pDef.deps?.mode ?? gDef.deps?.mode ?? 'copy',
+      copyConcurrency: pDef.deps?.copyConcurrency ?? gDef.deps?.copyConcurrency ?? 16,
+    },
+    continue: {
+      keepWorktreeMs: pDef.continue?.keepWorktree ?? gDef.continue?.keepWorktree ?? parseDuration('1h'),
+      cacheTtlWarnMs: pDef.continue?.cacheTtlWarn ?? gDef.continue?.cacheTtlWarn ?? parseDuration('5m'),
+    },
+    worktrees: {
+      maxBytes: pDef.worktrees?.maxBytes !== undefined
+        ? pDef.worktrees.maxBytes
+        : gDef.worktrees?.maxBytes !== undefined
+          ? gDef.worktrees.maxBytes
+          : 20 * 1024 ** 3,
+      gcIntervalMs: pDef.worktrees?.gcInterval ?? gDef.worktrees?.gcInterval ?? parseDuration('1h'),
+      abandonedUnfinishedMs: pDef.worktrees?.abandonedUnfinished ?? gDef.worktrees?.abandonedUnfinished ?? parseDuration('72h'),
+      autoGc: pDef.worktrees?.autoGc ?? gDef.worktrees?.autoGc ?? true,
+    },
     queueTimeoutSeconds: pDef.queueTimeoutSeconds ?? gDef.queueTimeoutSeconds ?? 1800,
     queuePollSeconds: pDef.queuePollSeconds ?? gDef.queuePollSeconds ?? 3,
     autoApply: {
@@ -1331,13 +1322,11 @@ export function loadConfig(cwd: string): DelegatorConfig {
     },
     breaker: {
       failures: pDef.breaker?.failures ?? gDef.breaker?.failures ?? 3,
-      // durationSchema already normalised `cooldown` to ms.
       cooldownMs: pDef.breaker?.cooldown ?? gDef.breaker?.cooldown ?? 600_000,
     },
     keyCooldownMs: pDef.keyCooldown ?? gDef.keyCooldown ?? 900_000,
   };
 
-  // privacy
   const gPriv = g.privacy ?? {};
   const pPriv = p?.privacy ?? {};
   const privacy: DelegatorConfig['privacy'] = {
@@ -1360,16 +1349,18 @@ export function loadConfig(cwd: string): DelegatorConfig {
   if (usingNewShape) {
     for (const providerId of Object.keys(rawProviders)) assertConfigId('provider', providerId);
     for (const profileId of Object.keys(g.workers ?? {})) assertConfigId('profile', profileId);
-    // A name MAY be both a runtime and a provider: a self-routing CLI (pi, opencode) is naturally
-    // both — the launcher AND its own auth/model namespace. Handle positions disambiguate
-    // (`pi/model` = provider pi; `pi/provider/model` = runtime pi), so there is no clash to forbid.
+    // Handle positions disambiguate a self-routing CLI that is both a runtime and a provider.
   }
 
-  // providers — global only (project config cannot set providers). New-shape
-  // provider/model trees are collapsed back into the legacy provider object so
-  // registry/runner keep consuming ProviderConfig unchanged in Stage 1.
   const providers: Record<string, ProviderConfig> = {};
   for (const [providerId, raw] of Object.entries(rawProviders)) {
+    const inlineKey = raw.apiKey?.trim();
+    const misplacedKey = raw.apiKeyEnv?.trim();
+    if (inlineKey || (misplacedKey && !ENV_NAME_RE.test(misplacedKey))) {
+      process.stderr.write(
+        `delegator: legacy inline key for provider "${providerId}"; run "dlg key set ${providerId}" with the key on stdin, then remove the inline key from providers.yaml\n`,
+      );
+    }
     const v = raw as z.infer<typeof AnyProviderConfigSchema>;
     if ('kind' in v) {
       const pa = protocolAuthFromKind(v.kind);
@@ -1422,8 +1413,6 @@ export function loadConfig(cwd: string): DelegatorConfig {
     }
   }
 
-  // workers — normalise partial budgets; INFER runtime from the provider's kind
-  // for old shape, or from declared runtimes/provider.defaultRuntime for new shape.
   const workers: Record<string, WorkerConfig> = {};
   const driftWarnings = new Set<string>();
   const loadWarnings: string[] = [];
@@ -1473,7 +1462,7 @@ export function loadConfig(cwd: string): DelegatorConfig {
     const resolvedEffort: { levels: string[]; default?: string } = modelDefaults !== undefined
       ? effectiveEffortLevels(modelDefaults.reasoningEffort, runtimeEffort)
       : { levels: [] };
-    const w = {
+    const w = withModelDefaults({
       ...v,
       ...(selectedRuntime !== undefined ? { runtime: selectedRuntime } : {}),
       ...(v.reasoningEffort === undefined && resolvedEffort.default !== undefined
@@ -1489,7 +1478,7 @@ export function loadConfig(cwd: string): DelegatorConfig {
         ? { price: modelDefaults.price }
         : {}),
       card: mergeCards(modelDefaults?.card, v.card),
-    } as WorkerConfig;
+    } as WorkerConfig, provider);
     const budgetFromWorker = v.budget !== undefined ? normalisePartialBudget(v.budget) : undefined;
     const budgetFromModel = modelDefaults?.budget !== undefined ? normalisePartialBudget(modelDefaults.budget) : undefined;
     if (budgetFromModel !== undefined || budgetFromWorker !== undefined) {
@@ -1522,8 +1511,7 @@ export function loadConfig(cwd: string): DelegatorConfig {
           : undefined;
       if (driftHandle !== undefined && !driftWarnings.has(driftHandle)) {
         driftWarnings.add(driftHandle);
-        // Collected, NOT written to stderr: the hot path (dlg run, --json) stays clean.
-        // Surfaced only by config-inspection commands (providers/doctor).
+        // Inspection warnings stay out of run output so machine-readable results remain usable.
         loadWarnings.push(
           `identity-drift: old handle "${driftHandle}" changes meaning under the new / grammar; declare it as an explicit profile alias`,
         );
@@ -1533,7 +1521,6 @@ export function loadConfig(cwd: string): DelegatorConfig {
     workers[workerId] = w;
   }
 
-  // tiers — shallow-merge per tier name; normalise budgets
   const tiersG: Record<string, TierConfig> = {};
   for (const [k, v] of Object.entries(g.tiers ?? {})) {
     const t = { ...v } as TierConfig;
@@ -1552,13 +1539,10 @@ export function loadConfig(cwd: string): DelegatorConfig {
   }
   const tiers: Record<string, TierConfig> = { ...tiersG, ...tiersP };
 
-  // verify — project wins over global
   const verify: VerifySpec | undefined = p?.verify ?? g.verify;
 
-  // restrict — project wins over global (the project's allow-list is the cap)
   const restrict = p?.restrict ?? g.restrict;
 
-  // --- assemble ---
   const assembled: DelegatorConfig = {
     version: 1,
     defaults,
@@ -1571,12 +1555,10 @@ export function loadConfig(cwd: string): DelegatorConfig {
     ...(restrict !== undefined ? { restrict } : {}),
   };
 
-  // final validation
   const finalCheck = DelegatorConfigSchema.safeParse(assembled);
   if (!finalCheck.success) throw zodError(finalCheck.error, 'Config validation failed');
 
-  // Attach derived warnings AFTER validation: the schema is .strict() and would
-  // reject this non-config field, so it is not a YAML input — purely a load diagnostic.
+  // Derived diagnostics are attached after strict validation because they are not configuration fields.
   const out = finalCheck.data as unknown as DelegatorConfig;
   loadWarnings.push(...tierChainWarnings(out));
   if (loadWarnings.length) out.warnings = loadWarnings;

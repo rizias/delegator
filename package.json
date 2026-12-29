@@ -25,7 +25,7 @@
   ],
   "type": "module",
   "engines": {
-    "node": ">=20"
+    "node": ">=22.18"
   },
   "bin": {
     "dlg": "./dist/cli.js",
@@ -53,7 +53,7 @@
     "check": "tsc -p tsconfig.json --noEmit",
     "prepack": "npm run build",
     "prepublishOnly": "npm test",
-    "test": "npm run build && node --test",
+    "test": "npm run build && node --test --import ./tests/setup.mjs",
     "version": "node scripts/changelog-release.mjs"
   },
   "publishConfig": {

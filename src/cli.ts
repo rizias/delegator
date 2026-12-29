@@ -1,30 +1,28 @@
 #!/usr/bin/env node
-// CLI surface. Every command supports --json via one global flag + a central renderer (emit).
 
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import { spawn, spawnSync } from 'node:child_process';
 import { Command } from 'commander';
 import { stringify as stringifyYaml } from 'yaml';
-import type { CouncilEnvelope, CouncilModelRef, Envelope, Policy, ReasoningEffort } from './types.js';
+import type { CouncilEnvelope, CouncilModelRef, DepsMode, Envelope, Policy, ReasoningEffort } from './types.js';
 import { globalConfigPath, runsJournalPath, tailOf, updateCheckPath, dirSizeBytes } from './paths.js';
-import { ConfigError, loadConfig, loadSecretPools, parseDuration, saveSecret, updateProviderDisabled } from './config.js';
+import { ConfigError, loadConfig, loadPackagedRuntimes, loadUserRuntimes, loadSecretPools, parseDuration, saveSecret, updateProviderDisabled } from './config.js';
 import { listWorkers, resolveRunPlan, buildPlanView, type PlanView } from './registry.js';
 import { buildComparison, type ComparisonView } from './compare.js';
 import { fetchProviderModels } from './models.js';
 import { initConfigHome, initProject } from './scaffold.js';
 import { resolveBinary, killTree } from './proc.js';
 import { scopeOccupancy } from './semaphore.js';
-import { executeRun, applyRun, undoRun } from './runner.js';
+import { executeRun, executeContinue, applyRun, undoRun } from './runner.js';
 import { runCouncil } from './council.js';
 import { assertGitRepo, removeWorktree, pruneWorktreeAdmin } from './worktree.js';
 import * as store from './runstore.js';
 
 const program = new Command();
-// Single source of version truth = package.json (read at runtime — works when installed
-// globally too, since npm always ships package.json next to dist/).
 const VERSION = (() => {
   try {
     return (JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version?: string }).version ?? '0.0.0';
@@ -32,7 +30,7 @@ const VERSION = (() => {
     return '0.0.0';
   }
 })();
-program.name('dlg').description('delegator — brainless dispatch to cheap agentic workers (alias: delegator)').version(VERSION, '-v, --version');
+program.name('dlg').description('delegator — dispatch bounded coding tasks from your main AI agent to separate model pools, then verify the patches locally (alias: delegator)').version(VERSION, '-v, --version');
 
 function defineCommand(nameAndArgs: string): Command {
   return program.command(nameAndArgs).option('--json', 'output machine-readable JSON');
@@ -60,11 +58,6 @@ function compareSemver(a: string, b: string): number {
   return 0;
 }
 
-// update-check.json holds BOTH the npm-version check and the skill check. These helpers merge a single
-// field instead of overwriting the file, so within one process the two checks don't clobber each other.
-// The cache is deliberately best-effort: the npm check runs in a detached child, so two writers (or two
-// concurrent `dlg` runs) can still race on the read-merge-write. Accepted — a dropped field just triggers
-// a benign re-check next run; no skill is left stale and no file is corrupted. Not worth a cross-proc lock.
 function readUpdateCheck(): { checkedAt?: number; latest?: string; skillCheckedAt?: number; skillCheckedVersion?: string } {
   try { return JSON.parse(fs.readFileSync(updateCheckPath(), 'utf8')); } catch { return {}; }
 }
@@ -72,7 +65,7 @@ function writeUpdateCheck(patch: Record<string, unknown>): void {
   try {
     fs.mkdirSync(path.dirname(updateCheckPath()), { recursive: true });
     fs.writeFileSync(updateCheckPath(), JSON.stringify({ ...readUpdateCheck(), ...patch }), 'utf8');
-  } catch { /* cache is best-effort */ }
+  } catch {  }
 }
 
 function spawnUpdateCheck(cachePath: string): void {
@@ -108,8 +101,7 @@ try {
 
 function maybeCheckForUpdate(): void {
   try {
-    // argv[2] === 'update' (the sub-command, not includes()) so `dlg update` doesn't nag you to run the
-    // very command you're running — while a prompt like `dlg run "update readme"` still gets the nudge.
+    // Check the subcommand position so a prompt containing 'update' does not suppress the notice.
     if (process.env.CI || process.argv.includes('--json') || process.argv.includes('--version') || process.argv.includes('-v') || process.argv[2] === 'update') return;
     const cachePath = updateCheckPath();
     const cached = readUpdateCheck();
@@ -120,13 +112,9 @@ function maybeCheckForUpdate(): void {
     if (!stale && latest && compareSemver(latest, VERSION) > 0) {
       process.stderr.write(`\x1b[2mdelegator ${latest} available (you have ${VERSION}) — run: dlg update\x1b[0m\n`);
     }
-  } catch { /* update checks must never affect startup */ }
+  } catch {}
 }
 
-// On startup, silently bring installed GLOBAL skills up to the version this dlg ships. No flag, no
-// command — updating the dlg binary is what updates the skills. Cached (TTL + this dlg's version) in
-// the same update-check.json so it isn't recomputed every command. Skipped under CI (never mutate a
-// CI home) and for --version.
 function maybeAutoUpdateSkills(): void {
   try {
     if (process.env.CI || process.argv.includes('--version') || process.argv.includes('-v')) return;
@@ -139,8 +127,7 @@ function maybeAutoUpdateSkills(): void {
     let failed = false;
     for (const s of scanInstalledSkills()) {
       if (!s.stale) continue;
-      // Isolate a per-host copy failure (e.g. an unreadable/locked dest) so one bad path can't stop the
-      // others; if anything failed, don't mark the check fresh, so the next run retries it.
+      // One locked skill destination must not prevent other hosts from refreshing.
       try { fs.copyFileSync(adapterPath(...s.template), s.path); refreshed++; }
       catch { failed = true; }
     }
@@ -148,7 +135,7 @@ function maybeAutoUpdateSkills(): void {
     if (refreshed && !process.argv.includes('--json')) {
       process.stderr.write(`\x1b[2mdelegator: refreshed ${refreshed} installed skill(s) to the current version\x1b[0m\n`);
     }
-  } catch { /* skill auto-update must never affect startup */ }
+  } catch {  }
 }
 
 function fail(e: unknown): never {
@@ -176,16 +163,51 @@ function parseCouncilWorkers(value: string | undefined): CouncilModelRef[] {
   return value.split(',').map((s) => s.trim()).filter(Boolean).map((handle) => ({ handle }));
 }
 
+function parseDepsOption(deps: string | boolean | undefined): DepsMode | undefined {
+  if (deps === undefined || deps === true) return undefined;
+  if (deps === false) return 'none';
+  if (deps !== 'copy' && deps !== 'none') {
+    throw new ConfigError(`bad --deps value "${deps}": expected copy or none`);
+  }
+  return deps;
+}
+
+function formatGcSkipped(skipped: store.GcReport['skipped']): string {
+  const parts: string[] = [];
+  if (skipped.active > 0) parts.push(`active=${skipped.active}`);
+  if (skipped['continuation-ttl'] > 0) parts.push(`warm-ttl=${skipped['continuation-ttl']}`);
+  if (skipped['pinned-keep'] > 0) parts.push(`pinned-keep=${skipped['pinned-keep']}`);
+  if (skipped['pinned-unfinished'] > 0) parts.push(`unfinished=${skipped['pinned-unfinished']}`);
+  if (skipped['unreadable-meta'] > 0) parts.push(`unreadable=${skipped['unreadable-meta']}`);
+  if (skipped['legacy-unreadable-guard'] > 0) parts.push(`legacy-guard=${skipped['legacy-unreadable-guard']}`);
+  if (skipped.locked > 0) parts.push(`locked=${skipped.locked}`);
+  return parts.join(', ');
+}
+
 function parseNonNegativeInt(value: string, name: string): number {
   if (!/^\d+$/.test(value)) throw new ConfigError(`${name} must be a non-negative integer`);
   return Number(value);
+}
+
+function formatSessionAge(ms: number): string {
+  const seconds = Math.floor(ms / 1000);
+  return `${Math.floor(seconds / 3600) ? `${Math.floor(seconds / 3600)}h` : ''}`
+    + `${Math.floor(seconds / 60) % 60 ? `${Math.floor(seconds / 60) % 60}m` : ''}`
+    + `${seconds % 60 ? `${seconds % 60}s` : seconds === 0 ? '0s' : ''}`;
 }
 
 function printEnvelope(env: Envelope): void {
   const t = env.usage.tokens?.total ? `, tokens ${formatTokens(env.usage.tokens.total, env.usage.tokens.reasoning)}` : '';
   const it = env.usage.iterations ? `, iterations ${env.usage.iterations}` : '';
   console.log(`run ${env.runId} — ${env.status} (worker ${env.workerId}, ${Math.round(env.usage.wallClockMs / 1000)}s${t}${it})`);
+  if (env.continuation) {
+    const c = env.continuation;
+    console.log('continuation:');
+    console.log(`  parent: ${c.parentRunId}\n  root: ${c.rootRunId}\n  depth: ${c.depth}`);
+    console.log(`  sessionId: ${c.sessionId}\n  sessionAge: ${formatSessionAge(c.sessionAgeMs)}\n  cacheLikelyWarm: ${c.cacheLikelyWarm}`);
+  } else if (env.sessionId) console.log(`session: ${env.sessionId}`);
   if (env.changes.diffStat) console.log(`diff: ${env.changes.diffStat}`);
+  if (env.changes.incrementalDiffStat !== undefined) console.log(`incremental diff: ${env.changes.incrementalDiffStat || '(empty)'}`);
   if (env.changes.filesTouched.length) console.log(`files: ${env.changes.filesTouched.join(', ')}`);
   const v = env.verification;
   console.log(`verification: build ${v.build.status} · test ${v.test.status} · lint ${v.lint.status}`);
@@ -219,7 +241,7 @@ defineCommand('init')
   .description('one-time setup: create ~/.delegator (registry + secrets templates)')
   .action((opts: { json?: boolean }) => {
     const r = initConfigHome();
-    initProject(process.cwd()); // silent best-effort; runs also do this on demand
+    initProject(process.cwd());
     emit({
       created: r.created,
       configPath: r.path,
@@ -317,9 +339,6 @@ defineCommand('doctor')
     const binaries = ['git', 'claude', 'codex', 'opencode', 'pi'].map((bin) => ({ bin, path: resolveBinary(bin) }));
     const env = ['OPENAI_API_KEY', 'ZAI_API_KEY', 'DEEPSEEK_API_KEY', 'NVIDIA_API_KEY'].map((name) => ({ name, set: Boolean(process.env[name]) }));
     const config = fs.existsSync(globalConfigPath()) ? globalConfigPath() : undefined;
-    // A resolved binary is NOT the same as a usable worker: each CLI owns its own login, and
-    // delegator only spawns it. A found-but-not-logged-in CLI fails at request time with 401 /
-    // "not logged in" (which can even surface as a timeout while the CLI retries). Say so here.
     const loginReminder = binaries.some((b) => b.bin !== 'git' && b.path)
       ? 'A found worker CLI still needs its OWN login — delegator runs it, it does not log in for you. '
         + 'If a run fails with 401 / "not logged in" (or times out retrying), authenticate that CLI in '
@@ -331,7 +350,18 @@ defineCommand('doctor')
       const cfg = loadConfig(process.cwd());
       const infos = listWorkers(cfg);
       const avail = infos.filter((w) => w.status === 'available').length;
-      doctorLoad = { warnings: cfg.warnings ?? [], infos, available: avail };
+      const warnings = [...(cfg.warnings ?? [])];
+      const packaged = loadPackagedRuntimes();
+      for (const [source, entries] of [
+        ['runtimes.yaml', loadUserRuntimes()], ['providers.yaml runtimes', cfg.runtimes ?? {}],
+      ] as const) {
+        for (const [id, descriptor] of Object.entries(entries)) {
+          if (packaged[id] && isDeepStrictEqual(descriptor, packaged[id])) {
+            warnings.push(`runtime "${id}" in ${source} matches the built-in descriptor; remove this redundant override to receive future defaults`);
+          }
+        }
+      }
+      doctorLoad = { warnings, infos, available: avail };
     } catch (e) {
       configError = String(e instanceof Error ? e.message : e);
     }
@@ -352,7 +382,7 @@ defineCommand('doctor')
       } : {}),
       ...(configError ? { configError } : {}),
     }, () => {
-      console.log(`node: ${node} ${Number(node.split('.')[0]) >= 20 ? 'ok' : 'TOO OLD (need >=20)'}`);
+      console.log(`node: ${node} ${compareSemver(node, '22.18') >= 0 ? 'ok' : 'TOO OLD (need >=22.18)'}`);
       for (const bin of ['git', 'claude', 'codex', 'opencode', 'pi']) {
         const p = binaries.find((b) => b.bin === bin)!.path;
         console.log(`${bin}: ${p ?? 'NOT FOUND'}`);
@@ -394,9 +424,7 @@ for (const action of ['disable', 'enable'] as const) {
     });
 }
 
-// A plain program.command (not defineCommand): the `key` group has no action of its own, and adding
-// `--json` here would shadow the same flag on its set/add/list subcommands (a duplicate parent option
-// swallows the child's value), so per-subcommand `--json` would silently stop working.
+// A parent --json option would shadow the key subcommands' own --json values.
 const keyCmd = program.command('key')
   .description('manage provider API keys (secrets.yaml — never readable by agents)');
 
@@ -500,7 +528,6 @@ defineCommand('restrict')
       if (opts.workers) block.workers = opts.workers.split(',').map((s) => s.trim()).filter(Boolean);
       if (opts.tiers) block.tiers = opts.tiers.split(',').map((s) => s.trim()).filter(Boolean);
       if (fs.existsSync(projPath)) {
-        // Don't clobber an existing project file — show the block to paste.
         const yaml = opts.clear ? 'restrict: {}   # (or delete this key)' : stringifyYaml({ restrict: block }).trim();
         emit({ written: false, projectConfigPath: projPath, yaml }, () => {
           console.log(`.delegator.yaml already exists. Set this key by hand:\n\n${yaml}`);
@@ -531,10 +558,13 @@ defineCommand('run')
   .option('--tools <names>', 'comma-separated allowed tools for compatible runtimes')
   .option('--dirty', 'review the current working tree in an isolated filesystem snapshot')
   .option('--include-untracked', 'include untracked, non-ignored files in a dirty snapshot')
+  .option('--no-deps', 'skip copying node_modules into the worktree (0 ms, 0 bytes)')
+  .option('--deps <mode>', 'dependency provisioning mode: copy | none')
   .option('--cwd <dir>', 'project root', process.cwd())
   .action(async (opts: {
     worker?: string; tier?: string; briefFile?: string; message?: string; task?: string;
     policy?: string; budget?: string; effort?: string; tools?: string; dirty?: boolean; includeUntracked?: boolean;
+    deps?: string | boolean;
     cwd: string; json?: boolean;
   }) => {
     try {
@@ -550,6 +580,7 @@ defineCommand('run')
       }
       const policy = (opts.policy ?? cfg.defaults.policy) as Policy;
       if (!['auto', 'review', 'plan-first'].includes(policy)) throw new ConfigError(`bad policy: ${policy}`);
+      const depsMode = parseDepsOption(opts.deps);
       const budgetOverride: { wallClockMs?: number } = {};
       if (opts.budget) budgetOverride.wallClockMs = parseDuration(opts.budget);
       const env = await executeRun({
@@ -558,15 +589,58 @@ defineCommand('run')
         ...(opts.tools !== undefined ? { toolsOverride: parseToolsList(opts.tools) ?? [] } : {}),
         ...(opts.dirty ? { dirty: true } : {}),
         ...(opts.includeUntracked ? { includeUntracked: true } : {}),
+        ...(depsMode !== undefined ? { deps: depsMode } : {}),
       }, cfg);
       emit(env, () => printEnvelope(env), opts.json);
-      // Exit codes (documented in --help and USAGE.md):
-      //   0 completed · 2 usage/config error · 3 rejected (never started)
-      //   4 finished with a non-success status (partial / requires-review / failed / killed-*) — envelope is valid
-      //   1 internal CLI error
       const code = env.status === 'completed' ? 0 : env.status === 'rejected' ? 3 : 4;
       process.exit(code);
     } catch (e) { fail(e); }
+  });
+
+defineCommand('continue [runId]')
+  .description('continue the chain head in the same worker session. Exit codes: 0 completed, 4 non-success, 3 rejected, 2 usage/config, 1 CLI error')
+  .option('--last', 'continue the newest non-rejected run in this project')
+  .option('-m, --message <text>', 'follow-up task')
+  .option('--task <text>', 'alias of -m')
+  .option('-f, --brief-file <path>', 'follow-up brief file')
+  .option('--budget <duration>', 'wall-clock budget, e.g. 10m')
+  .option('--effort <level>', 'reasoning effort for this turn')
+  .option('--policy <policy>', 'auto | review | plan-first')
+  .option('--cwd <dir>', 'project root', process.cwd())
+  .exitOverride((err) => { if (err.exitCode === 0) process.exit(0); throw new ConfigError(err.message); })
+  .action(async (runId: string | undefined, opts: {
+    last?: boolean; message?: string; task?: string; briefFile?: string; budget?: string;
+    effort?: string; policy?: string; cwd: string; json?: boolean;
+  }) => {
+    try {
+      if (Boolean(runId) === Boolean(opts.last)) throw new ConfigError('specify exactly one runId or --last');
+      if ([opts.message, opts.task, opts.briefFile].filter((v) => v !== undefined).length !== 1) {
+        throw new ConfigError('pass exactly one of -m, --task or -f');
+      }
+      let brief = opts.task ?? opts.message ?? '';
+      if (opts.briefFile) {
+        try { brief = fs.readFileSync(opts.briefFile, 'utf8'); }
+        catch { throw new ConfigError(`cannot read brief file: ${opts.briefFile}`); }
+      }
+      if (!brief.trim()) throw new ConfigError('no task: pass -f <file> or --task "<text>"');
+      store.setRunsProject(opts.cwd);
+      const cfg = loadConfig(opts.cwd);
+      const policy = opts.policy ?? cfg.defaults.policy;
+      if (policy !== 'auto' && policy !== 'review' && policy !== 'plan-first') throw new ConfigError(`bad policy: ${policy}`);
+      const parentRunId = runId ?? store.listRuns().find((m) => store.readEnvelope(m.id)?.status !== 'rejected')?.id;
+      if (!parentRunId) throw new ConfigError('no non-rejected run in this project');
+      const env = await executeContinue({ parentRunId, brief, cwd: opts.cwd, policy,
+        ...(opts.budget ? { budgetOverride: { wallClockMs: parseDuration(opts.budget) } } : {}),
+        ...(opts.effort ? { effortOverride: opts.effort } : {}),
+        ...(!opts.json ? { onStart: (info: NonNullable<Envelope['continuation']>, worker: string) => {
+          const age = formatSessionAge(info.sessionAgeMs);
+          console.error(`continuing ${info.parentRunId} (session ${info.sessionId}, worker ${worker}) — session age ${age}`);
+          if (!info.cacheLikelyWarm) console.error(`warning: session idle ${age} > ${formatSessionAge(cfg.defaults.continue.cacheTtlWarnMs)} — provider prompt cache likely expired; full context will be re-billed`);
+        } } : {}),
+      }, cfg);
+      emit(env, () => printEnvelope(env), opts.json);
+      process.exit(env.status === 'completed' ? 0 : env.status === 'rejected' ? 3 : 4);
+    } catch (err) { fail(err); }
   });
 
 defineCommand('council')
@@ -579,9 +653,11 @@ defineCommand('council')
   .option('--min-proposers <n>', 'minimum usable answers for quorum', '2')
   .option('--max-retries <n>', 'retries per worker', '0')
   .option('--aggregate <model>', 'run one final model over the bundle')
+  .option('--no-deps', 'skip copying node_modules into council worktrees')
+  .option('--deps <mode>', 'dependency provisioning mode: copy | none')
   .action(async (opts: {
     worker?: string; briefFile?: string; message?: string; cwd: string; budget?: string;
-    minProposers: string; maxRetries: string; aggregate?: string; json?: boolean;
+    minProposers: string; maxRetries: string; aggregate?: string; deps?: string | boolean; json?: boolean;
   }) => {
     try {
       store.setRunsProject(opts.cwd);
@@ -589,6 +665,7 @@ defineCommand('council')
       let brief = opts.message ?? '';
       if (opts.briefFile) brief = fs.readFileSync(opts.briefFile, 'utf8');
       if (!brief.trim()) throw new ConfigError('no task: pass -f <file> or -m "<text>"');
+      const depsMode = parseDepsOption(opts.deps);
       const env = await runCouncil({
         task: brief,
         cwd: opts.cwd,
@@ -599,6 +676,7 @@ defineCommand('council')
           maxRetriesPerWorker: parseNonNegativeInt(opts.maxRetries, '--max-retries'),
         },
         ...(opts.aggregate ? { aggregateWith: opts.aggregate } : {}),
+        ...(depsMode !== undefined ? { deps: depsMode } : {}),
       }, cfg);
       emit(env, () => printCouncilEnvelope(env), opts.json);
       process.exit(0);
@@ -665,7 +743,6 @@ defineCommand('route')
     try {
       store.setRunsProject(opts.cwd);
       const cfg = loadConfig(opts.cwd);
-      // tolerant: inspection never aborts — an unconfigured/missing-key head is shown, not thrown.
       const plan = resolveRunPlan(cfg, { workerId: opts.worker }, { tolerant: true });
       emit(plan, () => printRoute(plan), opts.json);
     } catch (e) { fail(e); }
@@ -720,14 +797,22 @@ defineCommand('status [id]')
       store.setRunsProject(opts.cwd);
       if (id) {
         const meta = store.readMeta(id);
-        emit(meta, () => {
+        const chain = store.runChain(id).filter((m) => store.readEnvelope(m.id)?.status !== 'rejected')
+          .map((m) => ({ runId: m.id, state: m.state, status: store.readEnvelope(m.id)?.status ?? m.state,
+            applied: store.readEnvelope(m.id)?.changes.applied ?? false }));
+        const head = store.chainHead(id);
+        const sessionAgeMs = head.session ? Math.max(0, Date.now() - new Date(head.endedAt ?? head.createdAt).getTime()) : undefined;
+        emit({ ...meta, chain, ...(sessionAgeMs !== undefined ? { sessionAgeMs } : {}) }, () => {
           const end = meta.endedAt ? new Date(meta.endedAt).getTime() : Date.now();
           const elapsed = Math.round((end - new Date(meta.createdAt).getTime()) / 1000);
           console.log(`${meta.id}  ${meta.state}  worker=${meta.workerId}  elapsed=${elapsed}s`);
+          console.log('chain:');
+          for (const member of chain) console.log(`  ${member.runId} ${member.status} applied=${member.applied}`);
+          if (sessionAgeMs !== undefined) console.log(`session age: ${formatSessionAge(sessionAgeMs)}`);
           const tail = store.readEventsTail(id, 3);
           let lastTs: number | null = null;
           for (const l of tail) {
-            try { lastTs = (JSON.parse(l) as { ts: number }).ts; } catch { /* skip */ }
+            try { lastTs = (JSON.parse(l) as { ts: number }).ts; } catch {  }
           }
           if (lastTs !== null && !meta.endedAt) {
             console.log(`last activity: ${Math.round((Date.now() - lastTs) / 1000)}s ago`);
@@ -736,7 +821,7 @@ defineCommand('status [id]')
             try {
               const ev = JSON.parse(l) as { stream: string; raw: string };
               console.log(`  [${ev.stream}] ${ev.raw.slice(0, 120)}`);
-            } catch { /* skip */ }
+            } catch {  }
           }
         }, opts.json);
         return;
@@ -744,7 +829,7 @@ defineCommand('status [id]')
       const metas = store.listRuns();
       emit(metas, () => {
         for (const m of metas.slice(0, 30)) {
-          console.log(`${m.id}  ${m.state.padEnd(10)} ${m.workerId.padEnd(14)} ${m.createdAt}`);
+          console.log(`${m.id}  ${m.state.padEnd(10)} ${m.workerId.padEnd(14)} ${m.createdAt}${m.parentRunId ? ` ↳ continues ${m.parentRunId}` : ''}`);
         }
         if (!metas.length) console.log('no runs yet');
       }, opts.json);
@@ -828,22 +913,15 @@ defineCommand('kill <id>')
     } catch (e) { fail(e); }
   });
 
-// Adapters ship INSIDE the package (adapters/ next to dist/) — the single source
-// of truth is the repo; installation copies from here into the host's location.
 function adapterPath(...segments: string[]): string {
-  const here = path.dirname(fileURLToPath(import.meta.url)); // <pkg>/dist
+  const here = path.dirname(fileURLToPath(import.meta.url));
   return path.join(here, '..', 'adapters', ...segments);
 }
 
-// NOTE: a plain program.command (not defineCommand) — the `skill` group has no action of its own, and
-// adding `--json` here would shadow the same flag on its show/install subcommands (a duplicate parent
-// option swallows the child's value), so per-subcommand `--json` would silently stop working.
+// A parent --json option would shadow the skill subcommands' own --json values.
 const skillCmd = program.command('skill')
   .description('install a host skill (teach an orchestrator when/how to delegate) — NOT the per-worker equip.skills CLI toggles');
 
-// Bundled host skills. ONE table drives install, the supported-host list, and the startup auto-refresh
-// so the paths can never drift. Each host's SKILL.md frontmatter carries metadata.delegator-skill-version
-// (a UTC timestamp), so the startup check can tell an installed copy from the version this dlg ships.
 type SkillHost = { host: string; aliases?: string[]; template: string[]; dir: string[]; installedMsg: string };
 const SKILL_HOSTS: SkillHost[] = [
   { host: 'claude-code', template: ['claude-code', 'skills', 'delegator', 'SKILL.md'], dir: ['.claude', 'skills', 'delegator'],
@@ -856,25 +934,19 @@ const SKILL_HOSTS: SkillHost[] = [
 const findSkillHost = (host: string): SkillHost | undefined =>
   SKILL_HOSTS.find((h) => h.host === host || (h.aliases?.includes(host) ?? false));
 const skillDest = (h: SkillHost): string => path.join(os.homedir(), ...h.dir, 'SKILL.md');
-// Read the version stamped in an installed skill's frontmatter (metadata.delegator-skill-version).
-// Scope the search to the FIRST `---`-delimited frontmatter block so a stray line in the body can't be
-// mistaken for the stamp; no frontmatter / no stamp → 'unknown' (treated as stale by scanInstalledSkills).
+// Restrict stamp lookup to frontmatter so a body example cannot impersonate the installed version.
 function skillVersion(text: string): string {
   const norm = text.replace(/\r\n/g, '\n');
   const fm = norm.match(/^---\n([\s\S]*?)\n---/);
   const m = (fm?.[1] ?? '').match(/^\s*delegator-skill-version:\s*["']?([^"'\n]+?)["']?\s*$/m);
   return m?.[1]?.trim() ?? 'unknown';
 }
-// Scan the GLOBAL install location of every host for an installed delegator skill and compare its
-// version STAMP (not content) to the stamp this dlg ships. Drives the startup auto-refresh.
 function scanInstalledSkills(): Array<{ host: string; path: string; installed: string; shipped: string; stale: boolean; template: string[] }> {
   const out: Array<{ host: string; path: string; installed: string; shipped: string; stale: boolean; template: string[] }> = [];
   for (const skillHost of SKILL_HOSTS) {
     const p = path.join(os.homedir(), ...skillHost.dir, 'SKILL.md');
     if (!fs.existsSync(p)) continue;
-    // Per-host isolation: an unreadable installed file (or a missing shipped template) must not abort the
-    // scan of the OTHER hosts. On a read failure treat the install as stale so the refresh tries to heal
-    // it by overwriting with the shipped copy.
+    // Treat a read failure as stale so other hosts can still refresh and the failed host can retry.
     try {
       const shipped = skillVersion(fs.readFileSync(adapterPath(...skillHost.template), 'utf8'));
       const installed = skillVersion(fs.readFileSync(p, 'utf8'));
@@ -930,7 +1002,6 @@ defineCommand('queue')
       const cfg = loadConfig(process.cwd());
       const providers = Object.entries(cfg.providers).filter(([, p]) => p.disabled !== true);
       const rows: Array<{ scope: string; held: number; limit: number; shared: boolean }> = [];
-      // Per-provider scopes (no group): scope name == provider id.
       for (const [pid, p] of providers) {
         const limit = p.maxConcurrent ?? 0;
         if (limit > 0 && !p.concurrencyGroup) {
@@ -938,7 +1009,6 @@ defineCommand('queue')
           rows.push({ scope: pid, held: occ.held, limit, shared: false });
         }
       }
-      // Grouped scopes.
       const groups = new Set(providers.map(([, p]) => p.concurrencyGroup).filter(Boolean) as string[]);
       for (const g of groups) {
         const limit = Math.min(...providers.filter(([, p]) => p.concurrencyGroup === g).map(([, p]) => p.maxConcurrent ?? 0).filter((n) => n > 0));
@@ -972,7 +1042,7 @@ defineCommand('gain')
     interface Row { ts: string; runId: string; project?: string; workerId: string; status: string; tokens: number | null; tokensReasoning?: number | null; wallClockMs: number }
     const rows: Row[] = [];
     for (const l of lines) {
-      try { rows.push(JSON.parse(l) as Row); } catch { /* skip corrupt line */ }
+      try { rows.push(JSON.parse(l) as Row); } catch {  }
     }
     if (opts.history) {
       const history = rows.slice(-20);
@@ -1010,21 +1080,90 @@ defineCommand('gain')
     }, opts.json);
   });
 
+defineCommand('gc')
+  .description('run policy garbage collection across all projects (expired TTL, abandoned unfinished runs, global disk budget)')
+  .option('--dry-run', 'report what would be reclaimed without deleting anything')
+  .action((opts: { dryRun?: boolean; json?: boolean }) => {
+    try {
+      let cfg;
+      try { cfg = loadConfig(process.cwd()); } catch { cfg = undefined; }
+      const r = store.gcWorktrees({
+        scope: { kind: 'global' },
+        mode: 'policy',
+        dryRun: Boolean(opts.dryRun),
+        config: cfg,
+      });
+      emit({
+        ...r,
+        freedMB: Math.round(r.freedBytes / 1048576),
+        usedMB: Math.round(r.budget.usedBytes / 1048576),
+        maxMB: r.budget.maxBytes !== null ? Math.round(r.budget.maxBytes / 1048576) : null,
+      }, () => {
+        if (r.busy) {
+          console.log('gc already running in another delegator process; skipped');
+          return;
+        }
+        const verb = r.dryRun ? 'would drop' : 'dropped';
+        console.log(`${verb} ${r.dropped} heavy dir(s) across ${r.scannedProjects} project(s); ${r.dryRun ? 'would free' : 'freed'} ~${Math.round(r.freedBytes / 1048576)} MB; receipts kept`);
+        const skipStr = formatGcSkipped(r.skipped);
+        if (skipStr) console.log(`skipped: ${skipStr}`);
+        if (r.pendingTrash > 0) console.log(`pending cleanup (locked): ${r.pendingTrash}`);
+        const maxStr = r.budget.maxBytes !== null ? `${Math.round(r.budget.maxBytes / 1048576)} MB` : 'unlimited';
+        console.log(`remaining worktree disk: ~${Math.round(r.budget.usedBytes / 1048576)} MB / ${maxStr}${r.budget.unmeetable ? ' (over budget: only active or pinned runs remain)' : ''}`);
+      }, opts.json);
+    } catch (e) { fail(e); }
+  });
+
 defineCommand('clean [id]')
   .description('reclaim run disk: drop heavy worktrees and/or whole run dirs, prune stale git worktree entries')
   .option('--all', 'remove every finished (done) run entirely, receipts included')
   .option('--worktrees', 'free disk: drop the heavy checkouts of every run that is not in progress, keeping receipts so gain/result/apply still work')
-  .action((id: string | undefined, opts: { all?: boolean; worktrees?: boolean; json?: boolean }) => {
+  .option('--all-projects', 'with --worktrees, clean across every project under ~/.delegator/projects')
+  .option('--dry-run', 'with --worktrees, report what would be dropped without deleting anything')
+  .action((id: string | undefined, opts: { all?: boolean; worktrees?: boolean; allProjects?: boolean; dryRun?: boolean; json?: boolean }) => {
     try {
       if (!id && !opts.all && !opts.worktrees) {
         console.error('pass a run id, --all (remove done runs), or --worktrees (free disk, keep receipts)');
         process.exit(2);
       }
+      if ((opts.dryRun || opts.allProjects) && !opts.worktrees) {
+        throw new ConfigError('--dry-run and --all-projects require --worktrees');
+      }
+      if ((id || opts.all) && opts.worktrees) {
+        throw new ConfigError('--worktrees cannot be combined with a run id or --all');
+      }
       if (opts.worktrees) {
-        const r = store.reapWorktrees();
-        emit({ runId: id, dropped: r.dropped, freedMB: Math.round(r.freedBytes / 1048576), skippedActive: r.skippedActive, receiptsKept: true }, () => {
-          console.log(`dropped ${r.dropped} heavy dir(s); freed ~${Math.round(r.freedBytes / 1048576)} MB; receipts kept`);
-          if (r.skippedActive > 0) console.log(`left alone: ${r.skippedActive} run(s) still in progress`);
+        let cfg;
+        try { cfg = loadConfig(process.cwd()); } catch { cfg = undefined; }
+        const r = store.gcWorktrees({
+          scope: opts.allProjects ? { kind: 'global' } : { kind: 'project', projectKey: store.currentProjectKey() },
+          mode: 'manual-all-inactive',
+          dryRun: Boolean(opts.dryRun),
+          config: cfg,
+        });
+        emit({
+          runId: id,
+          scope: opts.allProjects ? 'all-projects' : store.currentProjectKey(),
+          scannedProjects: r.scannedProjects,
+          dropped: r.dropped,
+          freedMB: Math.round(r.freedBytes / 1048576),
+          skippedActive: r.skipped.active,
+          skipped: r.skipped,
+          pendingTrash: r.pendingTrash,
+          dryRun: r.dryRun,
+          busy: r.busy,
+          receiptsKept: true,
+        }, () => {
+          if (r.busy) {
+            console.log('cleanup already running in another delegator process; retry shortly');
+            return;
+          }
+          const verb = r.dryRun ? 'would drop' : 'dropped';
+          const projSuffix = opts.allProjects ? ` across ${r.scannedProjects} project(s)` : '';
+          console.log(`${verb} ${r.dropped} heavy dir(s)${projSuffix}; ${r.dryRun ? 'would free' : 'freed'} ~${Math.round(r.freedBytes / 1048576)} MB; receipts kept`);
+          const skipStr = formatGcSkipped(r.skipped);
+          if (skipStr) console.log(`skipped: ${skipStr}`);
+          if (r.pendingTrash > 0) console.log(`pending cleanup (locked): ${r.pendingTrash}`);
         }, opts.json);
         return;
       }
@@ -1051,7 +1190,7 @@ defineCommand('clean [id]')
       for (const m of targets) {
         if (m.worktree && fs.existsSync(m.worktree)) {
           freed += dirSizeBytes(path.dirname(m.worktree));
-          try { removeWorktree(m.request.cwd, m.worktree); } catch { /* dir goes with removeRun below */ }
+          try { removeWorktree(m.request.cwd, m.worktree); } catch {  }
         }
         if (m.request?.cwd) repos.add(m.request.cwd);
         store.removeRun(m.id);
@@ -1065,7 +1204,7 @@ defineCommand('clean [id]')
     } catch (e) { fail(e); }
   });
 
-store.setRunsProject(process.cwd()); // runs are grouped per project (override: run --cwd)
+store.setRunsProject(process.cwd());
 maybeCheckForUpdate();
 maybeAutoUpdateSkills();
 program.parseAsync(process.argv).catch(fail);

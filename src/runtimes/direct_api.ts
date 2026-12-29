@@ -63,7 +63,7 @@ export function directApiRuntimeFromDescriptor(
   if (!parserName || parserName === 'none') {
     throw new ConfigError(`Runtime "${id}" is missing output.parser`);
   }
-  getResponseParser(parserName); // validate the parser id NOW — a clear error at load, not cryptically mid-run
+  getResponseParser(parserName); // Validate the parser before a network request can spend the user's provider budget.
   validateDescriptorTokens(id, descriptor);
 
   return {
@@ -109,13 +109,12 @@ export function directApiRuntimeFromDescriptor(
           failure,
         };
       }
-      // NOTE: the timer stays armed through the body read below — a server that sends headers
-      // then stalls on the body must still hit the wall-clock budget, not hang forever.
+      // Keep the budget timer armed while reading a body that may stall after response headers arrive.
 
       if (!resp.ok) {
         let bodyText = '';
         try { bodyText = await resp.text(); } catch { bodyText = ''; }
-        clearTimeout(timer); // error body consumed — disarm the abort timer
+        clearTimeout(timer);
         const failure = classifyHttp(resp.status, `HTTP ${resp.status}\n${bodyText}`);
         if (failure) {
           const ra = resp.headers?.get?.('retry-after');
@@ -144,7 +143,7 @@ export function directApiRuntimeFromDescriptor(
       let json: unknown;
       try {
         json = await resp.json();
-        clearTimeout(timer); // body fully read — disarm the abort timer
+        clearTimeout(timer);
       } catch (e) {
         clearTimeout(timer);
         const msg = String(e instanceof Error ? e.message : e);

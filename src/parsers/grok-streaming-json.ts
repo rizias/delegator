@@ -1,5 +1,8 @@
+import { z } from 'zod';
 import type { TokenUsage, WorkerEvent } from '../types.js';
 import type { ParserPreset } from './registry.js';
+
+const sessionEventSchema = z.object({ type: z.literal('end'), sessionId: z.string().min(1) });
 
 export const grokStreamingJsonParser: ParserPreset = {
   parseLine(line: string, stream: 'stdout' | 'stderr'): WorkerEvent {
@@ -33,29 +36,35 @@ export const grokStreamingJsonParser: ParserPreset = {
       };
     }
     if (type === 'error') {
-      // Keep the failure text from the FULL line: without it a terminal grok error reaches the user
-      // as raw protocol JSON (or, worse, as a dump of reasoning lines) instead of the actual reason.
+      // Preserve error text so a failed run reports its cause instead of protocol JSON or reasoning.
       const data = obj['data'];
       const message = obj['message'];
       const text = typeof data === 'string' ? data : typeof message === 'string' ? message : undefined;
       return { ts: Date.now(), stream, kind: 'error', raw, ...(text !== undefined ? { text } : {}) };
     }
     if (type === 'text') {
-      // `delta: true`: grok streams ONE line per token, and the runner coalesces adjacent deltas so a
-      // long answer cannot be split across the in-memory event cap and lose its middle.
       const text = typeof obj['data'] === 'string' ? obj['data'] : undefined;
       return { ts: Date.now(), stream, kind: 'output', raw, delta: true, ...(text !== undefined ? { text } : {}) };
     }
-    // Reasoning deltas are progress, not answer: as 'noise' they still advance the run's heartbeat
-    // (the runner stamps lastEventTs for EVERY event) but stay out of stdoutBuf, so a killed run no
-    // longer shows the user a dump of raw thought JSON.
+    // Reasoning is progress rather than the answer and must not appear as the final response.
     if (type === 'thought') return { ts: Date.now(), stream, kind: 'noise', raw };
     return { ts: Date.now(), stream, kind: 'output', raw };
   },
 
+  sessionId(events: WorkerEvent[]): string | undefined {
+    for (const ev of events) {
+      if (ev.stream !== 'stdout') continue;
+      let parsed: unknown;
+      try { parsed = JSON.parse(ev.raw); }
+      catch { continue; }
+      const session = sessionEventSchema.safeParse(parsed);
+      if (session.success) return session.data.sessionId;
+    }
+    return undefined;
+  },
+
   finalSummary(stdoutTail: string, events: WorkerEvent[]): string {
-    // Only 'output' events: an error event also carries text, and it must never be spliced into an
-    // otherwise good answer — it is the fallback below, not part of the message.
+    // Error text is a fallback explanation, not part of an otherwise valid answer.
     const msg = events
       .filter((ev) => ev.stream === 'stdout' && ev.kind === 'output' && ev.text !== undefined)
       .map((ev) => ev.text!)
@@ -73,8 +82,7 @@ export const grokStreamingJsonParser: ParserPreset = {
   },
 
   finalUsage(events: WorkerEvent[]): { tokens?: TokenUsage; iterations?: number } {
-    // Recover tokens and iterations INDEPENDENTLY: a second terminal event carrying only one of them
-    // must not blank out the other one reported earlier.
+    // Separate terminal events may report tokens and iterations independently; neither may erase the other.
     let tokens: TokenUsage | undefined;
     let iterations: number | undefined;
     for (let i = events.length - 1; i >= 0; i--) {
@@ -94,11 +102,7 @@ function tokensFromEnd(obj: Record<string, unknown>): TokenUsage | undefined {
   const u = usage as Record<string, unknown>;
   const num = (k: string): number | undefined => (typeof u[k] === 'number' ? (u[k] as number) : undefined);
 
-  // Grok reports cache reads OUTSIDE input_tokens. Both live probes satisfy
-  //   total_tokens === input_tokens + output_tokens + cache_read_input_tokens
-  //   (22860 + 30 + 128 = 23018;  23058 + 86 + 23040 = 46184)
-  // so input_tokens ALONE understates a cache-served run — the same accounting bug already fixed for
-  // the claude parser. Fold the cache read into `input`; report `total` exactly as grok gave it.
+  // Grok reports cache reads outside input_tokens, so input accounting must add them.
   const baseInput = num('input_tokens');
   const cacheRead = num('cache_read_input_tokens');
   const input =

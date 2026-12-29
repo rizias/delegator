@@ -1,5 +1,3 @@
-// Core contracts. Everything else implements against this file.
-// Mirrors docs/ARCHITECTURE.md §3–5.
 
 export type TerminalStatus =
   | 'completed'
@@ -21,11 +19,49 @@ export type RunState =
   | 'done';
 
 export type Policy = 'auto' | 'review' | 'plan-first';
+export type DepsMode = 'copy' | 'none';
+export type ReclaimReason =
+  | 'applied'
+  | 'clean-finish'
+  | 'on-finish'
+  | 'ttl'
+  | 'budget'
+  | 'abandoned'
+  | 'dirty'
+  | 'no-git'
+  | 'manual'
+  | 'orphan-trash';
+
+export type CheckoutState =
+  | { readonly kind: 'none' }
+  | {
+      readonly kind: 'present';
+      readonly protocolVersion: 2;
+      readonly rootRunId: string;
+      readonly worktree: string;
+      readonly lastUsedAt: string;
+      readonly sizeBytes: number | null;
+      readonly retention: 'keep-unfinished' | 'on-finish' | 'keep';
+      readonly continueTtlMs: number;
+    }
+  | {
+      readonly kind: 'reclaiming';
+      readonly rootRunId: string;
+      readonly trashPath: string;
+      readonly reason: ReclaimReason;
+      readonly startedAt: string;
+    }
+  | {
+      readonly kind: 'reclaimed';
+      readonly rootRunId: string;
+      readonly reclaimedAt: string;
+      readonly reason: ReclaimReason;
+      readonly freedBytes: number;
+    };
 export type RuntimeId = 'claude' | 'codex' | 'opencode' | 'pi' | 'api' | (string & {});
 export type ProviderProtocol = 'anthropic' | 'openai' | 'opencode' | 'none';
 export type ProviderAuth = 'api-key' | 'subscription' | 'none';
 
-// ---------- config (providers.yaml / .delegator.yaml) ----------
 
 export interface BudgetSpec {
   wallClockMs: number;
@@ -37,14 +73,14 @@ export interface ProviderConfig {
   protocol?: ProviderProtocol;
   auth?: ProviderAuth;
   baseUrl?: string;
-  apiKey?: string;     // inline secret — migrated out to secrets.yaml on load
-  apiKeyEnv?: string;  // env var name holding the key; YAML keyEnv is normalized here
+  apiKey?: string;
+  apiKeyEnv?: string;
   defaultRuntime?: string;
   models?: Record<string, ModelConfig>;
   modelCatalog?: ModelCatalogDescriptor;
   rateLimit?: { rps: number };
-  maxConcurrent?: number;      // simultaneous runs allowed; runs beyond it QUEUE
-  concurrencyGroup?: string;   // providers sharing a group share one limit (e.g. "local-gpu")
+  maxConcurrent?: number;
+  concurrencyGroup?: string;
   quota?: Record<string, unknown>;
   notes?: string;
 }
@@ -85,14 +121,17 @@ export interface RuntimeDescriptor {
   auth?: ProviderAuth | ProviderAuth[];
   prompt?: RuntimePromptDescriptor;
   args?: RuntimeArg[];
+  session?: {
+    preassign: 'uuid' | 'none';
+    resumeArgs: RuntimeArg[];
+    notFoundPattern?: string;
+  } | null;
   env?: Record<string, string>;
   request?: RuntimeRequestDescriptor;
   output?: RuntimeOutputDescriptor;
   equipment?: Record<string, unknown>;
   parser?: string;
   effortLevels?: { levels: string[]; default?: string };
-  /** Host env name-prefixes this runtime's CLI uses for its OWN subscription login. Preserved past
-   *  workerEnv's credential denylist ONLY when the worker's provider auth is `subscription`. */
   authEnv?: string[];
 }
 
@@ -128,38 +167,33 @@ export interface Equipment {
 export interface WorkerConfig {
   provider: string;
   model?: string;
-  /** How hard a reasoning model thinks — a typed field so the config reads clearly,
-   *  instead of burying `-c model_reasoning_effort="high"` in extraArgs. The runtime maps
-   *  it to the tool's own flag (codex: `-c model_reasoning_effort`); runtimes without a
-   *  reasoning knob ignore it. */
   reasoningEffort?: string;
-  /** The reasoning levels this worker accepts, ordered WEAKEST → STRONGEST (contract). The council's
-   *  `highest` effort intent resolves to the last entry, so keep custom lists in ascending strength. */
+  // 'highest' depends on this catalog being ordered from weakest to strongest.
   reasoningEffortLevels?: string[];
-  runtime: RuntimeId;  // filled in by loadConfig from the provider's kind when omitted in YAML
+  runtime: RuntimeId;
   budget?: Partial<BudgetSpec>;
   fallback?: string | string[];
   limits?: { concurrent?: number };
   tools?: string[];
   card?: WorkerCard;
-  contextWindow?: number;                              // tokens, surfaced via discovery
-  price?: { inPerMtok?: number; outPerMtok?: number }; // USD per Mtok, surfaced via discovery
-  extraArgs?: string[]; // appended verbatim to the runtime argv (e.g. codex -c model_reasoning_effort="low")
+  contextWindow?: number;
+  price?: { inPerMtok?: number; outPerMtok?: number };
+  extraArgs?: string[];
   equip?: Equipment;
 }
 
 export interface WorkerProfile extends WorkerConfig {}
 
 export interface TierConfig {
-  chain: string[];               // ordered worker ids
+  chain: string[];
   fallback: 'auto' | 'report';
-  tools?: string[];              // allowed tools for claude-headless workers
+  tools?: string[];
   budget?: Partial<BudgetSpec>;
 }
 
 export interface VerifyCommand {
-  command: string;               // shared form
-  win?: string;                  // platform overrides
+  command: string;
+  win?: string;
   posix?: string;
 }
 
@@ -179,22 +213,23 @@ export interface DelegatorConfig {
     model?: string;
     tools?: string[];
     checkpointSeconds: number;
-    stallSeconds: number;        // heartbeat staleness threshold (combined with diff hash)
-    silenceKillSeconds: number;  // hard kill when the worker emits nothing at all this long
-    keepRuns: number;            // retention: 0 keeps every run; N prunes finished runs beyond N
-    /** When to delete a run's heavy git checkout. patch.diff is persisted regardless, so
-     *  `dlg apply <id>` works whether or not the worktree survives.
-     *  keep-unfinished (default): drop it for completed runs, keep it for killed/failed (recoverable).
-     *  on-finish: always drop when the run ends. keep: never auto-drop (only keepRuns prunes it). */
+    stallSeconds: number;
+    silenceKillSeconds: number;
+    keepRuns: number;
     worktreeRetention: 'keep-unfinished' | 'on-finish' | 'keep';
-    queueTimeoutSeconds: number; // how long a run waits for a concurrency slot before giving up
-    queuePollSeconds: number;    // how often a queued run re-checks for a free slot
+    deps: { mode: DepsMode; copyConcurrency: number };
+    continue: { keepWorktreeMs: number; cacheTtlWarnMs: number };
+    worktrees: {
+      maxBytes: number | null;
+      gcIntervalMs: number;
+      abandonedUnfinishedMs: number;
+      autoGc: boolean;
+    };
+    queueTimeoutSeconds: number;
+    queuePollSeconds: number;
     autoApply: { maxFiles: number; maxLines: number };
-    /** Bounded retries for transient provider failures within one worker attempt (ARCHITECTURE §5). */
     retries: { rateLimit: number; server: number };
-    /** Per-worker circuit breaker: open after N consecutive hard failures. */
     breaker: { failures: number; cooldownMs: number };
-    /** Per-key cooldown: how long a pool key is parked after a 429/auth. */
     keyCooldownMs: number;
   };
   privacy: {
@@ -204,27 +239,23 @@ export interface DelegatorConfig {
   workers: Record<string, WorkerConfig>;
   tiers: Record<string, TierConfig>;
   runtimes?: Record<string, RuntimeDescriptor>;
-  verify?: VerifySpec;           // usually set in project-level .delegator.yaml
-  restrict?: RestrictSpec;       // per-project allow-list (usually in .delegator.yaml)
-  /** Non-fatal load diagnostics (e.g. identity-drift). Derived, not from YAML; surfaced
-   *  by config-inspection commands (providers/doctor), never on the hot path. */
+  verify?: VerifySpec;
+  restrict?: RestrictSpec;
   warnings?: string[];
 }
 
-/** Project-level cap on what the Brain may use here. Allow-lists; empty/absent = no cap. */
 export interface RestrictSpec {
-  workers?: string[];            // only these worker ids are usable
-  tiers?: string[];              // only these tier names are usable
+  workers?: string[];
+  tiers?: string[];
 }
 
-// ---------- discovery ----------
 
 export type WorkerStatus = 'available' | 'degraded' | 'unavailable' | 'unconfigured' | 'restricted' | 'disabled';
 
 export interface WorkerInfo {
   id: string;
   status: WorkerStatus;
-  reason?: string;               // why unconfigured/unavailable
+  reason?: string;
   provider: string;
   model?: string;
   runtime: RuntimeId;
@@ -235,18 +266,18 @@ export interface WorkerInfo {
   canonicalHandle?: string;
 }
 
-// ---------- runs ----------
 
 export interface RunRequest {
-  workerId?: string;             // exactly one of workerId | tier
+  workerId?: string;
   tier?: string;
   brief: string;
-  cwd: string;                   // project root (must be a git repo)
+  cwd: string;
   policy: Policy;
   budget: BudgetSpec;
   tools?: string[];
   dirty?: boolean;
   includeUntracked?: boolean;
+  deps?: DepsMode;
 }
 
 export interface ResolvedWorker {
@@ -254,56 +285,50 @@ export interface ResolvedWorker {
   worker: WorkerConfig;
   provider: ProviderConfig;
   providerId: string;
-  apiKey?: string;               // resolved secret value (never persisted)
+  apiKey?: string;               // Persisting this value would leak the provider credential into receipts.
 }
 
 export interface RunMeta {
-  id: string;                    // dlg_<8 hex>
-  createdAt: string;             // ISO
+  reasoningEffort?: string;
+  id: string;
+  createdAt: string;
   state: RunState;
-  request: Omit<RunRequest, 'brief'>; // brief stored separately as brief.md
+  request: Omit<RunRequest, 'brief'>;
   workerId: string;
   providerId: string;
   model?: string;
   runtime: RuntimeId;
   worktree: string;
   baseCommit: string;
-  pid?: number;                  // worker child process (spawn runtimes), set when the run reaches `running`
-  ownerPid?: number;             // the delegator process that owns this run, stamped at creation — a run whose
-                                 // ownerPid is no longer alive while still non-terminal is an orphan (reaped on listing)
+  pid?: number;
+  ownerPid?: number;
   endedAt?: string;
+  parentRunId?: string;
+  rootRunId?: string;
+  session?: {
+    id: string;
+    source: 'preassigned' | 'parsed';
+    configDir?: string;
+  };
+  parentTree?: string;
+  checkout?: CheckoutState;
 }
 
 export interface WorkerEvent {
-  ts: number;                    // epoch ms
+  ts: number;
   stream: 'stdout' | 'stderr' | 'system';
   kind: 'output' | 'turn' | 'usage' | 'result' | 'error' | 'noise';
-  raw: string;                   // original line, complete
-  /** Full text extracted from the line at parse time (e.g. an assistant message), so later
-   *  steps read the parsed value instead of re-parsing the line. */
+  raw: string;
   text?: string;
-  /** The line was fabricated LOCALLY by the worker CLI (e.g. claude's `<synthetic>` notices) and
-   *  never reached the provider — it carries no provider verdict, so failure classification must
-   *  skip it (a stray "unauthorized" in such a notice must not trip the auth breaker). */
+  // A synthetic CLI notice never reached the provider and cannot establish a provider failure.
   synthetic?: boolean;
-  /** file_change paths extracted from the FULL line at parse time, so the sandbox-escape
-   *  check later reads parsed values instead of re-parsing the line. */
   filePaths?: string[];
   tokens?: TokenUsage;
-  /** The `result` field's final answer is captured from the FULL line at parse time, so the
-   *  summary later reads the parsed value instead of re-parsing the line. */
   resultText?: string;
-  /** Error diagnostics from a claude `result` line (`is_error`/`subtype`/`errors`) are captured
-   *  at parse time, so later steps read parsed values instead of re-parsing the line. */
   isError?: boolean;
   subtype?: string;
   errors?: string[];
-  /** Iteration/turn count reported inline on a terminal event (claude's `num_turns`) is captured
-   *  at parse time, so finalUsage reads the parsed value instead of re-parsing the line. */
   iterations?: number;
-  /** This line is ONE PIECE of a streamed message, not a whole one (grok emits a line per token).
-   *  Such a stream would otherwise blow past the runner's in-memory event cap and lose the middle of
-   *  the answer, so the runner coalesces adjacent deltas into a single event. Parsers opt in. */
   delta?: boolean;
 }
 
@@ -319,19 +344,15 @@ export interface CouncilModelRef {
   reasoningEffort?: string;
 }
 
-/** Per-invocation council options. There is NO council config file: the caller (normally the
- *  orchestrator) picks the models for THIS task from the one shared provider pool
- *  (providers.yaml, using each model's card.goodFor), and passes them here. */
 export interface CouncilOptions {
-  models: CouncilModelRef[];   // >= 2 different models, handles from the shared provider pool
-  budget?: string;             // wall-clock per worker, same format as `dlg run --budget`
-  minProposers: number;        // quorum: fewer completed answers -> quorumMet=false, degraded
-  maxRetriesPerWorker: number; // retries on the SAME model only; never substitutes another model
+  models: CouncilModelRef[];
+  budget?: string;
+  minProposers: number;
+  maxRetriesPerWorker: number;
 }
 
 export interface CouncilCandidate {
   workerId: string;
-  /** Underlying dlg run id — provenance for `dlg logs/result <id>`. Absent when the worker never produced an envelope. */
   runId?: string;
   status: TerminalStatus;
   answer: string;
@@ -348,7 +369,6 @@ export interface CouncilEnvelope {
   councilId: string;
   candidates: CouncilCandidate[];
   bundle: string;
-  /** headless --aggregate only */
   final?: {
     answer: string;
     workerId: string;
@@ -373,8 +393,8 @@ export type CmdStatus = 'passed' | 'failed' | 'skipped';
 export interface CmdResult {
   status: CmdStatus;
   exitCode?: number;
-  outputTail?: string;           // 2000-char preview of outputFile
-  outputFile?: string;           // complete command output
+  outputTail?: string;
+  outputFile?: string;
   durationMs?: number;
 }
 
@@ -389,78 +409,83 @@ export interface ErrorEntry {
     | 'unconfigured' | 'auth' | 'rate-limit' | 'server' | 'cli-missing'
     | 'worker-crash' | 'timeout' | 'no-progress' | 'manual-kill'
     | 'verification-failed' | 'patch-conflict' | 'brief-invalid'
+    | 'continue-worktree-gone' | 'continue-no-session' | 'continue-unsupported'
+    | 'continue-session-not-found' | 'continue-worker-unavailable'
+    | 'continue-locked' | 'continue-not-chain-head' | 'apply-chain-conflict'
     | 'isolation-unverified' | 'judge-tampered' | 'internal';
   message: string;
   detail?: string;
 }
 
-/** One worker's part in a run. For a single-worker run there is one `ran` entry
- *  (and `attempts` is usually omitted). For a tier with fallback, the chain is
- *  recorded: which workers were skipped, which failed over, and which finally ran
- *  — silent substitution is forbidden (ARCHITECTURE §5). */
 export interface AttemptRecord {
   workerId: string;
   model?: string;
   outcome: 'ran' | 'failed-over' | 'skipped';
-  status?: TerminalStatus;       // for ran / failed-over
+  status?: TerminalStatus;
   errType?: ErrorEntry['type'];
-  reason?: string;               // skip reason or short failure diagnosis
+  reason?: string;
 }
 
 export interface Envelope {
   envelopeVersion: 1;
   runId: string;
   status: TerminalStatus;
-  workerId: string;              // the worker that actually produced this result
+  workerId: string;
   model?: string;
   runtime: RuntimeId;
-  summary: string;               // worker's final message or stop diagnosis
-  messages?: string[];           // every assistant message of the final attempt, in order
+  summary: string;
+  messages?: string[];
+  sessionId?: string;
+  continuation?: {
+    parentRunId: string;
+    rootRunId: string;
+    depth: number;
+    sessionId: string;
+    sessionAgeMs: number;
+    cacheLikelyWarm: boolean;
+  };
   changes: {
     diffStat: string;
     filesTouched: string[];
-    patchFile?: string;          // absolute path to patch.diff (present when diff non-empty)
+    patchFile?: string;
     applied: boolean;
-    baseCommit?: string;         // HEAD the run's worktree was branched from — run identity
-    patchSha256?: string;        // SHA-256 of the exact patch bytes — tamper/identity check
+    baseCommit?: string;
+    patchSha256?: string;
+    incrementalPatchFile?: string;
+    incrementalDiffStat?: string;
+    appliedPatchKind?: 'cumulative' | 'incremental';
   };
   verification: VerificationResult;
   usage: {
     wallClockMs: number;
     iterations?: number;
     tokens?: TokenUsage;
-    /** The wall-clock limit this run was bounded by. */
     budget?: { wallClockMs: number };
   };
   stopReason: string;
   errors: ErrorEntry[];
-  logsPath: string;              // events.jsonl
-  worktree?: string;             // kept for non-completed runs
-  /** The fallback chain, when more than one worker was in play (tier runs). */
+  logsPath: string;
+  worktree?: string;
   attempts?: AttemptRecord[];
 }
 
-// ---------- runtime adapter contract (ARCHITECTURE §3.4) ----------
 
 export interface SpawnSpec {
-  command: string;               // binary name, resolved on PATH by proc layer
+  session?: RunMeta['session'];
+  command: string;
   args: string[];
-  env: Record<string, string>;   // ADDITIONS to process env (never replaces it)
-  cwd: string;                   // the worktree
-  /** Written to the worker's stdin then closed. Multiline briefs travel here —
-   *  argv cannot carry newlines through Windows .cmd shims. */
+  env: Record<string, string>;
+  cwd: string;
+  // Windows .cmd shims cannot reliably carry multiline briefs in argv.
   stdinData?: string;
-  /** Host env var name-prefixes to PRESERVE even if they look like a credential. A
-   *  subscription runtime authenticates through its CLI's own login, which lives in host env
-   *  vars in this runtime's namespace (the ANTHROPIC and CLAUDE prefixes for `claude`); those
-   *  are this worker's OWN credential, not an unrelated host secret, so must not be stripped. */
+  // Subscription CLIs may store login in host variables that otherwise look like unrelated credentials.
   preserveEnv?: string[];
-  /** Host env var names to remove from the worker env (wins over inherited env and spec.env), so a
-   *  provider that owns no endpoint can't inherit a foreign one from the host. */
+  // A provider without an endpoint must not inherit another provider's ambient endpoint and token.
   clearEnv?: string[];
 }
 
 export interface RuntimeContext {
+  session?: NonNullable<RunMeta['session']> & { mode: 'new' | 'resume' };
   brief: string;
   worktree: string;
   dirty?: boolean;
@@ -472,35 +497,26 @@ export interface RuntimeContext {
 }
 
 export interface WorkerRuntimeAdapter {
+  session?: RuntimeDescriptor['session'];
+  sessionId?(events: WorkerEvent[]): string | undefined;
   id: RuntimeId;
-  binary: string;                                    // e.g. 'claude', 'codex'
+  binary: string;
   buildSpawn(ctx: RuntimeContext): SpawnSpec;
   parseLine(line: string, stream: 'stdout' | 'stderr'): WorkerEvent;
-  /** Extract the worker's final summary after exit. stdoutTail = the worker's whole stdout. */
   finalSummary(stdoutTail: string, events: WorkerEvent[]): string;
   messages?(events: WorkerEvent[]): string[];
-  /** Extract aggregate token usage if the runtime reports it. */
   finalUsage(events: WorkerEvent[]): { tokens?: TokenUsage; iterations?: number };
-  /** Reinterpret a non-zero exit when the runtime knows better. */
+  // Usage after a resume includes what earlier runs of the same session already reported.
+  sessionTotalUsage?: boolean;
+  // The worker has nothing left to do after this event, even if its process has not exited yet.
+  endsRun?(ev: WorkerEvent): boolean;
   classifyExit?(exitCode: number | null, events: WorkerEvent[]):
     { status: 'partial'; stopReason: string; errType: 'timeout' } | null;
-  /** Pre-spawn environment gate (fail-closed). Return non-null to SKIP this worker
-   *  before any worktree/slot is created — e.g. codex below the version whose OS
-   *  sandbox delegator has verified confines writes to the worktree. */
   preflight?(): { errType: ErrorEntry['type']; reason: string } | null;
-  /** Post-run isolation signal read from the worker's structured output.
-   *  `confined:false` → an escape was observed and the run is failed closed. */
   assessSandbox?(events: WorkerEvent[], worktree: string): { confined: boolean; detail?: string } | null;
 }
 
-// ---------- in-process runtime contract (api-oneshot / ARCHITECTURE §3.4) ----------
-// A NON-AGENTIC runtime: one HTTP POST to an OpenAI Chat Completions endpoint, return
-// the text. No spawned process, no worktree, no patch, no tool loop. The runner takes
-// a MINIMAL in-process branch for these (it still reuses the concurrency slot, breaker
-// feedback, and key-cooldown behavior unchanged) — a generation run simply has no diff.
 
-/** A provider-class failure an in-process call can surface (mirrors classify.ts classes).
- *  Drives fallover + the breaker; `null` means success or a non-provider error. */
 export interface InProcessFailure {
   class: 'rate-limit' | 'auth' | 'server';
   errType: 'rate-limit' | 'auth' | 'server';
@@ -509,29 +525,21 @@ export interface InProcessFailure {
   retryAfterMs?: number;
 }
 
-/** The outcome of one in-process call. */
 export interface InProcessResult {
   status: 'completed' | 'failed';
-  /** The model's reply (completed) or a clear diagnosis (failed). */
   summary: string;
   stopReason: string;
   tokens?: TokenUsage;
-  /** ErrorEntry type to record when status === 'failed' (irrelevant when completed). */
   errType: ErrorEntry['type'];
-  /** Provider-class failure → fallover + breaker; null = success or non-provider error. */
   failure: InProcessFailure | null;
 }
 
-/** A runtime that runs IN-PROCESS rather than by spawning a worker. */
 export interface InProcessRuntime {
   id: RuntimeId;
-  /** One call. `fetchImpl` is injectable so tests never need a live server; `timeoutMs`
-   *  bounds the request (the runner passes the run's wall-clock budget). */
   execute(
     ctx: RuntimeContext,
     opts: { timeoutMs: number; fetchImpl?: typeof fetch },
   ): Promise<InProcessResult>;
 }
 
-/** Any runtime the runner can dispatch: a spawn-based adapter OR an in-process one. */
 export type AnyRuntime = WorkerRuntimeAdapter | InProcessRuntime;

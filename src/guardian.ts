@@ -32,7 +32,7 @@ function windowsDescendants(root: number): number[] {
   return found;
 }
 
-export function killOrphanedTree(workerPid: number): number[] {
+function killOrphanedTree(workerPid: number): number[] {
   if (process.platform === 'win32') {
     const victims = [workerPid, ...windowsDescendants(workerPid)].filter(processAlive);
     for (const pid of victims) spawnSync('taskkill', ['/F', '/PID', String(pid)], { windowsHide: true });

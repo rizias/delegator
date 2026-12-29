@@ -1,6 +1,9 @@
 import path from 'node:path';
+import { z } from 'zod';
 import type { TokenUsage, WorkerEvent } from '../types.js';
 import type { ParserPreset } from './registry.js';
+
+const sessionEventSchema = z.object({ type: z.literal('thread.started'), thread_id: z.string().min(1) });
 
 const TOOL_ITEM_TYPES = new Set([
   'command_execution',
@@ -11,6 +14,11 @@ const TOOL_ITEM_TYPES = new Set([
 ]);
 
 export const codexExecJsonParser: ParserPreset = {
+  sessionTotalUsage: true,
+
+  // codex exec runs exactly one turn per invocation.
+  endsRun: (ev) => ev.kind === 'turn',
+
   parseLine(line: string, stream: 'stdout' | 'stderr'): WorkerEvent {
     const raw = line;
 
@@ -66,8 +74,6 @@ export const codexExecJsonParser: ParserPreset = {
         return { ts: Date.now(), stream, kind: 'noise', raw, ...(message ? { text: message } : {}) };
       }
       if (itemType === 'file_change') {
-        // Extract paths from the parsed item now so the sandbox-escape check later reads
-        // parsed values instead of re-parsing the line.
         return { ts: Date.now(), stream, kind: 'output', raw, filePaths: pathsFromChanges(item!) };
       }
       if (TOOL_ITEM_TYPES.has(itemType)) {
@@ -76,6 +82,18 @@ export const codexExecJsonParser: ParserPreset = {
     }
 
     return { ts: Date.now(), stream, kind: 'output', raw };
+  },
+
+  sessionId(events: WorkerEvent[]): string | undefined {
+    for (const ev of events) {
+      if (ev.stream !== 'stdout') continue;
+      let parsed: unknown;
+      try { parsed = JSON.parse(ev.raw); }
+      catch { continue; }
+      const session = sessionEventSchema.safeParse(parsed);
+      if (session.success) return session.data.thread_id;
+    }
+    return undefined;
   },
 
   finalSummary(stdoutTail: string, events: WorkerEvent[]): string {
@@ -92,8 +110,6 @@ export const codexExecJsonParser: ParserPreset = {
     let iterations = 0;
 
     for (const ev of events) {
-      // Use the turn data extracted at parse time (ev.kind/ev.tokens) instead of re-parsing
-      // the line.
       if (ev.kind === 'turn') {
         iterations += 1;
         if (ev.tokens) tokens = ev.tokens;
@@ -138,7 +154,7 @@ function numberValue(value: unknown): number | undefined {
   return typeof value === 'number' ? value : undefined;
 }
 
-export function normalizeCodexTokens(tokens: TokenUsage | undefined): TokenUsage | undefined {
+function normalizeCodexTokens(tokens: TokenUsage | undefined): TokenUsage | undefined {
   if (!tokens) return undefined;
   if (tokens.total !== undefined) return tokens;
   if (tokens.input !== undefined && tokens.output !== undefined) {
@@ -171,7 +187,6 @@ function errorText(obj: Record<string, unknown>): string {
   return typeof obj.message === 'string' ? obj.message : '';
 }
 
-/** Extract written paths from a parsed file_change item. */
 function pathsFromChanges(item: Record<string, unknown>): string[] {
   const changes = item.changes;
   if (!Array.isArray(changes)) return [];

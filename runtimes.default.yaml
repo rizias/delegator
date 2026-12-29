@@ -27,6 +27,8 @@ runtimes:
       default: medium
     args:
       - -p
+      - - --session-id
+        - "{{session.id}}"
       - --output-format
       - stream-json
       - --verbose
@@ -56,6 +58,23 @@ runtimes:
     prompt:
       mode: stdin
     parser: builtin:claude-stream-json-events
+    session:
+      preassign: uuid
+      notFoundPattern: 'No conversation found with session ID:'
+      resumeArgs:
+        - -p
+        - [--resume, "{{session.id}}"]
+        - --output-format
+        - stream-json
+        - --verbose
+        - --permission-mode
+        - "{{permissionMode:bypassPermissions}}"
+        - [--model, "{{model.id}}"]
+        - [--effort, "{{reasoningEffort}}"]
+        - --disallowedTools
+        - Task
+        - --append-system-prompt
+        - "{{worktreeBoundaryPrompt}}"
   codex:
     mode: command
     command: codex
@@ -81,6 +100,20 @@ runtimes:
     prompt:
       mode: stdin
     parser: builtin:codex-exec-json-events
+    session:
+      preassign: none
+      notFoundPattern: 'thread/resume failed: no rollout found for thread id'
+      resumeArgs:
+        - exec
+        - --json
+        - --sandbox
+        - workspace-write
+        - --skip-git-repo-check
+        - [-m, "{{model.id}}"]
+        - [-c, 'model_reasoning_effort="{{reasoningEffort}}"']
+        - resume
+        - "{{session.id}}"
+        - "-"
   opencode:
     mode: command
     command: opencode
@@ -88,12 +121,11 @@ runtimes:
     auth: subscription
     effortLevels:
       levels: [low, medium, high, xhigh]
-      default: medium
     args:
       - run
       - --format
       - json
-      - --dangerously-skip-permissions
+      - --auto
       - - -m
         - "{{model.id}}"
       - - --variant
@@ -103,6 +135,17 @@ runtimes:
     prompt:
       mode: argv-last
     parser: builtin:opencode-run-json-events
+    session:
+      preassign: none
+      notFoundPattern: 'Error:(?:\s|\x1b\[[0-9;]*m)*Session not found'
+      resumeArgs:
+        - run
+        - --format
+        - json
+        - --auto
+        - [-m, "{{model.id}}"]
+        - [--variant, "{{reasoningEffort}}"]
+        - [--session, "{{session.id}}"]
   pi:
     mode: command
     command: pi
@@ -158,9 +201,26 @@ runtimes:
       - --no-subagents
       - --disallowed-tools
       - Agent
+      - [-s, "{{session.id}}"]
     prompt:
       mode: file
     parser: builtin:grok-streaming-json-events
+    session:
+      preassign: uuid
+      notFoundPattern: 'Failed to restore session from remote:.*session get failed: 404\b'
+      resumeArgs:
+        - --prompt-file
+        - "{{promptFile}}"
+        - [-m, "{{model.id}}"]
+        - [--reasoning-effort, "{{reasoningEffort}}"]
+        - --output-format
+        - streaming-json
+        - --permission-mode
+        - bypassPermissions
+        - --no-subagents
+        - --disallowed-tools
+        - Agent
+        - [-r, "{{session.id}}"]
   api:
     mode: direct-api
     protocol: openai

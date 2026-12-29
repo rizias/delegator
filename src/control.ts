@@ -13,6 +13,7 @@ export interface CheckpointerOpts {
 export class Checkpointer {
   private readonly opts: CheckpointerOpts;
   private timer: ReturnType<typeof setInterval> | null = null;
+  private deadline: ReturnType<typeof setTimeout> | null = null;
   private startTime = 0;
   private prevHash = '';
   private noProgressCount = 0;
@@ -40,7 +41,6 @@ export class Checkpointer {
 
       const elapsed = Date.now() - this.startTime;
 
-      // 1. Wall-clock budget
       if (elapsed > budget.wallClockMs) {
         this.fireKill(
           onKill,
@@ -50,7 +50,6 @@ export class Checkpointer {
         return;
       }
 
-      // 2. Hard silence: worker emits nothing at all for too long (hung call).
       const silence = Date.now() - getLastEventTs();
       if (silence > silenceKillMs) {
         this.fireKill(
@@ -61,7 +60,6 @@ export class Checkpointer {
         return;
       }
 
-      // 3. No-progress detection: diff frozen AND heartbeat stale.
       const hash = getDiffHash();
       const stale = silence > stallMs;
       if (hash === this.prevHash && stale) {
@@ -70,8 +68,6 @@ export class Checkpointer {
         this.noProgressCount = 0;
       }
 
-      // 4. Oscillation: the diff KEEPS CHANGING but cycles through previously
-      // seen states (the "add a letter, remove a letter" failure mode).
       if (hash !== this.prevHash && this.hashHistory.includes(hash)) {
         this.oscillationCount++;
       }
@@ -97,14 +93,21 @@ export class Checkpointer {
     };
 
     this.timer = setInterval(tick, this.opts.checkpointMs);
-    // Allow the process to exit even if this timer is still active
+    // The budget must not wait for the next checkpoint, which can be minutes away.
+    this.deadline = setTimeout(tick, this.opts.budget.wallClockMs + 1);
+    // The monitor alone must not keep a finished process alive.
     this.timer.unref();
+    this.deadline.unref();
   }
 
   stop(): void {
     if (this.timer !== null) {
       clearInterval(this.timer);
       this.timer = null;
+    }
+    if (this.deadline !== null) {
+      clearTimeout(this.deadline);
+      this.deadline = null;
     }
   }
 

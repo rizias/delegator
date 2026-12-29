@@ -6,7 +6,7 @@ import os from 'node:os';
 
 process.env.DELEGATOR_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-scaffold-examples-'));
 
-const { loadConfig, mergedRuntimeDescriptors } = await import('../dist/config.js');
+const { loadConfig, loadPackagedRuntimes, loadUserRuntimes, mergedRuntimeDescriptors } = await import('../dist/config.js');
 const { resolveRunPlan, resolveWorkerHandle } = await import('../dist/registry.js');
 const { initConfigHome, minimalProvidersYaml } = await import('../dist/scaffold.js');
 
@@ -105,6 +105,15 @@ test('initConfigHome creates providers.yaml and runtimes.yaml in the configured 
   assert.equal(fs.existsSync(path.join(home, 'providers.yaml')), true);
   assert.equal(fs.existsSync(path.join(home, 'runtimes.yaml')), true);
   assertCanonicalSourceShape(fs.readFileSync(path.join(home, 'providers.yaml'), 'utf8'));
+  const template = fs.readFileSync(result.runtimesPath, 'utf8');
+  assert.ok(template.split(/\r?\n/).every((line) => !line.trim() || line.startsWith('#')));
+  assert.match(template, /command: custom-codex/);
+  assert.deepEqual(loadUserRuntimes(), {});
+  assert.deepEqual(mergedRuntimeDescriptors(loadConfig(home)), loadPackagedRuntimes());
+  const override = 'runtimes:\n  codex:\n    command: custom-codex\n';
+  fs.writeFileSync(result.runtimesPath, override);
+  assert.equal(initConfigHome().runtimesCreated, false);
+  assert.equal(fs.readFileSync(result.runtimesPath, 'utf8'), override);
 });
 
 test('examples/providers.example.yaml loads cleanly with default model handles and fallback chain', () => {

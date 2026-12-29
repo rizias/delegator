@@ -3,13 +3,8 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { configHome, globalConfigPath, projectsRoot, runtimesConfigPath, secretsPath, ensureDir } from './paths.js';
 
-// ---------- providers.yaml scaffold ----------
 
-/** What `dlg init` writes: an EMPTY, vendor-neutral skeleton — operational
- *  defaults + privacy + a commented provider example, but no live providers and
- *  no pinned default model. Runtime descriptors are seeded separately in
- *  runtimes.yaml from the packaged defaults. See examples/providers.example.yaml for a
- *  fully populated recipe. */
+// Do not invent providers or models on a machine whose credentials have not been configured.
 export function minimalProvidersYaml(): string {
   return `# delegator provider registry - YOUR config. Full reference: docs/CONFIG.md
 #
@@ -29,7 +24,7 @@ export function minimalProvidersYaml(): string {
 #
 # Per-model fallback is tried only when the selected model cannot run because the
 # provider/key/runtime is unavailable. The fallback can point to another provider.
-# dlg init also creates ~/.delegator/runtimes.yaml with editable launch commands.
+# dlg init also creates a commented ~/.delegator/runtimes.yaml override template.
 
 version: 1                  # schema version; keep 1
 
@@ -44,11 +39,22 @@ defaults:
   checkpointSeconds: 90      # progress check interval
   stallSeconds: 300          # stop if progress is stale this long
   silenceKillSeconds: 600    # stop if the worker prints nothing this long
-  keepRuns: 0                # finished runs kept per project; 0 = keep all (nothing is deleted on its own), N = prune beyond N
+  keepRuns: 0                # finished run receipts kept per project; 0 = keep all (patch.diff/envelope stay tiny), N = prune beyond N
   worktreeRetention: keep-unfinished  # fate of a run's heavy git checkout (often 100s of MB); patch.diff is kept either way:
-                             #   keep-unfinished  drop at once for completed runs, KEEP for killed/failed so their work is recoverable (default)
+                             #   keep-unfinished  drop at once for completed non-continuable runs, KEEP unfinished/continuable checkouts (default)
                              #   on-finish        always drop the checkout when the run ends
-                             #   keep             never auto-drop (only keepRuns retention prunes it)
+                             #   keep             keep unapplied checkouts until manual clean or dlg apply
+  deps:
+    mode: copy               # copy | none — full isolated copy (parallel, CoW where supported) or skip (--no-deps)
+    copyConcurrency: 16      # parallel file copy workers (1-64)
+  continue:
+    keepWorktree: 1h         # keep a finished continuable worktree warm for dlg continue; 0 disables extra retention
+    cacheTtlWarn: 5m         # warn when resuming a session idle longer than this
+  worktrees:
+    maxBytes: 20GB           # global disk budget for old inactive checkouts across all projects (null = unlimited)
+    gcInterval: 1h           # run automatic cross-project cleanup at most once per interval (0 = every run)
+    abandonedUnfinished: 72h # expire dead unfinished checkouts after this age so crashed runs do not leak forever
+    autoGc: true             # enable automatic cross-project worktree cleanup at command boundaries
   queueTimeoutSeconds: 1800  # max wait for a provider/concurrency slot
   queuePollSeconds: 3        # how often a queued run checks for a free slot
   retries:
@@ -96,17 +102,7 @@ providers: {}
 `;
 }
 
-/** Same empty skeleton `dlg init` writes. For a fully populated, annotated
- *  recipe see examples/providers.example.yaml (kept as an opt-in sample, not the default). */
-export function defaultProvidersYaml(): string {
-  return minimalProvidersYaml();
-}
-
-// ---------- defaultSecretsYaml ----------
-// Primary way to add keys: open this file and edit it (cross-platform, no shell).
-// `dlg key set/add` remain as a convenience for CI/scripts.
-
-export function defaultSecretsYaml(): string {
+function defaultSecretsYaml(): string {
   return `# delegator secrets - API keys by PROVIDER id (matches providers.yaml).
 # EDIT THIS FILE BY HAND: uncomment a line and paste your key. That is the
 # normal flow. (CLI alternative: echo <KEY> | dlg key set <provider>.)
@@ -125,7 +121,6 @@ export function defaultSecretsYaml(): string {
 `;
 }
 
-// ---------- initConfigHome ----------
 
 export function initConfigHome(): {
   created: boolean;
@@ -149,14 +144,18 @@ export function initConfigHome(): {
   const rtPath = runtimesConfigPath();
   let runtimesCreated = false;
   if (!fs.existsSync(rtPath)) {
-    const defaults = fs.readFileSync(new URL('../runtimes.default.yaml', import.meta.url), 'utf8');
-    fs.writeFileSync(rtPath, defaults, 'utf8');
+    fs.writeFileSync(rtPath, `# Optional runtime overrides. Built-in defaults update with delegator.
+# Set only the fields you want to change; see docs/CONFIG.md.
+# runtimes:
+#   codex:
+#     command: custom-codex
+# Use session: null to disable continuation for an overridden runtime.
+`, 'utf8');
     if (process.platform !== 'win32') fs.chmodSync(rtPath, 0o600);
     runtimesCreated = true;
   }
 
-  // Always (re)write a reference example next to the real file, so the format is
-  // visible even when secrets.yaml already exists from an older version.
+  // Keep a reference template available without overwriting the user's existing secrets file.
   const examplePath = path.join(configHome(), 'secrets.example.yaml');
   fs.writeFileSync(examplePath, defaultSecretsYaml(), 'utf8');
 
@@ -171,10 +170,9 @@ export function initConfigHome(): {
   return { created, path: yamlPath, runtimesCreated, runtimesPath: rtPath, secretsCreated, secretsPath: sPath };
 }
 
-// ---------- initProject ----------
 
 export function initProject(cwd: string): { excluded: boolean } {
-  // Check if .git exists (directory or file — worktrees use a .git file)
+  // A Git worktree uses a .git file instead of a .git directory.
   const gitEntry = path.join(cwd, '.git');
   let isGitRepo = false;
   try {
@@ -188,7 +186,6 @@ export function initProject(cwd: string): { excluded: boolean } {
     return { excluded: false };
   }
 
-  // Resolve git common dir (handles worktrees)
   const result = spawnSync(
     'git',
     ['rev-parse', '--git-common-dir'],
@@ -204,7 +201,6 @@ export function initProject(cwd: string): { excluded: boolean } {
     return { excluded: false };
   }
 
-  // Resolve absolute path (git may return relative)
   const resolvedCommonDir = path.isAbsolute(gitCommonDir)
     ? gitCommonDir
     : path.resolve(cwd, gitCommonDir);
@@ -214,15 +210,12 @@ export function initProject(cwd: string): { excluded: boolean } {
 
   const marker = '.delegator/';
 
-  // Read existing exclude content
   let existing = '';
   try {
     existing = fs.readFileSync(excludeFile, 'utf8');
   } catch {
-    // File doesn't exist yet — will create
   }
 
-  // Only append if the entry isn't already present
   const lines = existing.split('\n');
   const alreadyPresent = lines.some((l) => l.trim() === marker);
 
@@ -234,7 +227,6 @@ export function initProject(cwd: string): { excluded: boolean } {
         : `${existing}${marker}\n`;
       fs.writeFileSync(excludeFile, toWrite, 'utf8');
     } catch {
-      // Best-effort — don't throw
       return { excluded: false };
     }
   }

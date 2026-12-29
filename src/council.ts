@@ -4,13 +4,14 @@ import { ConfigError, parseDuration } from './config.js';
 import { resolveRunPlan } from './registry.js';
 import { executeRun } from './runner.js';
 import * as store from './runstore.js';
-import type { CouncilCandidate, CouncilEnvelope, CouncilModelRef, CouncilOptions, DelegatorConfig, Envelope } from './types.js';
+import type { CouncilCandidate, CouncilEnvelope, CouncilModelRef, CouncilOptions, DelegatorConfig, DepsMode, Envelope } from './types.js';
 
 export interface RunCouncilRequest {
   task: string;
   cwd: string;
   options: CouncilOptions;
   aggregateWith?: string;
+  deps?: DepsMode;
 }
 
 export function buildBundle(task: string, candidates: CouncilCandidate[]): string {
@@ -86,16 +87,14 @@ async function runOneCouncilWorker(
   for (; attempts < maxAttempts; attempts++) {
     const model = req.options.models.find((m) => m.handle === handle)!;
     try {
-      // Council default: think as hard as EACH worker can, in that worker's OWN level vocabulary.
-      // An explicit per-model effort is passed verbatim; otherwise the runner resolves the "highest"
-      // intent against the worker's declared levels — never a fixed cross-model literal (a hardcoded
-      // "xhigh" once errored on every worker whose vocabulary lacked it).
+      // Each worker owns its effort vocabulary, so a shared literal could reject an otherwise usable model.
       const env = await executeRun({
         workerId: handle,
         brief: req.task,
         cwd: req.cwd,
         policy: 'review',
         skipPrune: true,
+        ...(req.deps !== undefined ? { deps: req.deps } : {}),
         ...(budgetOverride ? { budgetOverride } : {}),
         ...(model.reasoningEffort !== undefined
           ? { effortOverride: model.reasoningEffort }
@@ -106,8 +105,7 @@ async function runOneCouncilWorker(
         continue;
       }
       const diff = readPatch(env);
-      // A worker that ended failed/rejected without throwing must still leave a visible trace
-      // beyond its status — the smoke run showed a silent 3s failure otherwise.
+      // A terminal failure still needs a warning so a fast failed attempt is visible.
       const bad = env.status === 'failed' || env.status === 'rejected';
       return {
         ...(bad ? { warning: `${handle}: ${env.stopReason}` } : {}),
@@ -163,8 +161,7 @@ export async function runCouncil(
 ): Promise<CouncilEnvelope> {
   const started = Date.now();
   const warnings = validateCouncilModels(req.options.models);
-  // Fail fast on unknown/unconfigured handles (CLI exit 2): a typo in -w or --aggregate must abort
-  // the council, not silently degrade after the other workers burn time and tokens.
+  // Reject invalid handles before other council members spend time on the task.
   for (const m of req.options.models) resolveRunPlan(cfg, { workerId: m.handle });
   if (req.aggregateWith) resolveRunPlan(cfg, { workerId: req.aggregateWith });
   const results = await Promise.all(req.options.models.map((m) => runOneCouncilWorker(m.handle, req, cfg)));
@@ -187,20 +184,20 @@ export async function runCouncil(
       cwd: req.cwd,
       policy: 'review',
       skipPrune: true,
+      ...(req.deps !== undefined ? { deps: req.deps } : {}),
     }, cfg);
-    // `final` is a SYNTHESIS contract: a failed/rejected aggregate must not surface its error text
-    // as if it were the synthesized answer — report it as a warning and omit `final` instead.
+    // A failed aggregation response is an error, not a synthesized answer.
     const usable = env.summary.trim() !== '' && env.status !== 'failed' && env.status !== 'rejected';
     if (usable) {
       final = { answer: env.summary, workerId: req.aggregateWith, ...(env.usage.tokens ? { tokens: env.usage.tokens } : {}) };
     } else {
       warnings.push(`aggregate ${req.aggregateWith}: ${env.stopReason}`);
     }
-    // Aggregate is not a candidate, but it is still a paid model call.
     usage = addUsage(usage, env.usage.tokens);
   }
   usage.wallClockMs = Date.now() - started;
   store.pruneRuns(cfg.defaults.keepRuns);
+  store.autoGcIfDue(cfg);
 
   return {
     kind: 'council',
@@ -216,9 +213,7 @@ export async function runCouncil(
   };
 }
 
-/** Vendor family of a model handle — council diversity comes from DIFFERENT families, so two
- *  members from one family are worth a warning. opencode handles wrap a marketplace model, so the
- *  vendor-like prefix of the model id says more than the literal first segment. */
+// OpenCode wraps marketplace providers, so the model prefix identifies its family more reliably than the runtime.
 function councilModelFamily(handle: string): string {
   const parts = handle.split('/');
   if (parts[0] === 'opencode' && parts.length >= 3) {
@@ -227,9 +222,6 @@ function councilModelFamily(handle: string): string {
   return parts[0]!;
 }
 
-/** Validate a per-invocation council model list (there is no council config file — the caller
- *  picks models from the shared provider pool for each task). Throws on unusable input, returns
- *  advisory warnings. */
 export function validateCouncilModels(models: CouncilModelRef[]): string[] {
   if (models.length < 2) {
     throw new ConfigError('council needs at least 2 different models — pass a comma-separated worker list');

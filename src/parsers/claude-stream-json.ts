@@ -1,5 +1,8 @@
+import { z } from 'zod';
 import type { TokenUsage, WorkerEvent } from '../types.js';
 import type { ParserPreset } from './registry.js';
+
+const sessionEventSchema = z.object({ session_id: z.string().min(1) });
 
 export const claudeStreamJsonParser: ParserPreset = {
   parseLine(line: string, stream: 'stdout' | 'stderr'): WorkerEvent {
@@ -29,10 +32,7 @@ export const claudeStreamJsonParser: ParserPreset = {
       if (type === 'assistant') {
         const nested = obj['parent_tool_use_id'] !== undefined && obj['parent_tool_use_id'] !== null;
         const text = extractAssistantText(obj);
-        // A synthetic message (message.model === '<synthetic>') is injected LOCALLY by the claude
-        // CLI — a permission/limit/interrupt notice with zero provider tokens, not a model turn and
-        // not a provider verdict. Mark it 'noise' so it neither counts as a turn nor feeds failure
-        // classification: a stray "unauthorized"/"forbidden" in that notice must not trip the auth breaker.
+        // Synthetic notices are local CLI messages, not provider responses or model turns.
         const message = obj['message'] as Record<string, unknown> | undefined;
         const synthetic = message?.['model'] === '<synthetic>';
         const kind: WorkerEvent['kind'] = synthetic ? 'noise' : nested ? 'output' : 'turn';
@@ -52,9 +52,7 @@ export const claudeStreamJsonParser: ParserPreset = {
           !Array.isArray(usage)
         ) {
           const u = usage as Record<string, unknown>;
-          // Claude Code caches its system prompt, so `input_tokens` is only the UNCACHED delta — the
-          // bulk arrives as cache_read_input_tokens / cache_creation_input_tokens. Fold them in, or a
-          // cached subscription worker reports input=3 with a badly understated total (vs codex's full input).
+          // Claude reports cached tokens separately; omitting them understates actual input usage.
           const baseInp = typeof u['input_tokens'] === 'number' ? u['input_tokens'] : undefined;
           const cacheRead = typeof u['cache_read_input_tokens'] === 'number' ? u['cache_read_input_tokens'] : undefined;
           const cacheCreate = typeof u['cache_creation_input_tokens'] === 'number' ? u['cache_creation_input_tokens'] : undefined;
@@ -72,8 +70,6 @@ export const claudeStreamJsonParser: ParserPreset = {
             };
           }
         }
-        // Capture the final answer and error diagnostics from the FULL line now so later steps
-        // read parsed values instead of re-parsing the line (see finalSummary/tokens).
         const rawResult = obj['result'];
         const resultText = typeof rawResult === 'string' ? rawResult : undefined;
         const isError = obj['is_error'] === true ? true : undefined;
@@ -98,12 +94,22 @@ export const claudeStreamJsonParser: ParserPreset = {
     return { ts: Date.now(), stream, kind: 'output', raw };
   },
 
+  sessionId(events: WorkerEvent[]): string | undefined {
+    for (const ev of events) {
+      if (ev.stream !== 'stdout') continue;
+      let parsed: unknown;
+      try { parsed = JSON.parse(ev.raw); }
+      catch { continue; }
+      const session = sessionEventSchema.safeParse(parsed);
+      if (session.success) return session.data.session_id;
+    }
+    return undefined;
+  },
+
   finalSummary(stdoutTail: string, events: WorkerEvent[]): string {
     for (let i = events.length - 1; i >= 0; i--) {
       const ev = events[i]!;
       if (ev.kind === 'result') {
-        // Read fields captured at parse time from the FULL line, so finalSummary uses parsed
-        // values instead of re-parsing the line.
         if (typeof ev.resultText === 'string' && ev.resultText.trim() !== '') return ev.resultText;
         if (ev.isError === true) {
           const subtype = ev.subtype ?? 'error';
@@ -132,8 +138,6 @@ export const claudeStreamJsonParser: ParserPreset = {
     for (let i = events.length - 1; i >= 0; i--) {
       const ev = events[i]!;
       if (ev.kind === 'result') {
-        // Read tokens and iteration count captured at parse time from the FULL line, so finalUsage
-        // uses parsed values instead of re-parsing the line (see parseLine / finalSummary).
         return { tokens: ev.tokens, iterations: ev.iterations };
       }
     }
@@ -142,7 +146,7 @@ export const claudeStreamJsonParser: ParserPreset = {
 
 };
 
-export function extractAssistantText(obj: Record<string, unknown>): string | undefined {
+function extractAssistantText(obj: Record<string, unknown>): string | undefined {
   const message = obj['message'] as Record<string, unknown> | undefined;
   const content = message?.['content'];
   if (!Array.isArray(content)) return undefined;
@@ -153,7 +157,7 @@ export function extractAssistantText(obj: Record<string, unknown>): string | und
   return texts.length ? texts.join('\n') : undefined;
 }
 
-export function lastAssistantText(events: WorkerEvent[]): string {
+function lastAssistantText(events: WorkerEvent[]): string {
   for (let i = events.length - 1; i >= 0; i--) {
     if (events[i]!.kind !== 'turn') continue;
     const captured = events[i]!.text;
@@ -163,11 +167,9 @@ export function lastAssistantText(events: WorkerEvent[]): string {
       const text = extractAssistantText(parsed);
       if (text) return text;
     } catch {
-      // keep scanning
     }
   }
-  // No real turn: a synthetic notice (excluded from turns and classification) may still be
-  // the only human-readable explanation of why claude stopped — surface it in the summary.
+  // A synthetic notice may still be the only readable explanation when no real turn completed.
   for (let i = events.length - 1; i >= 0; i--) {
     const ev = events[i]!;
     if (ev.synthetic && ev.text) return ev.text;
@@ -175,7 +177,7 @@ export function lastAssistantText(events: WorkerEvent[]): string {
   return '';
 }
 
-export function reasoningFromClaudeUsage(usage: Record<string, unknown>): number | undefined {
+function reasoningFromClaudeUsage(usage: Record<string, unknown>): number | undefined {
   for (const key of ['reasoning_tokens', 'thinking_tokens']) {
     const value = usage[key];
     if (typeof value === 'number') return value;

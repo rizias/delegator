@@ -18,6 +18,7 @@ import os from 'node:os';
 
 process.env.DELEGATOR_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-home-'));
 const { executeRun } = await import('../dist/runner.js');
+const { loadConfig } = await import('../dist/config.js');
 const { _assumeBinariesForTest } = await import('../dist/registry.js');
 _assumeBinariesForTest(['claude']);
 
@@ -144,8 +145,15 @@ test('limits.concurrent under the model config gates a named worker with no own 
   const cwd = tmp();
   const gate = { entered: deferred(), release: deferred() };
   const runtimes = { claude: holdingRuntime({ m1: gate }) };
-  const c = cfg('pd', { workers: { w1: { provider: 'pd', model: 'm1', runtime: 'claude' } } });
-  c.providers.pd.models = { m1: { limits: { concurrent: 1 } } };
+  const home = tmp();
+  process.env.DELEGATOR_HOME = home;
+  fs.writeFileSync(path.join(home, 'providers.yaml'), JSON.stringify({
+    version: 1,
+    defaults: { queueTimeoutSeconds: 1, queuePollSeconds: 1 },
+    providers: { pd: { kind: 'anthropic', auth: 'subscription', models: { m1: { limits: { concurrent: 1 } } } } },
+    workers: { w1: { provider: 'pd', model: 'm1', runtime: 'claude' } },
+  }));
+  const c = loadConfig(cwd);
 
   const { holder } = await launchHolder(c, runtimes, 'w1', cwd, gate);
   const b = await run(c, runtimes, 'w1', cwd);

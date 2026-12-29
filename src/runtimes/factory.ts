@@ -1,6 +1,9 @@
 import fs from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { resolveBinary, workerEnv } from '../proc.js';
 import { ConfigError } from '../config.js';
 import { getParser, PARSERS, type ParserPreset } from '../parsers/registry.js';
 import type { RuntimeArg, RuntimeContext, RuntimeDescriptor, SpawnSpec, WorkerRuntimeAdapter } from '../types.js';
@@ -10,17 +13,57 @@ import {
 
 export type PlaceholderValues = Record<string, string>;
 
-// Run-scoped scratch dirs (the prompt file, an isolated CLAUDE_CONFIG_DIR) sit next to the
-// worktree — i.e. inside the run dir (~/.delegator/<runId>/), so they are removed with the run.
-// Fall back to the OS temp dir when the worktree path is not absolute, so a malformed context
-// can never create scratch dirs in the current working directory (e.g. a checked-out repo).
+// Keep scratch files outside the user's checkout even when the supplied worktree path is malformed.
 function runScratchBase(worktree: string): string {
   return path.isAbsolute(worktree) ? path.dirname(worktree) : os.tmpdir();
 }
 
 const TOKEN_RE = /{{\s*([^{}]+?)\s*}}/g;
+const opencodeVersions = new Map<string, number>();
+
+function opencodeMajorVersion(command: string): number {
+  const binary = resolveBinary(command) ?? command;
+  const cached = opencodeVersions.get(binary);
+  if (cached !== undefined) return cached;
+  const batch = process.platform === 'win32' && /\.(cmd|bat)$/i.test(binary);
+  const env = batch ? workerEnv({}) : undefined;
+  if (batch && env) env.DELEGATOR_VERSION_SHIM = binary;
+  const result = spawnSync(batch ? process.env.ComSpec ?? 'cmd.exe' : binary,
+    batch ? ['/d', '/v:off', '/s', '/c', '""%DELEGATOR_VERSION_SHIM%" --version"'] : ['--version'],
+    { encoding: 'utf8', ...(env ? { env } : {}), windowsHide: true, windowsVerbatimArguments: batch, timeout: 5000 });
+  const version = /^(?:opencode\s+v?)?(\d+)\.\d+\.\d+/im.exec(result.stdout ?? '');
+  if (result.status !== 0 || !version) return 1;
+  const major = Number(version[1]);
+  opencodeVersions.set(binary, major);
+  return major;
+}
+
+// OpenCode 2 can recreate a missing session under the requested id.
+export function checkOpenCodeSession(spec: SpawnSpec, sessionId: string):
+  { errType: 'continue-session-not-found' | 'internal'; reason: string } | null {
+  if (opencodeMajorVersion(spec.command) < 2) return null;
+  const args = ['session', 'export', sessionId, '--sanitize'];
+  for (let i = 0; i < spec.args.length; i++) {
+    const arg = spec.args[i]!;
+    if (arg === '--standalone' || arg.startsWith('--server=')) args.push(arg);
+    else if (arg === '--server' && spec.args[i + 1]) args.push(arg, spec.args[++i]!);
+  }
+  const binary = resolveBinary(spec.command) ?? spec.command;
+  const batch = process.platform === 'win32' && /\.(cmd|bat)$/i.test(binary);
+  const result = spawnSync(batch ? process.env.ComSpec ?? 'cmd.exe' : binary,
+    batch ? ['/d', '/s', '/c', binary, ...args] : args,
+    { encoding: 'utf8', windowsHide: true, timeout: 10000, cwd: spec.cwd,
+      env: workerEnv(spec.env, spec.preserveEnv, spec.clearEnv), stdio: ['ignore', 'ignore', 'pipe'] });
+  if (result.status === 0) return null;
+  if (/session\s+not\s+found/i.test(result.stderr ?? '')) {
+    return { errType: 'continue-session-not-found', reason: `backend session ${sessionId} was not found` };
+  }
+  return { errType: 'internal', reason: `OpenCode could not validate session ${sessionId}; check the CLI's session export command` };
+}
+
 const STATIC_TOKENS = new Set([
   'model.id',
+  'session.id',
   'brief',
   'maxTokens',
   'reasoningEffort',
@@ -36,9 +79,12 @@ const STATIC_TOKENS = new Set([
   'worktreeBoundaryPrompt',
 ]);
 
-// Canonical native endpoint per protocol — the reference for "foreign". An ambient <NS>_BASE_URL equal
-// to this is a genuine native login (kept); anything else is another provider's endpoint (dropped).
+// A known native endpoint is needed before inherited authentication can be classified as foreign.
 const NATIVE_BASE_URL: Record<string, string> = { anthropic: 'https://api.anthropic.com' };
+class ContinueUnsupportedError extends Error {
+  readonly type = 'continue-unsupported';
+  constructor(id: string) { super(`runtime "${id}" has no session.resumeArgs and cannot continue`); }
+}
 function normalizeUrl(u: string): string { return u.trim().replace(/\/+$/, '').toLowerCase(); }
 
 export function descriptorToAdapter(
@@ -61,8 +107,16 @@ export function descriptorToAdapter(
   return {
     id,
     binary: descriptor.command,
+    ...(descriptor.session ? { session: descriptor.session } : {}),
+    ...(parser.sessionId ? { sessionId: parser.sessionId } : {}),
 
     buildSpawn(ctx: RuntimeContext): SpawnSpec {
+      const resume = ctx.session?.mode === 'resume';
+      if (resume && !descriptor.session?.resumeArgs) throw new ContinueUnsupportedError(id);
+      const session: SpawnSpec['session'] = ctx.session
+        ? { id: ctx.session.id, source: ctx.session.source, ...(ctx.session.configDir ? { configDir: ctx.session.configDir } : {}) }
+        : descriptor.session?.preassign === 'uuid'
+          ? { id: randomUUID(), source: 'preassigned' } : undefined;
       const promptMode = descriptor.prompt?.mode ?? 'stdin';
       let promptFile = '';
       if (promptMode === 'file') {
@@ -71,8 +125,8 @@ export function descriptorToAdapter(
         fs.writeFileSync(promptFile, ctx.brief, 'utf8');
       }
 
-      const values = placeholderValues(id, ctx, promptFile);
-      const args = renderArgs(descriptor.args ?? [], values);
+      const values = placeholderValues(id, { ...ctx, ...(session ? { session: { ...session, mode: resume ? 'resume' : 'new' } } : {}) }, promptFile);
+      const args = renderArgs((resume ? descriptor.session?.resumeArgs : descriptor.args) ?? [], values);
       const env = renderEnv(descriptor.env ?? {}, values);
       const spec: SpawnSpec = {
         command: descriptor.command!,
@@ -82,30 +136,23 @@ export function descriptorToAdapter(
       };
 
       applyEquipment(id, ctx, spec);
+      if (session) {
+        spec.session = { ...session, ...(spec.env.CLAUDE_CONFIG_DIR ? { configDir: spec.env.CLAUDE_CONFIG_DIR } : {}) };
+      }
 
-      // A subscription runtime authenticates through its CLI's OWN login, which (for some CLIs, e.g.
-      // claude) rides host env vars in this runtime's declared `authEnv` namespace. Those would be
-      // stripped by workerEnv's credential denylist (-> 401), so preserve them — but ONLY for
-      // subscription auth. An api-key worker keeps the host stripped and receives its key via
-      // spec.env, so one provider's host login never leaks into another provider's worker. Any new
-      // login-based CLI just declares its own `authEnv` in the descriptor — no code change.
+      // Only subscription workers may inherit the runtime's login; API-key workers must use their own provider key.
       if (descriptor.authEnv?.length && ctx.resolved.provider.auth === 'subscription') {
         spec.preserveEnv = [...(spec.preserveEnv ?? []), ...descriptor.authEnv];
 
-        // Clear only when we can POSITIVELY tell a foreign leak from a native login: the protocol's
-        // native endpoint must be known AND the ambient base URL must be present, non-empty, and
-        // different from it. An unmapped protocol, an absent or empty ('' == use default) base URL, or
-        // the native endpoint itself all leave the login untouched — a false clear would strip a
-        // legitimate env login. (authEnv PRESERVE above still works for any runtime; only this
-        // endpoint-clearing needs a known native URL.)
+        // An unknown or empty endpoint cannot prove a foreign login; clearing it could remove valid authentication.
         if (!ctx.resolved.provider.baseUrl) {
           const native = NATIVE_BASE_URL[descriptor.protocol ?? ''];
           const clears: string[] = [];
           if (native) {
             for (const ns of descriptor.authEnv) {
               const ambient = process.env[`${ns}_BASE_URL`];
-              if (!ambient || !ambient.trim()) continue;                    // absent or empty -> the CLI uses its default (native)
-              if (normalizeUrl(ambient) === normalizeUrl(native)) continue; // native endpoint -> keep the login
+              if (!ambient || !ambient.trim()) continue;
+              if (normalizeUrl(ambient) === normalizeUrl(native)) continue;
               for (const suffix of ['_BASE_URL', '_AUTH_TOKEN', '_API_KEY']) {
                 if (process.env[`${ns}${suffix}`] !== undefined) clears.push(`${ns}${suffix}`);
               }
@@ -134,6 +181,8 @@ export function descriptorToAdapter(
     ...(parser.messages ? { messages: parser.messages } : {}),
     ...(parser.classifyExit ? { classifyExit: parser.classifyExit } : {}),
     ...(parser.assessSandbox ? { assessSandbox: parser.assessSandbox } : {}),
+    ...(parser.sessionTotalUsage ? { sessionTotalUsage: true } : {}),
+    ...(parser.endsRun ? { endsRun: parser.endsRun } : {}),
   };
 }
 
@@ -159,7 +208,7 @@ export function validateDescriptorTokens(id: string, descriptor: RuntimeDescript
     }
   };
 
-  for (const arg of descriptor.args ?? []) {
+  for (const arg of [...(descriptor.args ?? []), ...(descriptor.session?.resumeArgs ?? [])]) {
     if (Array.isArray(arg)) {
       for (const part of arg) check(part);
     } else {
@@ -186,6 +235,7 @@ export function placeholderValues(id: string, ctx: RuntimeContext, promptFile = 
     : id === 'pi' ? PI_WORKTREE_BOUNDARY_PROMPT : CLAUDE_WORKTREE_BOUNDARY_PROMPT;
   return {
     'model.id': ctx.resolved.worker.model ?? '',
+    'session.id': ctx.session?.id ?? '',
     brief: ctx.brief,
     maxTokens: '',
     reasoningEffort: effort,
@@ -283,19 +333,13 @@ function applyEquipment(id: string, ctx: RuntimeContext, spec: SpawnSpec): void 
     for (const mcp of ctx.resolved.worker.equip?.mcp ?? []) {
       insertBeforeFlag(spec.args, '--disallowedTools', ['--mcp-config', mcp]);
     }
-    // An api-key claude worker (z.ai/GLM/MiMo on the claude runtime) must NOT inherit the host's
-    // Claude *subscription* login: when the user is logged into Claude Code, the OAuth in ~/.claude
-    // shadows the injected ANTHROPIC_AUTH_TOKEN and the CLI authenticates as the subscription ->
-    // 401 against the api-key endpoint (proven: inheriting fails, a clean config dir works; this
-    // hits the frozen 0.3.15 too, so it is not the env-strip change). A throwaway CLAUDE_CONFIG_DIR
-    // isolates it so the injected key is used. Subscription workers still inherit (they NEED that
-    // login). An explicit equip.profile wins either way. Trade-off: a clean api-key worker does not
-    // inherit ~/.claude MCP/skills — pass them with equip.mcp / equip.tools when needed.
+    // Host Claude OAuth can override an injected provider key, so API-key workers use an isolated config.
     const profile = ctx.resolved.worker.equip?.profile;
     const useCleanConfig = profile === 'clean'
       || (profile !== 'inherit' && ctx.resolved.provider.auth === 'api-key');
     if (useCleanConfig) {
-      spec.env['CLAUDE_CONFIG_DIR'] = fs.mkdtempSync(path.join(runScratchBase(ctx.worktree), 'claude-config-'));
+      spec.env['CLAUDE_CONFIG_DIR'] = ctx.session?.configDir
+        ?? fs.mkdtempSync(path.join(runScratchBase(ctx.worktree), 'claude-config-'));
     }
     if (ctx.resolved.provider.kind !== 'anthropic-compatible') {
       delete spec.env['ANTHROPIC_MODEL'];
@@ -315,14 +359,36 @@ function applyEquipment(id: string, ctx: RuntimeContext, spec: SpawnSpec): void 
   }
 
   if (id === 'opencode') {
-    if (ctx.resolved.worker.equip?.profile !== 'inherit' && !spec.args.includes('--pure')) {
-      insertBeforeFlag(spec.args, '--dangerously-skip-permissions', ['--pure']);
+    if (opencodeMajorVersion(spec.command) >= 2) {
+      const end = spec.args.indexOf('--');
+      const positional = end === -1 ? [] : spec.args.splice(end);
+      spec.args = spec.args.filter((arg) => arg !== '--pure')
+        .map((arg) => arg === '--dangerously-skip-permissions' ? '--auto' : arg);
+      const variantIndex = spec.args.indexOf('--variant');
+      const variant = variantIndex >= 0 ? spec.args[variantIndex + 1] : undefined;
+      removeFlagValue(spec.args, '--variant', () => true);
+      const modelIndex = spec.args.findIndex((arg) => arg === '-m' || arg === '--model');
+      if (variant && modelIndex >= 0 && spec.args[modelIndex + 1]) {
+        spec.args[modelIndex + 1] = spec.args[modelIndex + 1]!.split('#')[0] + '#' + variant;
+      }
+      if (ctx.dirty && process.platform === 'win32') {
+        const args = [...spec.args, ...positional, ...(ctx.resolved.worker.extraArgs ?? [])];
+        const separator = args.indexOf('--');
+        const options = separator === -1 ? args : args.slice(0, separator);
+        // The shared server can retain MCP processes whose working directory is the snapshot.
+        if (!options.some((arg) => /^--(?:standalone|server)(?:=|$)/.test(arg))) spec.args.push('--standalone');
+      }
+      spec.args.push(...positional);
+    } else {
+      spec.args = spec.args.map((arg) => arg === '--auto' ? '--dangerously-skip-permissions' : arg);
+      if (ctx.resolved.worker.equip?.profile !== 'inherit' && !spec.args.includes('--pure')) {
+        insertBeforeFlag(spec.args, '--dangerously-skip-permissions', ['--pure']);
+      }
     }
     return;
   }
 
   if (id === 'pi') {
-    // worker-runtime equipment (CLI --skill toggles), NOT host skills
     for (const skill of ctx.resolved.worker.equip?.skills ?? []) {
       spec.args.push('--skill', skill);
     }

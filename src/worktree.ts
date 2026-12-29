@@ -33,10 +33,7 @@ function runGitNoIndex(args: string[], cwd: string): string {
   return result.stdout ?? '';
 }
 
-// Concurrency note for `git worktree` ADMIN commands (add/remove/prune) under council fan-out:
-// `runGit` is execFileSync — fully synchronous — so two in-process callers can never interleave
-// one of these commands; cross-process safety rests on git's own .git/worktrees locking. A JS-level
-// mutex here would be dead code (a Promise chain cannot gate a synchronous section anyway).
+// In-process Git admin calls are synchronous; cross-process coordination relies on Git's own worktree locks.
 
 export function assertGitRepo(cwd: string): void {
   try {
@@ -83,7 +80,6 @@ function hasSymlinkInPath(root: string, target: string): boolean {
   return false;
 }
 
-/** Copy the current on-disk contents of Git-selected files into a plain review snapshot. */
 export function createDirtySnapshot(
   repo: string,
   runId: string,
@@ -113,41 +109,34 @@ export function createDirtySnapshot(
   return { dir, baseCommit: 'dirty' };
 }
 
-/** Remove a single reparse point (Windows junction / dir-symlink / POSIX symlink) AS a link, never
- *  following it to its target. A junction / dir-symlink is removed with rmdir; a file symlink with
- *  unlink — we try both. Best-effort: a stray link left behind is harmless; following one is not. */
 function removeLink(p: string): void {
   if (process.platform === 'win32') {
-    try { fs.rmdirSync(p); return; } catch { /* not a junction/dir-symlink — try unlink */ }
-    try { fs.unlinkSync(p); } catch { /* locked or already gone — leave it */ }
+    try { fs.rmdirSync(p); return; } catch {  }
+    try { fs.unlinkSync(p); } catch {  }
   } else {
-    try { fs.unlinkSync(p); return; } catch { /* dir-symlink on some filesystems — try rmdir */ }
-    try { fs.rmdirSync(p); } catch { /* locked or already gone — leave it */ }
+    try { fs.unlinkSync(p); return; } catch {  }
+    try { fs.rmdirSync(p); } catch {  }
   }
 }
 
-/** Detach EVERY reparse point inside a worktree before the tree is deleted. Walks depth-first with
- *  lstat and, for any symlink/junction — a linked node_modules, or a pnpm workspace link inside a
- *  node_modules the worker materialized — removes it AS a link WITHOUT recursing into it. This is the
- *  guard that stops teardown from following a link OUT of the worktree and deleting real repo source
- *  (the DLG-APPLY data-loss on Windows/pnpm). Only REAL directories are descended into. */
+// Following a reparse point during teardown could delete real project files outside the worktree.
 function scrubReparsePoints(dir: string): void {
   let entries: fs.Dirent[];
   try {
     entries = fs.readdirSync(dir, { withFileTypes: true });
   } catch {
-    return; // absent or unreadable — nothing to scrub
+    return;
   }
   for (const ent of entries) {
     const full = path.join(dir, ent.name);
     let st: fs.Stats;
     try {
-      st = fs.lstatSync(full); // lstat — classify the link itself, never its target
+      st = fs.lstatSync(full);
     } catch {
-      continue; // vanished mid-walk
+      continue;
     }
-    if (st.isSymbolicLink()) removeLink(full); // reparse point — detach, never enter
-    else if (st.isDirectory()) scrubReparsePoints(full); // real dir — safe to descend
+    if (st.isSymbolicLink()) removeLink(full);
+    else if (st.isDirectory()) scrubReparsePoints(full);
   }
 }
 
@@ -161,9 +150,7 @@ export function diffHash(wt: string): string {
       .update(status).update('\0')
       .update(unstaged).update('\0')
       .update(staged);
-    // `status --porcelain` lists untracked files by NAME only — a worker editing an untracked
-    // file's content (same name) would otherwise look idle and trip a false no-progress kill.
-    // Fold in each untracked file's size+mtime (cheap, no full read) so edits register.
+    // Untracked names alone do not change with file contents, which would cause false idle detection.
     const others = runGit(['ls-files', '--others', '--exclude-standard', '-z', '--', '.', ...pathspec], wt).split('\0').filter(Boolean);
     for (const f of others) {
       try {
@@ -180,22 +167,27 @@ export function diffHash(wt: string): string {
   }
 }
 
-export function extractPatch(wt: string): {
+export function captureTree(wt: string): string {
+  runGit(['add', '-A', '--', '.', ...depsPathspec(wt)], wt);
+  return runGit(['write-tree'], wt).trim();
+}
+
+export function extractPatch(wt: string, base = 'HEAD'): {
   patch: string;
   diffStat: string;
   filesTouched: string[];
 } {
   const pathspec = depsPathspec(wt);
   runGit(['add', '-A', '--', '.', ...pathspec], wt);
-  const patch = runGit(['diff', '--cached', '--binary', 'HEAD', '--', '.', ...pathspec], wt);
-  const rawStat = runGit(['diff', '--cached', '--stat', 'HEAD', '--', '.', ...pathspec], wt);
+  const patch = runGit(['diff', '--cached', '--binary', base, '--', '.', ...pathspec], wt);
+  const rawStat = runGit(['diff', '--cached', '--stat', base, '--', '.', ...pathspec], wt);
   const statLines = rawStat
     .split(/\r?\n/)
     .filter((l) => l.trim().length > 0);
   const diffStat = statLines.length > 0
     ? statLines[statLines.length - 1]!.trim()
     : '';
-  const nameOnly = runGit(['diff', '--cached', '--name-only', 'HEAD', '--', '.', ...pathspec], wt);
+  const nameOnly = runGit(['diff', '--cached', '--name-only', base, '--', '.', ...pathspec], wt);
   const filesTouched = nameOnly
     .split(/\r?\n/)
     .filter((l) => l.trim().length > 0);
@@ -203,10 +195,7 @@ export function extractPatch(wt: string): {
 }
 
 export function removeWorktree(repo: string, dir: string): void {
-  // Fail-closed containment: a recursive delete must only ever run on a real delegator worktree
-  // (…/projects/<project>/<runId>/worktree). If a caller ever passes something else, refuse loudly
-  // rather than let teardown loose on an unexpected tree. This is a should-never-happen invariant,
-  // separate from the best-effort delete below.
+  // Reject unexpected paths before recursive removal can reach outside the run store.
   const resolved = path.resolve(dir);
   const runtimeRoot = path.resolve(configHome(), 'projects');
   const rel = path.relative(runtimeRoot, resolved);
@@ -216,28 +205,19 @@ export function removeWorktree(repo: string, dir: string): void {
       `removeWorktree refused: '${dir}' is not a delegator worktree under '${runtimeRoot}'`,
     );
   }
-  // Teardown must NEVER follow a reparse point out of the worktree. git-for-Windows
-  // `git worktree remove --force` walks junctions/symlinks — a linked node_modules, or a pnpm
-  // workspace link inside a node_modules the worker materialized — INTO the real repo and deletes
-  // their targets: hundreds of real source files, working-tree only (the DLG-APPLY data-loss,
-  // reproduced on Windows/pnpm). So detach every reparse point first, then delete the tree ourselves
-  // with fs.rm (which does not follow junctions) and prune ONLY git's admin metadata. We never call
-  // `git worktree remove` — its recursive delete is the unsafe step.
+  // Git for Windows may follow junctions during removal, so detach reparse points first.
   scrubReparsePoints(dir);
   try {
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   } catch {
-    // a persistent lock (AV / indexer / a just-killed worker's handle) — leave the heavy dir for the
-    // reaper rather than fail teardown; the apply itself has already succeeded.
+    // A transient filesystem lock must leave recovery possible after the patch has already been applied.
   }
   try {
-    runGit(['worktree', 'prune'], repo); // drop the now-dangling admin entry in .git/worktrees
+    runGit(['worktree', 'prune'], repo);
   } catch {
-    // best-effort — never fail cleanup over a prune
   }
 }
 
-/** Remove a dirty review snapshot without touching Git's worktree administration. */
 export function removeDirtySnapshot(dir: string): void {
   const resolved = path.resolve(dir);
   const runtimeRoot = path.resolve(configHome(), 'projects');
@@ -250,12 +230,32 @@ export function removeDirtySnapshot(dir: string): void {
   fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
-/** Clear stale admin entries in <repo>/.git/worktrees left by manually-deleted worktrees. */
+export function removeReclaimingTrash(trashDir: string, repo?: string): boolean {
+  const resolved = path.resolve(trashDir);
+  const runtimeRoot = path.resolve(configHome(), 'projects');
+  const rel = path.relative(runtimeRoot, resolved);
+  const insideRuntime = rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+  if (!insideRuntime || !path.basename(resolved).startsWith('.reclaiming-')) {
+    throw new Error(
+      `removeReclaimingTrash refused: '${trashDir}' is not a delegator reclaiming directory under '${runtimeRoot}'`,
+    );
+  }
+  scrubReparsePoints(resolved);
+  try {
+    fs.rmSync(resolved, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  } catch {
+    // Transient filesystem lock; caller checks existence and retries on a later pass.
+  }
+  if (repo && fs.existsSync(repo)) {
+    pruneWorktreeAdmin(repo);
+  }
+  return !fs.existsSync(resolved);
+}
+
 export function pruneWorktreeAdmin(repo: string): void {
   try {
     runGit(['worktree', 'prune'], repo);
   } catch {
-    // best-effort — never fail cleanup over a prune
   }
 }
 
@@ -314,24 +314,18 @@ function rewriteWorkspacePatchPaths(patch: string, pristine: string, workspace: 
     }
     return rewritten;
   };
-  // Only file-header lines carry paths and may be rewritten. Hunk bodies (context/+/-,
-  // and the `\ No newline at end of file` marker) are content and must survive byte-for-byte
-  // — critically, their backslashes (regexes, Windows paths, escape sequences). A body line
-  // can masquerade as a header (a removed `-- foo` prints as `--- foo`; an added `++ foo` as
-  // `+++ foo`), so header rewriting is confined to the file-header zone that precedes the
-  // first `@@` of each file section. `inHunk` tracks that zone; do NOT normalize the whole
-  // patch text (that was the bug that mangled every backslash in delivered code).
+  // Hunk bodies are file contents, so path normalization must not alter their backslashes or header-like text.
   let inHunk = false;
   return patch
     .split('\n')
     .map((line) => {
       const diff = line.match(/^diff --git (.+) (.+)$/);
       if (diff) {
-        inHunk = false; // a new file section reopens the header zone
+        inHunk = false;
         return `diff --git ${rewriteToken(diff[1]!)} ${rewriteToken(diff[2]!)}`;
       }
       if (line.startsWith('@@ ')) { inHunk = true; return line; }
-      if (inHunk) return line; // hunk body — never touched
+      if (inHunk) return line;
       const fileHeader = line.match(/^(---|\+\+\+) (.+)$/);
       if (fileHeader) return `${fileHeader[1]!} ${rewriteToken(fileHeader[2]!)}`;
       const moveHeader = line.match(/^((?:rename|copy) (?:from|to)) (.+)$/);
@@ -406,9 +400,7 @@ export function workspaceDiffHash(pristine: string, workspace: string): string {
   }
 }
 
-// maxRetries/retryDelay: Node retries rmSync on Windows EBUSY/EPERM/ENOTEMPTY (an AV, indexer,
-// or a just-exited worker briefly holding a handle on the temp dir) before giving up — this
-// clears most transient locks. A persistent lock still throws; callers treat that as non-fatal.
+// Windows may retain file handles briefly after worker exit; retry those transient removal failures.
 export function removeWorkspace(pristine: string, workspace: string): void {
   fs.rmSync(workspace, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   fs.rmSync(pristine, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
@@ -419,26 +411,19 @@ export function applyPatch(repo: string, patchFile: string): void {
 }
 
 export function applyWorkspacePatch(dir: string, patchFile: string): void {
-  // No-git apply-back uses `git apply` in the original directory against the
-  // repo-relative patch. There is no index or base commit, so no 3-way merge.
   runGit(['apply', patchFile], dir);
 }
 
 export function reverseApplyPatch(repo: string, patchFile: string): void {
-  // An undo must be EXACT: no --3way fuzzing. `git apply --reverse` is atomic — it
-  // checks the whole patch applies in reverse before touching anything, so a tree that
-  // moved since apply fails cleanly with nothing modified. Caller wraps the error.
+  // Exact reverse application prevents partially undoing work after the user's tree has changed.
   runGit(['apply', '--reverse', patchFile], repo);
 }
 
 export function reverseApplyWorkspacePatch(dir: string, patchFile: string): void {
-  // No-git undo is supported only as best-effort exact reversal of the recorded
-  // patch; without a repository there is no index/base commit to validate against.
   runGit(['apply', '--reverse', patchFile], dir);
 }
 
 export function countDiffLines(diffStat: string): number {
-  // Parse trailing "N insertions(+), M deletions(-)" from git --stat summary line
   const insertMatch = diffStat.match(/(\d+)\s+insertion/);
   const deleteMatch = diffStat.match(/(\d+)\s+deletion/);
   const ins = insertMatch !== null ? parseInt(insertMatch[1]!, 10) : 0;

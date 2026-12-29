@@ -19,10 +19,15 @@ dlg init
 Creates `~/.delegator/`:
 
 - `providers.yaml` — the registry you edit (providers, models, `defaults`). Starts empty.
-- `runtimes.yaml` — optional overrides for the built-in runtimes (most users never touch it).
+- `runtimes.yaml` — a short commented override template; built-in runtimes stay in the package.
 - `secrets.yaml` — your API keys, created with commented examples. Edit it directly, or run
   `dlg key set <provider>` (reads the key from stdin, so it never lands in shell history).
 - `secrets.example.yaml` — a read-only reference copy of that template.
+
+If `providers.yaml` contains a legacy inline key, loading warns and leaves the files unchanged.
+Store it with `dlg key set <provider>` using stdin, then remove the inline value.
+`dlg doctor` reports runtime entries that duplicate built-in descriptors; remove those overrides
+to receive future defaults without keeping full local copies.
 
 ## 3. Add a worker
 
@@ -78,6 +83,8 @@ zai: "your-real-key"
 ```
 
 A fuller, annotated recipe lives in [examples/providers.example.yaml](../examples/providers.example.yaml).
+Optional named `workers:` profiles pin a provider and model and inherit that model's defaults,
+including limits, tools, and fallback. Explicit profile values win; select the profile with `-w <name>`.
 
 ## 4. Check it works
 
@@ -136,6 +143,19 @@ dlg result <runId>      # the envelope: status, diff, usage
 dlg apply  <runId>      # apply the reviewed patch to your tree
 dlg undo   <runId>      # roll an applied run back
 ```
+
+For another task in the same saved worker session:
+
+```bash
+dlg continue <runId> --task "Add the missing validation" --budget 10m
+```
+
+The command returns a child run id; inspect and apply that result. Codex, grok, claude, and opencode
+support this in Git worktrees. Pi, direct-api, no-git, and dirty snapshots return
+`continue-unsupported`. Custom runtimes need a session descriptor. `continue-locked` means the
+chain is active or another continuation owns its slot. Undo applied descendants before their
+parent; the error names them. Unapplied descendants do not block undo.
+See [Usage](USAGE.md#continue-a-worker-session) for session requirements and errors.
 
 ## Ask several models at once (council)
 

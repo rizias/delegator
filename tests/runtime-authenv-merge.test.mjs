@@ -11,7 +11,7 @@ import path from 'node:path';
 // Isolate from the real ~/.delegator/runtimes.yaml so the test exercises only the override path.
 process.env.DELEGATOR_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-authenv-'));
 
-const { mergedRuntimeDescriptors } = await import('../dist/config.js');
+const { mergedRuntimeDescriptors, loadPackagedRuntimes } = await import('../dist/config.js');
 
 const claudeOverride = (extra) => ({
   runtimes: { claude: { command: 'claude', prompt: { mode: 'stdin' }, parser: 'builtin:claude-stream-json-events', ...extra } },
@@ -36,9 +36,43 @@ test('a stale override inherits packaged env additions it does not set, override
   assert.equal(claude.env.ANTHROPIC_BASE_URL, 'https://override.example', 'override env value wins on conflict');
 });
 
-test('an override REPLACES identity fields — omitting auth means unset, not the packaged value', () => {
-  // Regression for the field-merge mistake: inheriting packaged `auth` broke api-key compatibility.
-  const claude = mergedRuntimeDescriptors(claudeOverride({ protocol: 'openai' })).claude;
+test('an override inherits identity defaults and can explicitly change authentication', () => {
+  const claude = mergedRuntimeDescriptors(claudeOverride({ protocol: 'openai', auth: 'api-key' })).claude;
   assert.equal(claude.protocol, 'openai', 'override identity field wins');
-  assert.equal(claude.auth, undefined, 'an omitted identity field stays unset (not inherited from packaged)');
+  assert.equal(claude.auth, 'api-key');
+});
+
+test('a command-only override retains packaged arguments, session, parser and identity', () => {
+  const base = loadPackagedRuntimes().codex;
+  const runtime = mergedRuntimeDescriptors({ runtimes: { codex: { command: 'custom-codex' } } }).codex;
+  assert.deepEqual(runtime, { ...base, command: 'custom-codex' });
+  const api = mergedRuntimeDescriptors({ runtimes: { api: { env: { CUSTOM: 'yes' } } } }).api;
+  assert.equal(api.mode, 'direct-api');
+  assert.equal(api.parser, loadPackagedRuntimes().api.parser);
+});
+
+test('changing arguments without session warns and keeps the inherited session', (t) => {
+  const warnings = [];
+  t.mock.method(console, 'error', (message) => warnings.push(message));
+  const args = ['custom-run'];
+  const runtime = mergedRuntimeDescriptors({ runtimes: { codex: { args } } }).codex;
+  assert.deepEqual(runtime.args, args);
+  assert.deepEqual(runtime.session, loadPackagedRuntimes().codex.session);
+  assert.ok(warnings.some((message) => /codex.*args.*session/.test(message)));
+  const count = warnings.length;
+  mergedRuntimeDescriptors({ runtimes: { codex: { args, session: null } } });
+  mergedRuntimeDescriptors({ runtimes: { codex: { args: loadPackagedRuntimes().codex.args } } });
+  assert.equal(warnings.length, count);
+});
+
+test('an explicit session null disables continuation in a user runtime file', () => {
+  const file = path.join(process.env.DELEGATOR_HOME, 'runtimes.yaml');
+  fs.writeFileSync(file, 'runtimes:\n  codex:\n    session: null\n');
+  try {
+    const runtime = mergedRuntimeDescriptors({}).codex;
+    assert.equal(runtime.session, null);
+    assert.deepEqual(runtime.args, loadPackagedRuntimes().codex.args);
+  } finally {
+    fs.unlinkSync(file);
+  }
 });

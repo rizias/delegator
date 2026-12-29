@@ -12,7 +12,7 @@ import { execFileSync } from 'node:child_process';
 
 process.env.DELEGATOR_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-reapws-home-'));
 
-const { createRun, reapWorktrees } = await import('../dist/runstore.js');
+const { createRun, reapWorktrees, eventsPath } = await import('../dist/runstore.js');
 const { workspaceDir, pristineDir } = await import('../dist/paths.js');
 
 function git(cwd, ...args) { execFileSync('git', args, { cwd, stdio: 'pipe' }); }
@@ -72,3 +72,19 @@ test('reapWorktrees cleans workspace + pristine and never follows a reparse poin
   assert.ok(fs.existsSync(sentinel), 'real repo source a workspace link pointed at MUST survive');
   assert.ok(res.dropped >= 2, 'both workspace and pristine counted as dropped');
 });
+
+for (const contents of ['', '{broken']) {
+  test(`unreadable live continuation metadata (${JSON.stringify(contents)}) preserves the shared workspace`, () => {
+    process.env.DELEGATOR_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-reap-corrupt-'));
+    const repo = makeRepo();
+    const root = createRun(mkMeta(repo), 'root');
+    const child = createRun(mkMeta(repo, { state: 'running', rootRunId: root.id, parentRunId: root.id }), 'child');
+    const ws = workspaceDir(repo, root.id);
+    fs.mkdirSync(ws, { recursive: true });
+    const sentinel = path.join(ws, 'work.txt');
+    fs.writeFileSync(sentinel, 'unfinished work');
+    fs.writeFileSync(path.join(path.dirname(eventsPath(child.id)), 'meta.json'), contents);
+    assert.equal(reapWorktrees().dropped, 0);
+    assert.equal(fs.readFileSync(sentinel, 'utf8'), 'unfinished work');
+  });
+}

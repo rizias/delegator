@@ -17,7 +17,7 @@ function parseFixture(text, stdoutTail = '') {
 }
 
 test('golden: Grok streaming JSON excludes thoughts and maps terminal usage', () => {
-  const { summary, usage } = parseFixture(`
+  const { events, summary, usage } = parseFixture(`
 {"type":"thought","data":"The user wants "}
 {"type":"thought","data":"PROBE_OK."}
 {"type":"text","data":"PROBE"}
@@ -27,6 +27,7 @@ test('golden: Grok streaming JSON excludes thoughts and maps terminal usage', ()
 `);
 
   assert.equal(summary, 'PROBE_OK');
+  assert.equal(grokStreamingJsonParser.sessionId(events), 's1');
   assert.equal(usage.iterations, 1);
   // input folds cache_read in (22860 + 128); grok reports cache OUTSIDE input_tokens, proven by
   // input + output + cache_read === total_tokens on the live probe.

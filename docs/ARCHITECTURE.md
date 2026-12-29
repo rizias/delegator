@@ -66,10 +66,10 @@ providers:
           - local/gpt-6.1-sol
 ```
 
-New docs, examples, and scaffolds use provider/model handles plus `defaults.model`. The older
-surfaces still work and are validated by the schema: named `workers:` profiles and `tiers:` (an
-ordered `chain` with its own `fallback` mode) remain a supported routing path — `dlg run --tier <name>`
-walks the chain. Legacy `kind:` also still loads.
+Provider/model handles plus `defaults.model` are the primary routing form. Optional named `workers:`
+profiles inherit model defaults, including limits, tools, and fallback; explicit profile values win.
+Optional `tiers:` contain an ordered `chain` with their own `fallback` mode, selected with
+`dlg run --tier <name>`. Legacy provider `kind:` also loads.
 
 `trust` and `privacy.externalWorkers` are removed. Privacy uses `privacy.sensitivePaths`; provider
 selection is explicit in the Brain's chosen handle and optional model fallback chain.
@@ -98,9 +98,10 @@ routing, not from inspection. `dlg provider disable|enable <provider> [model]` e
 in place; formatting and comments are preserved, except that disabling a model inside a shorthand
 `models: [a, b]` list converts that list into a mapping, which is the one case that reflows.
 
-Keys never belong in provider config. For compatibility, a raw `apiKey:` value (or a key pasted into
-`apiKeyEnv:`) found in the **global** `providers.yaml` is migrated into `secrets.yaml` on load; a
-project config that carries a secret is rejected outright.
+Keys never belong in provider config. A raw `apiKey:` value, or an `apiKeyEnv:` value that is not a
+valid environment variable name, in the **global** `providers.yaml` produces a warning. Loading never changes
+the registry or secrets file. Move the key explicitly with `dlg key set <provider>` (key on stdin),
+then remove the inline value. A project config that carries a secret is rejected outright.
 
 ---
 
@@ -112,12 +113,10 @@ Runtimes are descriptors, not a hardcoded TypeScript map. The loader merges, in 
 2. user `~/.delegator/runtimes.yaml`;
 3. `runtimes:` declared in the loaded config.
 
-An override **replaces** the packaged runtime's identity — `command`, `protocol`, `auth`, `args`,
-`parser`, `prompt`: omitting one of those there means "unset". It still **inherits** the packaged
-additive defaults: the `env` map is merged key-by-key (override values win) and `authEnv` carries
-over unless an explicit `authEnv: []` opts out. That inheritance exists because a copied
-`runtimes.yaml` goes stale the moment delegator adds an env var, and a flat replace silently dropped
-the login namespace.
+Overrides merge by field over the packaged runtime, so omitted fields keep their built-in values.
+The `env` map merges by variable name; `authEnv` inherits unless explicitly supplied (including `[]`).
+An explicit `session` block replaces the whole block, and `session: null` disables continuation.
+Changing `args` while inheriting `session` warns that the resume arguments may need updating too.
 
 Built-in command runtimes are `claude`, `codex`, `opencode`, `pi`, and `grok`; `api` is the direct-api runtime.
 
@@ -292,6 +291,61 @@ listing (`dlg status`) closes the run as `failed` (reason: orphaned), so a dead 
 a run stuck in a non-terminal state. Reaping closes the run *record* only; stopping a worker that
 outlived its owner is the guardian's job (above).
 
+### Worker session continuation
+
+`dlg continue` creates a child run and reuses the root's exact recorded worktree path. The actual
+parent worker, model, runtime, and effective effort are retained; the child has one candidate and no
+fallback. Only the last non-rejected descendant can continue. Unsupported modes, missing sessions or
+worktrees, unavailable workers, and busy chains create rejected child receipts.
+Packaged codex, grok, claude, and opencode descriptors support continuation in Git worktrees.
+Pi, direct-api, no-git runs, dirty snapshots, and descriptors without resume arguments return
+`continue-unsupported`. Its message distinguishes missing resume arguments from unsupported run
+modes, missing runtime configuration, and rejected parents.
+
+Command descriptors own session creation and resumption through `session.preassign` and full
+`session.resumeArgs`. Parsers expose backend ids. A preassigned id is persisted before spawn, and a
+parsed id at its first event, so failed or killed runs can retain a usable session. Isolated claude
+config directories remain in the root run area and are reused without copying a host login.
+`session.notFoundPattern` must compile as a regular expression or configuration loading fails at
+the full key path. A matching backend failure becomes `continue-session-not-found`.
+OpenCode continuation also compares streamed session ids with the requested id; a mismatch fails
+without replacing the saved session or applying the patch. Its command version is cached per process
+to choose 1.x flags or 2.x model variants and automatic permissions.
+For 2.x, a sanitized session export first checks existence; its stdout is discarded. This blocks
+recreation under the requested id before the worker receives the follow-up prompt.
+
+The process-safe admission slot `continue-<projectKey>-<rootId>` serializes the whole continuation
+and is released in `finally`. A held slot or active chain member returns `continue-locked`.
+Ordinary worker slots, retries, interruption handling, guardian processes, and orphan reaping
+still apply.
+
+Before spawn, the runner saves the worktree's staged Git tree as `parentTree`. The child keeps a
+cumulative `patch.diff` from the root base and a `patch.incremental.diff` relative to that tree.
+Transient retry's empty-patch gate uses the incremental patch. Verification checks the cumulative
+worktree. Apply selects the cumulative patch for an unapplied chain, or the incremental patch when
+only the immediate parent is applied; other applied relatives cause `apply-chain-conflict`. Undo
+reverses `changes.appliedPatchKind`. Applied descendants block ancestor undo; the error lists their
+undo commands from last to first. Unapplied descendants do not block it.
+
+Run metadata stores parent/root links, session id and source, optional session config directory,
+effective effort, and the parent tree. Version-1 envelopes add optional `sessionId`, `continuation`
+(parent, root, depth, age, cache estimate), incremental patch fields, and applied patch kind.
+Each child's event file contains only its own turn and starts with a `continue:` system event.
+Metadata and envelopes are published through uniquely named temporary files and rename. If a run
+record is unreadable, project worktree cleanup is skipped because it may hide a live continuation.
+
+Continuable completed worktrees stay warm for `defaults.continue.keepWorktree` (`1h` default) under
+`keep-unfinished`, measured from the latest turn's end. Both initial runs and continuations hold the
+chain's admission slot (`continue-<projectKey>-<rootId>`) while active, and garbage collection checks
+both that slot and chain owner PIDs before reclaiming a checkout. Throttled automatic cross-project
+GC (`worktrees.gcInterval`, default `1h`) reclaims expired checkouts, dead unfinished checkouts older
+than `worktrees.abandonedUnfinished` (`72h`), and oldest warm checkouts when total inactive checkout
+disk exceeds `worktrees.maxBytes` (`20GB`) — using two-phase rename-then-delete so receipts remain
+usable for `dlg apply`/`undo`/`result`/`gain`. `dlg gc` triggers policy GC manually; `dlg clean
+--worktrees [--all-projects] [--dry-run]` drops every non-active checkout immediately while preserving
+receipts and active chains. `on-finish`, `keep`, and a zero continuation TTL retain their documented
+meanings. See [CONFIG.md](CONFIG.md#defaults) and [USAGE.md](USAGE.md#continue-a-worker-session).
+
 ### Council fan-out
 
 `dlg council` composes this same lifecycle N times in parallel — every member is a plain
@@ -350,16 +404,20 @@ Codex sandbox handling fails closed: codex runs with `--sandbox workspace-write`
 file-change events are checked so paths outside the work area fail the run as isolation-unverified.
 The runtime adapter does not own this policy; it is core safety behavior.
 
-**Dependencies.** A git worktree has no `node_modules` (it is gitignored), so delegator gives the
-work area its own **full copy** of the repository root's `node_modules` — never a link to it. Nothing
-a worker or a verify command does inside the work area (`npm ci`, `rm -rf node_modules`, editing a
-dependency file) can reach the project's installation. Links inside `node_modules` that point within
-it are recreated to point within the copy; links that point into the repository are recreated to
-point at the same path inside the work area; a link that points outside the repository (a pnpm
-global store, `npm link`) is recreated as-is and named in a run warning. The copy is made before the
-worker starts; if it fails, the partial work area is removed and the run is `rejected` with the
-reason `dependency copy failed: <error>`. The copied `node_modules` never enters the patch. Only the
-repository root's `node_modules` is copied; nested `node_modules` of workspace packages are not.
+**Dependencies.** A git worktree has no `node_modules` (it is gitignored), so by default (`deps.mode: copy`)
+delegator gives the work area its own **full isolated copy** of the repository root's `node_modules` —
+never a link to it — using a bounded parallel copy pool (`deps.copyConcurrency`, default `16`) and
+opportunistic copy-on-write (`COPYFILE_FICLONE` where the filesystem supports it). Nothing a worker or
+verify command does inside the work area (`npm ci`, `rm -rf node_modules`, editing a dependency file)
+can reach the project's installation. Links inside `node_modules` that point within it are recreated to
+point within the copy; links that point into the repository are recreated to point at the same path
+inside the work area; a link that points outside the repository (a pnpm global store, `npm link`) is
+recreated as-is and named in a run warning. Pass `--no-deps` (or `--deps none` / `defaults.deps.mode: none`)
+to skip copying `node_modules` altogether (0 ms, 0 bytes) for runs that do not need dependencies. The
+copy is made before the worker starts; if it fails, the partial work area is removed and the run is
+`rejected` with the reason `dependency copy failed: <error>`. The copied `node_modules` never enters the
+patch. Only the repository root's `node_modules` is copied; nested `node_modules` of workspace packages
+are not.
 
 **Teardown safety.** Removing a work area must never follow a link out of it. Git-for-Windows
 `git worktree remove --force` walks junctions and symlinks — a linked or pnpm-materialized
@@ -376,8 +434,8 @@ later pass rather than failing cleanup.
 
 Runtime state lives outside the repo under the delegator config/state home. API keys live in
 `~/.delegator/secrets.yaml` or in environment variables named by provider `keyEnv`. Provider config
-may name where to find a key; a raw key found in the global registry is migrated into `secrets.yaml`
-(see §2), and a project config carrying a secret is rejected.
+may name where to find a key; a raw key found in the global registry produces a warning with the
+explicit key command (see §2), and a project config carrying a secret is rejected.
 
 Worker environments receive only the resolved key for the selected provider. Keys are never printed
 into docs, logs, envelopes, or worker briefs.
@@ -418,9 +476,9 @@ dlg models [provider]
 dlg provider disable|enable <provider> [model]
 dlg route [-w handle]
 dlg plan [-w handle]
-dlg run [-w handle] (-f brief.md | --task "text") [--budget 10m] [--effort level] [--policy p] [--json]
+dlg run [-w handle] (-f brief.md | --task "text") [--budget 10m] [--effort level] [--policy p] [--no-deps] [--json]
 dlg run -w handle --dirty [--include-untracked] -f brief.md    # review the UNCOMMITTED working tree (isolated snapshot; review-only)
-dlg council -w <h1,h2,h3> (-f brief.md | -m "task") [--budget 10m] [--min-proposers N] [--aggregate handle]
+dlg council -w <h1,h2,h3> (-f brief.md | -m "task") [--budget 10m] [--min-proposers N] [--no-deps] [--aggregate handle]
 dlg status [runId]
 dlg result <runId>
 dlg logs <runId> [--tail N]
@@ -428,7 +486,8 @@ dlg compare-runs <runId...>
 dlg apply <runId>
 dlg undo <runId>
 dlg kill <runId>
-dlg clean <runId | --all | --worktrees>
+dlg gc [--dry-run] [--json]
+dlg clean <runId | --all | --worktrees [--all-projects] [--dry-run]>
 
 (plus key, restrict, skill, gain, queue, update — run `dlg --help` for the full set)
 ```

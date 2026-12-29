@@ -7,7 +7,7 @@ import type { VerifySpec, VerifyCommand, VerificationResult, CmdResult } from '.
 
 const PREVIEW_CHARS = 2000;
 
-/** Skipped with a human-readable reason — "skipped" alone reads as a bug. */
+// A skipped check without a reason is indistinguishable from omitted verification.
 export function skippedBecause(reason: string): CmdResult {
   return { status: 'skipped', outputTail: reason };
 }

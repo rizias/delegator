@@ -1,7 +1,3 @@
-// `dlg models [provider]` — list the models a provider CURRENTLY offers, fetched LIVE,
-// never hardcoded. opencode's catalog is dynamic (changes without notice); API providers
-// are queried at their /models endpoint. The CORE reads the key (never the agent/LLM) and
-// puts it in the request header — the key value is never printed.
 import { spawnSync } from 'node:child_process';
 import { resolveBinary } from './proc.js';
 import { ConfigError, loadSecretPools } from './config.js';
@@ -20,7 +16,7 @@ export interface ModelsResult {
   provider: string;
   kind: string;
   models: string[];
-  note?: string;   // why the list is empty / partial (no key, no endpoint, etc.)
+  note?: string;
   source?: 'running' | 'models';
 }
 
@@ -70,8 +66,7 @@ export async function fetchProviderModels(
   }
   const kind = provider.kind;
 
-  // opencode: DYNAMIC catalog — always fetch from the CLI, never hardcode (the list
-  // changes: new free models appear, others vanish).
+  // Provider catalogs change independently of this package, so fetch them rather than hardcoding model names.
   if (kind === 'opencode') {
     const bin = resolveBinary('opencode') ?? 'opencode';
     const r = spawnSync(bin, ['models'], { encoding: 'utf8', timeout: 60_000, maxBuffer: 8 * 1024 * 1024, windowsHide: true });
@@ -81,14 +76,12 @@ export async function fetchProviderModels(
     return { provider: providerId, kind, models };
   }
 
-  // codex authenticates via its own CLI/plan; there is no key here to query a /models API.
+  // The CLI owns subscription authentication, so no API key is available for a direct catalog request.
   if (kind === 'codex-cli') {
     return { provider: providerId, kind, models: [], note: 'codex authenticates via the codex CLI / your ChatGPT plan — no /models endpoint to query here. Confirm available model ids in the Codex docs.' };
   }
 
-  // Local providers (ollama, lmstudio, … served on localhost) never need a key:
-  // they answer /models unauthenticated. A connection failure (server not running)
-  // is a fine, expected outcome here — a KEY error for one of these is the bug.
+  // Local catalog endpoints can be unauthenticated even when the provider's general auth mode requires a key.
   const isLocal = isLocalProvider(provider);
   const noKeyNeeded = isLocal || provider.auth === 'none' || provider.auth === 'subscription';
   const key = resolveKey(providerId, provider);
@@ -103,7 +96,7 @@ export async function fetchProviderModels(
   if (kind === 'anthropic' || kind === 'anthropic-compatible') {
     url = `${base}/v1/models`;
     if (key) { headers['x-api-key'] = key; headers['anthropic-version'] = '2023-06-01'; }
-  } else { // openai-compatible (baseUrl already ends in /v1)
+  } else {
     url = `${base}/models`;
     if (key && !isLocal) headers['authorization'] = `Bearer ${key}`;
   }

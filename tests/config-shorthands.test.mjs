@@ -79,6 +79,7 @@ test('runtimes block and modelCatalog descriptors load without wiring dispatch t
     '  codex:',
     '    mode: command',
     '    command: codex',
+    '    auth: api-key',
     '    args:',
     '      - exec',
     '      - ["--json", "--experimental"]',
@@ -118,12 +119,13 @@ test('tier chains accept declared worker ids and provider/model handles without 
   const cfg = loadYaml([
     defaultsYaml,
     'runtimes:',
-    '  codex: { mode: command, command: codex, output: { parser: builtin:codex-exec-json-events } }',
+    '  codex: { mode: command, command: codex, auth: api-key, output: { parser: builtin:codex-exec-json-events } }',
     '  openai-responses: { mode: direct-api, protocol: openai, auth: api-key, request: { method: POST, path: /responses }, output: { parser: builtin:openai-responses } }',
     'providers:',
     '  openai:',
     '    protocol: openai',
     '    auth: api-key',
+    '    defaultRuntime: openai-responses',
     '    models: [gpt-6.1-sol]',
     'workers:',
     '  gpt-via-codex: { runtime: codex, provider: openai, model: gpt-6.1-sol }',
@@ -185,6 +187,36 @@ test('a bare provider/model handle inherits the provider per-model defaults', ()
   assert.deepEqual(w.card, { goodFor: ['reasoning'], notes: 'flagship' }, 'handle must inherit the card');
 });
 
+test('a named worker inherits the same model defaults as a bare handle', () => {
+  const cfg = loadYaml([
+    defaultsYaml,
+    'providers:',
+    '  p:',
+    '    protocol: openai',
+    '    auth: subscription',
+    '    defaultRuntime: codex',
+    '    models:',
+    '      model:',
+    '        reasoningEffort: high',
+    '        contextWindow: 400000',
+    '        price: { inPerMtok: 2, outPerMtok: 10 }',
+    '        budget: { wallClock: 25m }',
+    '        card: { goodFor: [reasoning] }',
+    '        limits: { concurrent: 2 }',
+    '        tools: [shell, read]',
+    '        fallback: p/backup',
+    '      backup: {}',
+    'workers:',
+    '  named: { provider: p, model: model }',
+    'tiers: {}',
+  ].join('\n'));
+  const named = resolveWorkerHandle('named', cfg);
+  assert.deepEqual(named, resolveWorkerHandle('p/model', cfg));
+  assert.deepEqual(named.limits, { concurrent: 2 });
+  assert.deepEqual(named.tools, ['shell', 'read']);
+  assert.equal(named.fallback, 'p/backup');
+});
+
 test('a bare handle to a model with no per-model reasoning data inherits runtime effort defaults', () => {
   const cfg = loadYaml([
     defaultsYaml,
@@ -234,6 +266,7 @@ test('the full config shape example loads cleanly', () => {
     '  codex:',
     '    mode: command',
     '    command: codex',
+    '    auth: api-key',
     '    args:',
     '      - "exec"',
     '      - "--json"',
@@ -317,6 +350,7 @@ test('the full config shape example loads cleanly', () => {
     '    auth: api-key',
     '    baseUrl: https://api.openai.com/v1',
     '    keyEnv: OPENAI_API_KEY',
+    '    defaultRuntime: openai-responses',
     '    modelCatalog:',
     '      mode: direct-api',
     '      method: GET',
