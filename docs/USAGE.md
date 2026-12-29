@@ -26,8 +26,8 @@ There is nothing to connect. If the host can run a shell command, it can delegat
 ```bash
 dlg providers --json                       # what can I use here?
 dlg run -w zai/glm-5.3 -f brief.md --json  # -w is a [runtime/]provider/model handle
+dlg apply <runId>                          # for patch-producing runs (not --dirty)
 dlg run -w zai/glm-5.3 --dirty -f brief.md # review your UNCOMMITTED working tree (isolated snapshot; review-only)
-dlg apply <runId>
 ```
 
 Handles shown here are examples; yours depend on your config.

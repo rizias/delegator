@@ -32,7 +32,7 @@ defaults:
     keep-unfinished # heavy git checkout: drop on success for non-continuable runs, keep finished
     # continuable checkouts warm for defaults.continue.keepWorktree (default 1h),
     # and keep killed/failed (recoverable);
-    # other values: on-finish (always drop) | keep (only keepRuns prunes it)
+    # other values: on-finish (always drop) | keep (pruned by keepRuns or dlg clean --worktrees)
   queueTimeoutSeconds: 1800
   queuePollSeconds: 3
   retries:

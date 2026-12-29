@@ -150,7 +150,7 @@ For another task in the same saved worker session:
 dlg continue <runId> --task "Add the missing validation" --budget 10m
 ```
 
-The command returns a child run id; inspect and apply that result. Packaged codex, grok, claude,
+The command returns a child run id; inspect that result (and apply it for patch-producing Git runs; `--dirty` reviews produce no patch). Packaged codex, grok, claude,
 and opencode support continuation in Git worktrees and `--dirty` review snapshots. Pi, direct-api,
 and no-git runs return `continue-unsupported`. Custom runtimes need a session descriptor.
 `continue-locked` means the chain is active or another continuation owns its slot. Undo applied

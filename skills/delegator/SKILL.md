@@ -86,7 +86,7 @@ To reconfigure from scratch: remove `~/.delegator/` (back up `secrets.yaml` firs
 
 **Selection = the handle.** `dlg run -w [runtime/]provider/model`:
 
-- `-w openai-codex/gpt-6.2-sol` — runtime inferred from the provider's `protocol` + `auth`.
+- `-w openai-codex/gpt-6.2-sol` — uses `defaultRuntime: codex` (since `openai` + `subscription` matches both `codex` and `pi`).
 - `-w opencode/opencode/big-pickle` — slash-bearing model ids are valid.
 - `-w pi/openai-codex/gpt-6.2-sol` — force a runtime.
 - `-w grok/grok-4.7` — use the Grok CLI's own login.

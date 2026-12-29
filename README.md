@@ -164,7 +164,7 @@ each other:
 
 ```shell
 dlg run -w local/qwen3-coder -f brief.md
-dlg run -w api/openai/gpt-6.2-sol -f brief.md --effort high
+dlg run -w api/openai/gpt-6.2-sol -f brief.md --effort high # requires an openai provider (see examples/providers.example.yaml)
 dlg run -w openai-codex/gpt-6.2-sol --dirty -f brief.md   # review your uncommitted working tree, not HEAD
 dlg compare-runs <id1> <id2>
 ```

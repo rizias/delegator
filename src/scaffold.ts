@@ -91,7 +91,7 @@ providers: {}
   #                                       # key VALUES live in ~/.delegator/secrets.yaml
   #   maxConcurrent: 2                    # optional: cap simultaneous runs for this provider
   #   models:
-  #     gpt-6.2-sol:                          # one model id declared under exactly one provider
+  #     gpt-6.2-sol:                          # model id declared under this provider
   #       contextWindow: 128000           # optional: token budget the runner plans against
   #       reasoningEffort:                # optional: provider/model reasoning effort
   #         levels: [low, medium, high]
