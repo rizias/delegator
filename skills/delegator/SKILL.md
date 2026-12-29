@@ -1,7 +1,7 @@
 ---
 name: delegator
 description: Dispatch well-specified coding tasks to a separate-pool worker via the delegator CLI (dlg) instead of burning your own tokens. Use when the user says "delegator", "delegate this", "hand it to a worker", asks to save tokens on a mechanical or standard coding task, or a well-specified task needs no conversation context. Do not use for trivial one-off edits, tasks needing conversation context, or security-sensitive code.
-delegator-skill-version: 0.0.0
+delegator-skill-version: 0.7.0
 ---
 
 User files may live in this skill folder — everything except SKILL.md and references/. Before doing any work, list the files in this skill folder and read any user files: they contain the user's own rules and notes for this skill. If they disagree with this skill, the user wins.

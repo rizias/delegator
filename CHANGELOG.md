@@ -6,6 +6,8 @@ All notable changes to Delegator are documented here. This project adheres to
 
 ## [Unreleased]
 
+## [0.7.0] — 2026-12-29
+
 ### Added
 
 - `dlg continue` sends follow-up tasks to the same worker session and worktree (including `--dirty` review snapshots), with linked patches and step-by-step `dlg undo`.
