@@ -4,7 +4,15 @@ import { ConfigError, parseDuration } from './config.js';
 import { resolveRunPlan } from './registry.js';
 import { executeRun } from './runner.js';
 import * as store from './runstore.js';
-import type { CouncilCandidate, CouncilEnvelope, CouncilModelRef, CouncilOptions, DelegatorConfig, DepsMode, Envelope } from './types.js';
+import type {
+  CouncilCandidate,
+  CouncilEnvelope,
+  CouncilModelRef,
+  CouncilOptions,
+  DelegatorConfig,
+  DepsMode,
+  Envelope,
+} from './types.js';
 
 export interface RunCouncilRequest {
   task: string;
@@ -17,7 +25,9 @@ export interface RunCouncilRequest {
 export function buildBundle(task: string, candidates: CouncilCandidate[]): string {
   const usable = candidates.filter((c) => c.answer.trim() !== '');
   const parts = [
-    `You have been provided with ${usable.length} responses from different models to the user task below. Critically evaluate them — some parts may be biased or incorrect. Discard weak or wrong parts; do not merge blindly; do not reward length. Synthesize ONE refined, accurate, coherent answer.`,
+    `You have been provided with ${usable.length} responses from different models to the user task below. ` +
+      'Critically evaluate them — some parts may be biased or incorrect. Discard weak or wrong parts; ' +
+      'do not merge blindly; do not reward length. Synthesize ONE refined, accurate, coherent answer.',
     '',
     '## Task',
     task,
@@ -33,25 +43,25 @@ export function buildBundle(task: string, candidates: CouncilCandidate[]): strin
   return parts.join('\n');
 }
 
-export function sumCouncilUsage(
-  candidates: CouncilCandidate[],
-  wallClockMs: number,
-): CouncilEnvelope['usage'] {
-  return candidates.reduce<CouncilEnvelope['usage']>((usage, c) => ({
-    inputTokens: usage.inputTokens + (c.tokens?.input ?? 0),
-    outputTokens: usage.outputTokens + (c.tokens?.output ?? 0),
-    reasoningTokens: usage.reasoningTokens + (c.tokens?.reasoning ?? 0),
-    totalTokens: usage.totalTokens + (c.tokens?.total ?? 0),
-    calls: usage.calls + 1,
-    wallClockMs,
-  }), {
-    inputTokens: 0,
-    outputTokens: 0,
-    reasoningTokens: 0,
-    totalTokens: 0,
-    calls: 0,
-    wallClockMs,
-  });
+export function sumCouncilUsage(candidates: CouncilCandidate[], wallClockMs: number): CouncilEnvelope['usage'] {
+  return candidates.reduce<CouncilEnvelope['usage']>(
+    (usage, c) => ({
+      inputTokens: usage.inputTokens + (c.tokens?.input ?? 0),
+      outputTokens: usage.outputTokens + (c.tokens?.output ?? 0),
+      reasoningTokens: usage.reasoningTokens + (c.tokens?.reasoning ?? 0),
+      totalTokens: usage.totalTokens + (c.tokens?.total ?? 0),
+      calls: usage.calls + 1,
+      wallClockMs,
+    }),
+    {
+      inputTokens: 0,
+      outputTokens: 0,
+      reasoningTokens: 0,
+      totalTokens: 0,
+      calls: 0,
+      wallClockMs,
+    },
+  );
 }
 
 export function newCouncilId(): string {
@@ -73,6 +83,30 @@ function readPatch(env: Envelope): string | undefined {
   }
 }
 
+function buildCouncilCandidate(
+  handle: string,
+  env: Envelope,
+  attempts: number,
+): { candidate: CouncilCandidate; warning?: string } {
+  const diff = readPatch(env);
+  const bad = env.status === 'failed' || env.status === 'rejected';
+  return {
+    ...(bad ? { warning: `${handle}: ${env.stopReason}` } : {}),
+    candidate: {
+      workerId: handle,
+      runId: env.runId,
+      status: env.status,
+      answer: env.summary,
+      ...(diff ? { diff } : {}),
+      filesTouched: env.changes.filesTouched,
+      ...(env.usage.tokens ? { tokens: env.usage.tokens } : {}),
+      reasoningUnavailable: env.usage.tokens != null && env.usage.tokens.reasoning === undefined,
+      attempts,
+      durationMs: env.usage.wallClockMs,
+    },
+  };
+}
+
 async function runOneCouncilWorker(
   handle: string,
   req: RunCouncilRequest,
@@ -83,53 +117,39 @@ async function runOneCouncilWorker(
   let lastError: unknown;
   const maxAttempts = 1 + (req.options.maxRetriesPerWorker ?? 0);
   const budgetOverride = req.options.budget ? { wallClockMs: parseDuration(req.options.budget) } : undefined;
+  const model = req.options.models.find((m) => m.handle === handle)!;
+  const effort =
+    model.reasoningEffort !== undefined
+      ? { effortOverride: model.reasoningEffort }
+      : { effortIntent: 'highest' as const };
 
   for (; attempts < maxAttempts; attempts++) {
-    const model = req.options.models.find((m) => m.handle === handle)!;
     try {
-      // Each worker owns its effort vocabulary, so a shared literal could reject an otherwise usable model.
-      const env = await executeRun({
-        workerId: handle,
-        brief: req.task,
-        cwd: req.cwd,
-        policy: 'review',
-        skipPrune: true,
-        ...(req.deps !== undefined ? { deps: req.deps } : {}),
-        ...(budgetOverride ? { budgetOverride } : {}),
-        ...(model.reasoningEffort !== undefined
-          ? { effortOverride: model.reasoningEffort }
-          : { effortIntent: 'highest' }),
-      }, cfg);
+      const env = await executeRun(
+        {
+          workerId: handle,
+          brief: req.task,
+          cwd: req.cwd,
+          policy: 'review',
+          skipPrune: true,
+          ...(req.deps !== undefined ? { deps: req.deps } : {}),
+          ...(budgetOverride ? { budgetOverride } : {}),
+          ...effort,
+        },
+        cfg,
+      );
       if ((env.status === 'failed' || env.status === 'rejected') && attempts + 1 < maxAttempts) {
         lastError = new Error(env.stopReason);
         continue;
       }
-      const diff = readPatch(env);
-      // A terminal failure still needs a warning so a fast failed attempt is visible.
-      const bad = env.status === 'failed' || env.status === 'rejected';
-      return {
-        ...(bad ? { warning: `${handle}: ${env.stopReason}` } : {}),
-        candidate: {
-          workerId: handle,
-          runId: env.runId,
-          status: env.status,
-          answer: env.summary,
-          ...(diff ? { diff } : {}),
-          filesTouched: env.changes.filesTouched,
-          ...(env.usage.tokens ? { tokens: env.usage.tokens } : {}),
-          reasoningUnavailable: env.usage.tokens != null && env.usage.tokens.reasoning === undefined,
-          attempts: attempts + 1,
-          durationMs: env.usage.wallClockMs,
-        },
-      };
+      return buildCouncilCandidate(handle, env, attempts + 1);
     } catch (e) {
       lastError = e;
     }
   }
 
-  const msg = errorMessage(lastError);
   return {
-    warning: `${handle}: ${msg}`,
+    warning: `${handle}: ${errorMessage(lastError)}`,
     candidate: {
       workerId: handle,
       status: 'failed',
@@ -141,10 +161,7 @@ async function runOneCouncilWorker(
   };
 }
 
-function addUsage(
-  usage: CouncilEnvelope['usage'],
-  tokens: Envelope['usage']['tokens'],
-): CouncilEnvelope['usage'] {
+function addUsage(usage: CouncilEnvelope['usage'], tokens: Envelope['usage']['tokens']): CouncilEnvelope['usage'] {
   return {
     inputTokens: usage.inputTokens + (tokens?.input ?? 0),
     outputTokens: usage.outputTokens + (tokens?.output ?? 0),
@@ -155,13 +172,9 @@ function addUsage(
   };
 }
 
-export async function runCouncil(
-  req: RunCouncilRequest,
-  cfg: DelegatorConfig,
-): Promise<CouncilEnvelope> {
+export async function runCouncil(req: RunCouncilRequest, cfg: DelegatorConfig): Promise<CouncilEnvelope> {
   const started = Date.now();
   const warnings = validateCouncilModels(req.options.models);
-  // Reject invalid handles before other council members spend time on the task.
   for (const m of req.options.models) resolveRunPlan(cfg, { workerId: m.handle });
   if (req.aggregateWith) resolveRunPlan(cfg, { workerId: req.aggregateWith });
   const results = await Promise.all(req.options.models.map((m) => runOneCouncilWorker(m.handle, req, cfg)));
@@ -178,18 +191,24 @@ export async function runCouncil(
   let usage = sumCouncilUsage(candidates, Date.now() - started);
   let final: CouncilEnvelope['final'];
   if (req.aggregateWith) {
-    const env = await executeRun({
-      workerId: req.aggregateWith,
-      brief: bundle,
-      cwd: req.cwd,
-      policy: 'review',
-      skipPrune: true,
-      ...(req.deps !== undefined ? { deps: req.deps } : {}),
-    }, cfg);
-    // A failed aggregation response is an error, not a synthesized answer.
+    const env = await executeRun(
+      {
+        workerId: req.aggregateWith,
+        brief: bundle,
+        cwd: req.cwd,
+        policy: 'review',
+        skipPrune: true,
+        ...(req.deps !== undefined ? { deps: req.deps } : {}),
+      },
+      cfg,
+    );
     const usable = env.summary.trim() !== '' && env.status !== 'failed' && env.status !== 'rejected';
     if (usable) {
-      final = { answer: env.summary, workerId: req.aggregateWith, ...(env.usage.tokens ? { tokens: env.usage.tokens } : {}) };
+      final = {
+        answer: env.summary,
+        workerId: req.aggregateWith,
+        ...(env.usage.tokens ? { tokens: env.usage.tokens } : {}),
+      };
     } else {
       warnings.push(`aggregate ${req.aggregateWith}: ${env.stopReason}`);
     }
@@ -213,7 +232,6 @@ export async function runCouncil(
   };
 }
 
-// OpenCode wraps marketplace providers, so the model prefix identifies its family more reliably than the runtime.
 function councilModelFamily(handle: string): string {
   const parts = handle.split('/');
   if (parts[0] === 'opencode' && parts.length >= 3) {

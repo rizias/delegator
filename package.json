@@ -50,10 +50,15 @@
   ],
   "scripts": {
     "build": "node scripts/clean.mjs && tsc -p tsconfig.build.json",
-    "check": "tsc -p tsconfig.json --noEmit",
+    "format": "prettier --write src tests eslint.config.mjs vitest.config.ts scripts/gitleaks-if-present.mjs scripts/clean.mjs .oxlintrc.json .prettierrc.json knip.json lefthook.yml tsconfig.json tsconfig.build.json package.json",
+    "format:check": "prettier --check src tests eslint.config.mjs vitest.config.ts scripts/gitleaks-if-present.mjs scripts/clean.mjs .oxlintrc.json .prettierrc.json knip.json lefthook.yml tsconfig.json tsconfig.build.json package.json",
+    "lint": "oxlint src tests eslint.config.mjs vitest.config.ts scripts/gitleaks-if-present.mjs scripts/clean.mjs --deny-warnings",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "knip": "knip",
+    "check": "npm run format:check && npm run lint && npm run typecheck && npm run knip && npm test",
     "prepack": "npm run build",
     "prepublishOnly": "npm test",
-    "test": "npm run build && node --test --import ./tests/setup.mjs",
+    "test": "npm run build && vitest run",
     "version": "node scripts/changelog-release.mjs"
   },
   "publishConfig": {
@@ -65,7 +70,13 @@
     "zod": "^3.24.0"
   },
   "devDependencies": {
+    "@stylistic/eslint-plugin": "^5.10.0",
     "@types/node": "^22.10.0",
-    "typescript": "^5.7.0"
+    "knip": "^6.58.0",
+    "lefthook": "^2.3.3",
+    "oxlint": "^1.99.0",
+    "prettier": "^3.10.3",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
   }
 }

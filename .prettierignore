@@ -1,0 +1,5 @@
+dist
+coverage
+.claude
+node_modules
+package-lock.json

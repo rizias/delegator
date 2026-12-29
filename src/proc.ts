@@ -6,7 +6,6 @@ import type { SpawnSpec } from './types.js';
 
 const binaryCache = new Map<string, string | null>();
 
-// A grandchild that outlives the worker can hold the inherited pipes open indefinitely.
 const EXIT_DRAIN_MS = 3000;
 
 export function resolveBinary(name: string): string | null {
@@ -18,25 +17,30 @@ export function resolveBinary(name: string): string | null {
         if (process.platform !== 'win32') accessSync(name, constants.X_OK);
         resolved = process.platform === 'win32' ? preferExecutableSibling(name) : name;
       }
-    } catch { return null; }
+    } catch {
+      return null;
+    }
     binaryCache.set(name, resolved);
     return resolved;
   }
   const cmd = process.platform === 'win32' ? 'where' : 'which';
   const result = spawnSync(cmd, [name], { encoding: 'utf8', windowsHide: true });
-  const lines = result.status === 0
-    ? result.stdout.split(/\r?\n/).map(l => l.trim()).filter(l => l.length > 0)
-    : [];
-  // Windows cannot execute an extensionless shell shim returned before a runnable binary by 'where'.
-  const trimmed = process.platform === 'win32'
-    ? (lines.find(l => /\.(exe|com|cmd|bat)$/i.test(l)) ?? lines[0] ?? null)
-    : (lines[0] ?? null);
+  const lines =
+    result.status === 0
+      ? result.stdout
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter((l) => l.length > 0)
+      : [];
+  const trimmed =
+    process.platform === 'win32'
+      ? (lines.find((l) => /\.(exe|com|cmd|bat)$/i.test(l)) ?? lines[0] ?? null)
+      : (lines[0] ?? null);
   const resolved = process.platform === 'win32' ? preferExecutableSibling(trimmed) : trimmed;
   binaryCache.set(name, resolved);
   return resolved;
 }
 
-// Node cannot spawn a PowerShell shim on Windows; use its runnable npm sibling when available.
 export function preferExecutableSibling(resolved: string | null): string | null {
   if (!resolved || !/\.ps1$/i.test(resolved)) return resolved;
   for (const ext of ['.cmd', '.bat', '.exe']) {
@@ -55,7 +59,6 @@ export interface SpawnedProc {
 const CREDENTIAL_ENV =
   /API[_-]?KEY|ACCESS[_-]?KEY|PRIVATE[_-]?KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL|_KEY$|_PAT$/i;
 
-// Drop unrelated credentials without hiding the worker CLI's own login configuration.
 export function workerEnv(
   specEnv?: Record<string, string>,
   preserveEnv?: string[],
@@ -64,12 +67,10 @@ export function workerEnv(
   const keep = preserveEnv ?? [];
   const out: NodeJS.ProcessEnv = {};
   for (const [k, v] of Object.entries(process.env)) {
-    // The runtime's own subscription credentials must survive the general credential denylist.
     if (CREDENTIAL_ENV.test(k) && !keep.some((p) => k.startsWith(p))) continue;
     out[k] = v;
   }
   const merged: NodeJS.ProcessEnv = { ...out, ...specEnv };
-  // Windows environment names are case-insensitive, but JavaScript object keys are not.
   if (process.platform === 'win32') {
     for (const name of clearEnv ?? []) {
       const lower = name.toLowerCase();
@@ -92,11 +93,10 @@ export function spawnStreaming(
 ): SpawnedProc {
   const env = workerEnv(spec.env, spec.preserveEnv, spec.clearEnv);
 
-  // Windows .cmd and .bat shims need cmd.exe when arguments are forwarded without a shell.
   let command = spec.command;
   let args = spec.args;
   let useShell = false;
-  let windowsVerbatimArguments = false;
+  const windowsVerbatimArguments = false;
 
   const resolved = resolveBinary(spec.command);
 
@@ -106,9 +106,7 @@ export function spawnStreaming(
       command = process.env.ComSpec ?? 'cmd.exe';
       args = ['/d', '/s', '/c', resolved, ...spec.args];
       useShell = false;
-      // Let Node quote forwarded arguments rather than treating them as already quoted.
     } else if (lower.endsWith('.ps1')) {
-      // A .ps1-only installation needs PowerShell because Node cannot execute the script directly.
       command = 'powershell.exe';
       args = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', resolved, ...spec.args];
       useShell = false;
@@ -130,8 +128,7 @@ export function spawnStreaming(
   });
 
   if (spec.stdinData !== undefined && child.stdin) {
-    // A worker may close stdin early; its pipe error must not crash the orchestrator.
-    child.stdin.on('error', () => {  });
+    child.stdin.on('error', () => {});
     child.stdin.write(spec.stdinData);
     child.stdin.end();
   }
@@ -145,26 +142,23 @@ export function spawnStreaming(
   rl_stdout.on('line', (line) => onLine(line, 'stdout'));
   rl_stderr.on('line', (line) => onLine(line, 'stderr'));
 
-  const waitPromise = new Promise<{ exitCode: number | null; signal: string | null }>(
-    (resolve, reject) => {
-      child.on('error', (err) => {
-        _killed = true;
-        reject(err);
-      });
+  const waitPromise = new Promise<{ exitCode: number | null; signal: string | null }>((resolve, reject) => {
+    child.on('error', (err) => {
+      _killed = true;
+      reject(err);
+    });
 
-      // 'close' waits for stream buffers to drain; 'exit' can lose the final output.
-      child.on('close', (exitCode, signal) => {
+    child.on('close', (exitCode, signal) => {
+      resolve({ exitCode, signal });
+    });
+    child.on('exit', (exitCode, signal) => {
+      setTimeout(() => {
+        child.stdout?.destroy();
+        child.stderr?.destroy();
         resolve({ exitCode, signal });
-      });
-      child.on('exit', (exitCode, signal) => {
-        setTimeout(() => {
-          child.stdout?.destroy();
-          child.stderr?.destroy();
-          resolve({ exitCode, signal });
-        }, EXIT_DRAIN_MS).unref();
-      });
-    },
-  );
+      }, EXIT_DRAIN_MS).unref();
+    });
+  });
 
   const proc: SpawnedProc = {
     get pid() {
@@ -227,7 +221,6 @@ export async function killTree(pid: number): Promise<{ terminated: boolean }> {
       } catch (e) {
         const err = e as NodeJS.ErrnoException;
         if (err.code !== 'ESRCH') {
-          // A process that is not a group leader still needs its own PID terminated.
           try {
             process.kill(pid, sig);
           } catch (e2) {

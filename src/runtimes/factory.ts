@@ -8,12 +8,13 @@ import { ConfigError } from '../config.js';
 import { getParser, PARSERS, type ParserPreset } from '../parsers/registry.js';
 import type { RuntimeArg, RuntimeContext, RuntimeDescriptor, SpawnSpec, WorkerRuntimeAdapter } from '../types.js';
 import {
-  CLAUDE_WORKTREE_BOUNDARY_PROMPT, DIRTY_SNAPSHOT_BOUNDARY_PROMPT, PI_WORKTREE_BOUNDARY_PROMPT,
+  CLAUDE_WORKTREE_BOUNDARY_PROMPT,
+  DIRTY_SNAPSHOT_BOUNDARY_PROMPT,
+  PI_WORKTREE_BOUNDARY_PROMPT,
 } from './builtins.js';
 
 export type PlaceholderValues = Record<string, string>;
 
-// Keep scratch files outside the user's checkout even when the supplied worktree path is malformed.
 function runScratchBase(worktree: string): string {
   return path.isAbsolute(worktree) ? path.dirname(worktree) : os.tmpdir();
 }
@@ -28,9 +29,11 @@ function opencodeMajorVersion(command: string): number {
   const batch = process.platform === 'win32' && /\.(cmd|bat)$/i.test(binary);
   const env = batch ? workerEnv({}) : undefined;
   if (batch && env) env.DELEGATOR_VERSION_SHIM = binary;
-  const result = spawnSync(batch ? process.env.ComSpec ?? 'cmd.exe' : binary,
+  const result = spawnSync(
+    batch ? (process.env.ComSpec ?? 'cmd.exe') : binary,
     batch ? ['/d', '/v:off', '/s', '/c', '""%DELEGATOR_VERSION_SHIM%" --version"'] : ['--version'],
-    { encoding: 'utf8', ...(env ? { env } : {}), windowsHide: true, windowsVerbatimArguments: batch, timeout: 5000 });
+    { encoding: 'utf8', ...(env ? { env } : {}), windowsHide: true, windowsVerbatimArguments: batch, timeout: 5000 },
+  );
   const version = /^(?:opencode\s+v?)?(\d+)\.\d+\.\d+/im.exec(result.stdout ?? '');
   if (result.status !== 0 || !version) return 1;
   const major = Number(version[1]);
@@ -38,9 +41,10 @@ function opencodeMajorVersion(command: string): number {
   return major;
 }
 
-// OpenCode 2 can recreate a missing session under the requested id.
-export function checkOpenCodeSession(spec: SpawnSpec, sessionId: string):
-  { errType: 'continue-session-not-found' | 'internal'; reason: string } | null {
+export function checkOpenCodeSession(
+  spec: SpawnSpec,
+  sessionId: string,
+): { errType: 'continue-session-not-found' | 'internal'; reason: string } | null {
   if (opencodeMajorVersion(spec.command) < 2) return null;
   const args = ['session', 'export', sessionId, '--sanitize'];
   for (let i = 0; i < spec.args.length; i++) {
@@ -50,15 +54,26 @@ export function checkOpenCodeSession(spec: SpawnSpec, sessionId: string):
   }
   const binary = resolveBinary(spec.command) ?? spec.command;
   const batch = process.platform === 'win32' && /\.(cmd|bat)$/i.test(binary);
-  const result = spawnSync(batch ? process.env.ComSpec ?? 'cmd.exe' : binary,
+  const result = spawnSync(
+    batch ? (process.env.ComSpec ?? 'cmd.exe') : binary,
     batch ? ['/d', '/s', '/c', binary, ...args] : args,
-    { encoding: 'utf8', windowsHide: true, timeout: 10000, cwd: spec.cwd,
-      env: workerEnv(spec.env, spec.preserveEnv, spec.clearEnv), stdio: ['ignore', 'ignore', 'pipe'] });
+    {
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 10000,
+      cwd: spec.cwd,
+      env: workerEnv(spec.env, spec.preserveEnv, spec.clearEnv),
+      stdio: ['ignore', 'ignore', 'pipe'],
+    },
+  );
   if (result.status === 0) return null;
   if (/session\s+not\s+found/i.test(result.stderr ?? '')) {
     return { errType: 'continue-session-not-found', reason: `backend session ${sessionId} was not found` };
   }
-  return { errType: 'internal', reason: `OpenCode could not validate session ${sessionId}; check the CLI's session export command` };
+  return {
+    errType: 'internal',
+    reason: `OpenCode could not validate session ${sessionId}; check the CLI's session export command`,
+  };
 }
 
 const STATIC_TOKENS = new Set([
@@ -79,13 +94,16 @@ const STATIC_TOKENS = new Set([
   'worktreeBoundaryPrompt',
 ]);
 
-// A known native endpoint is needed before inherited authentication can be classified as foreign.
 const NATIVE_BASE_URL: Record<string, string> = { anthropic: 'https://api.anthropic.com' };
 class ContinueUnsupportedError extends Error {
   readonly type = 'continue-unsupported';
-  constructor(id: string) { super(`runtime "${id}" has no session.resumeArgs and cannot continue`); }
+  constructor(id: string) {
+    super(`runtime "${id}" has no session.resumeArgs and cannot continue`);
+  }
 }
-function normalizeUrl(u: string): string { return u.trim().replace(/\/+$/, '').toLowerCase(); }
+function normalizeUrl(u: string): string {
+  return u.trim().replace(/\/+$/, '').toLowerCase();
+}
 
 export function descriptorToAdapter(
   id: string,
@@ -111,68 +129,7 @@ export function descriptorToAdapter(
     ...(parser.sessionId ? { sessionId: parser.sessionId } : {}),
 
     buildSpawn(ctx: RuntimeContext): SpawnSpec {
-      const resume = ctx.session?.mode === 'resume';
-      if (resume && !descriptor.session?.resumeArgs) throw new ContinueUnsupportedError(id);
-      const session: SpawnSpec['session'] = ctx.session
-        ? { id: ctx.session.id, source: ctx.session.source, ...(ctx.session.configDir ? { configDir: ctx.session.configDir } : {}) }
-        : descriptor.session?.preassign === 'uuid'
-          ? { id: randomUUID(), source: 'preassigned' } : undefined;
-      const promptMode = descriptor.prompt?.mode ?? 'stdin';
-      let promptFile = '';
-      if (promptMode === 'file') {
-        const dir = fs.mkdtempSync(path.join(runScratchBase(ctx.worktree), 'prompt-'));
-        promptFile = path.join(dir, 'brief.md');
-        fs.writeFileSync(promptFile, ctx.brief, 'utf8');
-      }
-
-      const values = placeholderValues(id, { ...ctx, ...(session ? { session: { ...session, mode: resume ? 'resume' : 'new' } } : {}) }, promptFile);
-      const args = renderArgs((resume ? descriptor.session?.resumeArgs : descriptor.args) ?? [], values);
-      const env = renderEnv(descriptor.env ?? {}, values);
-      const spec: SpawnSpec = {
-        command: descriptor.command!,
-        args,
-        env,
-        cwd: ctx.worktree,
-      };
-
-      applyEquipment(id, ctx, spec);
-      if (session) {
-        spec.session = { ...session, ...(spec.env.CLAUDE_CONFIG_DIR ? { configDir: spec.env.CLAUDE_CONFIG_DIR } : {}) };
-      }
-
-      // Only subscription workers may inherit the runtime's login; API-key workers must use their own provider key.
-      if (descriptor.authEnv?.length && ctx.resolved.provider.auth === 'subscription') {
-        spec.preserveEnv = [...(spec.preserveEnv ?? []), ...descriptor.authEnv];
-
-        // An unknown or empty endpoint cannot prove a foreign login; clearing it could remove valid authentication.
-        if (!ctx.resolved.provider.baseUrl) {
-          const native = NATIVE_BASE_URL[descriptor.protocol ?? ''];
-          const clears: string[] = [];
-          if (native) {
-            for (const ns of descriptor.authEnv) {
-              const ambient = process.env[`${ns}_BASE_URL`];
-              if (!ambient || !ambient.trim()) continue;
-              if (normalizeUrl(ambient) === normalizeUrl(native)) continue;
-              for (const suffix of ['_BASE_URL', '_AUTH_TOKEN', '_API_KEY']) {
-                if (process.env[`${ns}${suffix}`] !== undefined) clears.push(`${ns}${suffix}`);
-              }
-            }
-          }
-          if (clears.length) spec.clearEnv = [...(spec.clearEnv ?? []), ...clears];
-        }
-      }
-
-      for (const extra of ctx.resolved.worker.extraArgs ?? []) {
-        spec.args.push(extra);
-      }
-
-      if (promptMode === 'stdin') {
-        spec.stdinData = ctx.brief;
-      } else if (promptMode === 'argv-last') {
-        spec.args.push(ctx.brief);
-      }
-
-      return spec;
+      return buildAdapterSpawn(id, descriptor, ctx);
     },
 
     parseLine: parser.parseLine,
@@ -232,7 +189,9 @@ export function placeholderValues(id: string, ctx: RuntimeContext, promptFile = 
   const effort = ctx.resolved.worker.reasoningEffort ?? '';
   const boundary = ctx.dirty
     ? DIRTY_SNAPSHOT_BOUNDARY_PROMPT
-    : id === 'pi' ? PI_WORKTREE_BOUNDARY_PROMPT : CLAUDE_WORKTREE_BOUNDARY_PROMPT;
+    : id === 'pi'
+      ? PI_WORKTREE_BOUNDARY_PROMPT
+      : CLAUDE_WORKTREE_BOUNDARY_PROMPT;
   return {
     'model.id': ctx.resolved.worker.model ?? '',
     'session.id': ctx.session?.id ?? '',
@@ -319,85 +278,175 @@ function checkStringLeaves(value: unknown, check: (s: string) => void): void {
   }
 }
 
-function applyEquipment(id: string, ctx: RuntimeContext, spec: SpawnSpec): void {
-  if (id === 'claude') {
-    const tools =
-      ctx.toolsOverride ??
-      ctx.resolved.worker.equip?.tools ??
-      ctx.resolved.worker.tools ??
-      ctx.tier?.tools ??
-      ctx.defaultsTools;
-    if (tools?.length) {
-      insertBeforeFlag(spec.args, '--disallowedTools', ['--allowedTools', tools.join(',')]);
+function prepareSpawnSession(descriptor: RuntimeDescriptor, ctx: RuntimeContext): SpawnSpec['session'] {
+  if (ctx.session) {
+    const configDir = ctx.session.configDir;
+    return { id: ctx.session.id, source: ctx.session.source, ...(configDir ? { configDir } : {}) };
+  }
+  return descriptor.session?.preassign === 'uuid' ? { id: randomUUID(), source: 'preassigned' } : undefined;
+}
+
+function writePromptFileIfNeeded(promptMode: string, ctx: RuntimeContext): string {
+  if (promptMode !== 'file') return '';
+  const dir = fs.mkdtempSync(path.join(runScratchBase(ctx.worktree), 'prompt-'));
+  const promptFile = path.join(dir, 'brief.md');
+  fs.writeFileSync(promptFile, ctx.brief, 'utf8');
+  return promptFile;
+}
+
+function collectForeignAuthClears(authEnv: string[], native: string): string[] {
+  const clears: string[] = [];
+  for (const ns of authEnv) {
+    const ambient = process.env[`${ns}_BASE_URL`];
+    if (!ambient?.trim() || normalizeUrl(ambient) === normalizeUrl(native)) continue;
+    for (const suffix of ['_BASE_URL', '_AUTH_TOKEN', '_API_KEY']) {
+      if (process.env[`${ns}${suffix}`] !== undefined) clears.push(`${ns}${suffix}`);
     }
-    for (const mcp of ctx.resolved.worker.equip?.mcp ?? []) {
-      insertBeforeFlag(spec.args, '--disallowedTools', ['--mcp-config', mcp]);
-    }
-    // Host Claude OAuth can override an injected provider key, so API-key workers use an isolated config.
-    const profile = ctx.resolved.worker.equip?.profile;
-    const useCleanConfig = profile === 'clean'
-      || (profile !== 'inherit' && ctx.resolved.provider.auth === 'api-key');
-    if (useCleanConfig) {
-      spec.env['CLAUDE_CONFIG_DIR'] = ctx.session?.configDir
-        ?? fs.mkdtempSync(path.join(runScratchBase(ctx.worktree), 'claude-config-'));
-    }
-    if (ctx.resolved.provider.kind !== 'anthropic-compatible') {
-      delete spec.env['ANTHROPIC_MODEL'];
-      delete spec.env['ANTHROPIC_SMALL_FAST_MODEL'];
-      delete spec.env['ANTHROPIC_DEFAULT_OPUS_MODEL'];
-      delete spec.env['ANTHROPIC_DEFAULT_SONNET_MODEL'];
-      delete spec.env['ANTHROPIC_DEFAULT_HAIKU_MODEL'];
-    }
+  }
+  return clears;
+}
+
+function applyAuthEnvPolicy(descriptor: RuntimeDescriptor, ctx: RuntimeContext, spec: SpawnSpec): void {
+  const authEnv = descriptor.authEnv;
+  if (!authEnv?.length || ctx.resolved.provider.auth !== 'subscription') return;
+  spec.preserveEnv = [...(spec.preserveEnv ?? []), ...authEnv];
+  if (ctx.resolved.provider.baseUrl) return;
+  const native = NATIVE_BASE_URL[descriptor.protocol ?? ''];
+  if (!native) return;
+  const clears = collectForeignAuthClears(authEnv, native);
+  if (clears.length) spec.clearEnv = [...(spec.clearEnv ?? []), ...clears];
+}
+
+function applySpawnPrompt(promptMode: string, brief: string, spec: SpawnSpec): void {
+  if (promptMode === 'stdin') spec.stdinData = brief;
+  else if (promptMode === 'argv-last') spec.args.push(brief);
+}
+
+function finalizeSpawnSession(session: SpawnSpec['session'], spec: SpawnSpec): SpawnSpec['session'] {
+  if (!session) return undefined;
+  const configDir = spec.env.CLAUDE_CONFIG_DIR;
+  return configDir ? { ...session, configDir } : session;
+}
+
+function buildAdapterSpawn(id: string, descriptor: RuntimeDescriptor, ctx: RuntimeContext): SpawnSpec {
+  const resume = ctx.session?.mode === 'resume';
+  const sessionCfg = descriptor.session;
+  if (resume && !sessionCfg?.resumeArgs) throw new ContinueUnsupportedError(id);
+  const session = prepareSpawnSession(descriptor, ctx);
+  const promptMode = descriptor.prompt?.mode ?? 'stdin';
+  const promptFile = writePromptFileIfNeeded(promptMode, ctx);
+  const mode: 'new' | 'resume' = resume ? 'resume' : 'new';
+  const nextCtx: RuntimeContext = session ? { ...ctx, session: { ...session, mode } } : ctx;
+  const values = placeholderValues(id, nextCtx, promptFile);
+  const spec: SpawnSpec = {
+    command: descriptor.command!,
+    args: renderArgs((resume ? sessionCfg?.resumeArgs : descriptor.args) ?? [], values),
+    env: renderEnv(descriptor.env ?? {}, values),
+    cwd: ctx.worktree,
+  };
+  applyEquipment(id, ctx, spec);
+  const finalSession = finalizeSpawnSession(session, spec);
+  if (finalSession) spec.session = finalSession;
+  applyAuthEnvPolicy(descriptor, ctx, spec);
+  spec.args.push(...(ctx.resolved.worker.extraArgs ?? []));
+  applySpawnPrompt(promptMode, ctx.brief, spec);
+  return spec;
+}
+
+function resolveClaudeTools(ctx: RuntimeContext): string[] | undefined {
+  const worker = ctx.resolved.worker;
+  return ctx.toolsOverride ?? worker.equip?.tools ?? worker.tools ?? ctx.tier?.tools ?? ctx.defaultsTools;
+}
+
+function stripAmbientAnthropicModels(ctx: RuntimeContext, spec: SpawnSpec): void {
+  if (ctx.resolved.provider.kind === 'anthropic-compatible') return;
+  for (const key of [
+    'ANTHROPIC_MODEL',
+    'ANTHROPIC_SMALL_FAST_MODEL',
+    'ANTHROPIC_DEFAULT_OPUS_MODEL',
+    'ANTHROPIC_DEFAULT_SONNET_MODEL',
+    'ANTHROPIC_DEFAULT_HAIKU_MODEL',
+  ]) {
+    delete spec.env[key];
+  }
+}
+
+function applyClaudeEquipment(ctx: RuntimeContext, spec: SpawnSpec): void {
+  const equip = ctx.resolved.worker.equip;
+  const tools = resolveClaudeTools(ctx);
+  if (tools?.length) {
+    insertBeforeFlag(spec.args, '--disallowedTools', ['--allowedTools', tools.join(',')]);
+  }
+  for (const mcp of equip?.mcp ?? []) {
+    insertBeforeFlag(spec.args, '--disallowedTools', ['--mcp-config', mcp]);
+  }
+  const profile = equip?.profile;
+  const useCleanConfig = profile === 'clean' || (profile !== 'inherit' && ctx.resolved.provider.auth === 'api-key');
+  if (useCleanConfig) {
+    const dir = ctx.session?.configDir ?? fs.mkdtempSync(path.join(runScratchBase(ctx.worktree), 'claude-config-'));
+    spec.env['CLAUDE_CONFIG_DIR'] = dir;
+  }
+  stripAmbientAnthropicModels(ctx, spec);
+}
+
+function applyOpencodeV2Equipment(ctx: RuntimeContext, spec: SpawnSpec): void {
+  const end = spec.args.indexOf('--');
+  const positional = end === -1 ? [] : spec.args.splice(end);
+  spec.args = spec.args
+    .filter((arg) => arg !== '--pure')
+    .map((arg) => (arg === '--dangerously-skip-permissions' ? '--auto' : arg));
+  const variantIndex = spec.args.indexOf('--variant');
+  const variant = variantIndex >= 0 ? spec.args[variantIndex + 1] : undefined;
+  removeFlagValue(spec.args, '--variant', () => true);
+  const modelIndex = spec.args.findIndex((arg) => arg === '-m' || arg === '--model');
+  if (variant && modelIndex >= 0 && spec.args[modelIndex + 1]) {
+    spec.args[modelIndex + 1] = spec.args[modelIndex + 1]!.split('#')[0] + '#' + variant;
+  }
+  if (ctx.dirty && process.platform === 'win32') {
+    const args = [...spec.args, ...positional, ...(ctx.resolved.worker.extraArgs ?? [])];
+    const separator = args.indexOf('--');
+    const options = separator === -1 ? args : args.slice(0, separator);
+    if (!options.some((arg) => /^--(?:standalone|server)(?:=|$)/.test(arg))) spec.args.push('--standalone');
+  }
+  spec.args.push(...positional);
+}
+
+function applyOpencodeEquipment(ctx: RuntimeContext, spec: SpawnSpec): void {
+  if (opencodeMajorVersion(spec.command) >= 2) {
+    applyOpencodeV2Equipment(ctx, spec);
     return;
   }
+  spec.args = spec.args.map((arg) => (arg === '--auto' ? '--dangerously-skip-permissions' : arg));
+  if (ctx.resolved.worker.equip?.profile !== 'inherit' && !spec.args.includes('--pure')) {
+    insertBeforeFlag(spec.args, '--dangerously-skip-permissions', ['--pure']);
+  }
+}
 
+function applyPiEquipment(ctx: RuntimeContext, spec: SpawnSpec): void {
+  const equip = ctx.resolved.worker.equip;
+  for (const skill of equip?.skills ?? []) spec.args.push('--skill', skill);
+  const tools = equip?.tools;
+  if (!Array.isArray(tools)) return;
+  if (tools.length === 0) spec.args.push('--no-tools');
+  else spec.args.push('--tools', tools.join(','));
+}
+
+function applyEquipment(id: string, ctx: RuntimeContext, spec: SpawnSpec): void {
+  if (id === 'claude') {
+    applyClaudeEquipment(ctx, spec);
+    return;
+  }
   if (id === 'codex') {
     if ((ctx.resolved.worker.extraArgs ?? []).some((arg) => arg.includes('model_reasoning_effort'))) {
       removeFlagValue(spec.args, '-c', (value) => value.includes('model_reasoning_effort'));
     }
     return;
   }
-
   if (id === 'opencode') {
-    if (opencodeMajorVersion(spec.command) >= 2) {
-      const end = spec.args.indexOf('--');
-      const positional = end === -1 ? [] : spec.args.splice(end);
-      spec.args = spec.args.filter((arg) => arg !== '--pure')
-        .map((arg) => arg === '--dangerously-skip-permissions' ? '--auto' : arg);
-      const variantIndex = spec.args.indexOf('--variant');
-      const variant = variantIndex >= 0 ? spec.args[variantIndex + 1] : undefined;
-      removeFlagValue(spec.args, '--variant', () => true);
-      const modelIndex = spec.args.findIndex((arg) => arg === '-m' || arg === '--model');
-      if (variant && modelIndex >= 0 && spec.args[modelIndex + 1]) {
-        spec.args[modelIndex + 1] = spec.args[modelIndex + 1]!.split('#')[0] + '#' + variant;
-      }
-      if (ctx.dirty && process.platform === 'win32') {
-        const args = [...spec.args, ...positional, ...(ctx.resolved.worker.extraArgs ?? [])];
-        const separator = args.indexOf('--');
-        const options = separator === -1 ? args : args.slice(0, separator);
-        // The shared server can retain MCP processes whose working directory is the snapshot.
-        if (!options.some((arg) => /^--(?:standalone|server)(?:=|$)/.test(arg))) spec.args.push('--standalone');
-      }
-      spec.args.push(...positional);
-    } else {
-      spec.args = spec.args.map((arg) => arg === '--auto' ? '--dangerously-skip-permissions' : arg);
-      if (ctx.resolved.worker.equip?.profile !== 'inherit' && !spec.args.includes('--pure')) {
-        insertBeforeFlag(spec.args, '--dangerously-skip-permissions', ['--pure']);
-      }
-    }
+    applyOpencodeEquipment(ctx, spec);
     return;
   }
-
-  if (id === 'pi') {
-    for (const skill of ctx.resolved.worker.equip?.skills ?? []) {
-      spec.args.push('--skill', skill);
-    }
-    const tools = ctx.resolved.worker.equip?.tools;
-    if (Array.isArray(tools)) {
-      if (tools.length === 0) spec.args.push('--no-tools');
-      else spec.args.push('--tools', tools.join(','));
-    }
-  }
+  if (id === 'pi') applyPiEquipment(ctx, spec);
 }
 
 function insertBeforeFlag(args: string[], flag: string, values: string[]): void {

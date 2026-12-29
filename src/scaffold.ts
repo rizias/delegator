@@ -3,8 +3,6 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { configHome, globalConfigPath, projectsRoot, runtimesConfigPath, secretsPath, ensureDir } from './paths.js';
 
-
-// Do not invent providers or models on a machine whose credentials have not been configured.
 export function minimalProvidersYaml(): string {
   return `# delegator provider registry - YOUR config. Full reference: docs/CONFIG.md
 #
@@ -39,9 +37,16 @@ defaults:
   checkpointSeconds: 90      # progress check interval
   stallSeconds: 300          # stop if progress is stale this long
   silenceKillSeconds: 600    # stop if the worker prints nothing this long
-  keepRuns: 0                # finished run receipts kept per project; 0 = keep all (patch.diff/envelope stay tiny), N = prune beyond N
-  worktreeRetention: keep-unfinished  # fate of a run's heavy git checkout (often 100s of MB); patch.diff is kept either way:
-                             #   keep-unfinished  drop at once for completed non-continuable runs, KEEP unfinished/continuable checkouts (default)
+  keepRuns: 0                # finished run receipts kept per project; ${
+    '0 = keep all ' + '(patch.diff/envelope stay tiny), N = prune beyond N'
+  }
+  worktreeRetention: keep-unfinished  # fate of a run's heavy git checkout ${
+    '(often 100s of MB); ' + 'patch.diff is kept either way:'
+  }
+                             #   keep-unfinished  ${
+                               'drop at once for completed non-continuable runs, ' +
+                               'KEEP unfinished/continuable checkouts (default)'
+                             }
                              #   on-finish        always drop the checkout when the run ends
                              #   keep             keep unapplied checkouts until manual clean or dlg apply
   deps:
@@ -121,7 +126,6 @@ function defaultSecretsYaml(): string {
 `;
 }
 
-
 export function initConfigHome(): {
   created: boolean;
   path: string;
@@ -144,18 +148,21 @@ export function initConfigHome(): {
   const rtPath = runtimesConfigPath();
   let runtimesCreated = false;
   if (!fs.existsSync(rtPath)) {
-    fs.writeFileSync(rtPath, `# Optional runtime overrides. Built-in defaults update with delegator.
+    fs.writeFileSync(
+      rtPath,
+      `# Optional runtime overrides. Built-in defaults update with delegator.
 # Set only the fields you want to change; see docs/CONFIG.md.
 # runtimes:
 #   codex:
 #     command: custom-codex
 # Use session: null to disable continuation for an overridden runtime.
-`, 'utf8');
+`,
+      'utf8',
+    );
     if (process.platform !== 'win32') fs.chmodSync(rtPath, 0o600);
     runtimesCreated = true;
   }
 
-  // Keep a reference template available without overwriting the user's existing secrets file.
   const examplePath = path.join(configHome(), 'secrets.example.yaml');
   fs.writeFileSync(examplePath, defaultSecretsYaml(), 'utf8');
 
@@ -170,9 +177,7 @@ export function initConfigHome(): {
   return { created, path: yamlPath, runtimesCreated, runtimesPath: rtPath, secretsCreated, secretsPath: sPath };
 }
 
-
 export function initProject(cwd: string): { excluded: boolean } {
-  // A Git worktree uses a .git file instead of a .git directory.
   const gitEntry = path.join(cwd, '.git');
   let isGitRepo = false;
   try {
@@ -186,11 +191,7 @@ export function initProject(cwd: string): { excluded: boolean } {
     return { excluded: false };
   }
 
-  const result = spawnSync(
-    'git',
-    ['rev-parse', '--git-common-dir'],
-    { cwd, encoding: 'utf8', windowsHide: true },
-  );
+  const result = spawnSync('git', ['rev-parse', '--git-common-dir'], { cwd, encoding: 'utf8', windowsHide: true });
 
   if (result.status !== 0) {
     return { excluded: false };
@@ -201,9 +202,7 @@ export function initProject(cwd: string): { excluded: boolean } {
     return { excluded: false };
   }
 
-  const resolvedCommonDir = path.isAbsolute(gitCommonDir)
-    ? gitCommonDir
-    : path.resolve(cwd, gitCommonDir);
+  const resolvedCommonDir = path.isAbsolute(gitCommonDir) ? gitCommonDir : path.resolve(cwd, gitCommonDir);
 
   const infoDir = path.join(resolvedCommonDir, 'info');
   const excludeFile = path.join(infoDir, 'exclude');
@@ -213,8 +212,7 @@ export function initProject(cwd: string): { excluded: boolean } {
   let existing = '';
   try {
     existing = fs.readFileSync(excludeFile, 'utf8');
-  } catch {
-  }
+  } catch {}
 
   const lines = existing.split('\n');
   const alreadyPresent = lines.some((l) => l.trim() === marker);
@@ -222,9 +220,8 @@ export function initProject(cwd: string): { excluded: boolean } {
   if (!alreadyPresent) {
     try {
       ensureDir(infoDir);
-      const toWrite = existing.length > 0 && !existing.endsWith('\n')
-        ? `${existing}\n${marker}\n`
-        : `${existing}${marker}\n`;
+      const toWrite =
+        existing.length > 0 && !existing.endsWith('\n') ? `${existing}\n${marker}\n` : `${existing}${marker}\n`;
       fs.writeFileSync(excludeFile, toWrite, 'utf8');
     } catch {
       return { excluded: false };

@@ -2,20 +2,12 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import {
-  ensureDir,
-  projectsRoot,
-  projectKey,
-  runsRoot,
-  runsJournalPath,
-  gcStatePath,
-  dirSizeBytes,
-} from './paths.js';
+import { ensureDir, projectsRoot, projectKey, runsRoot, runsJournalPath, gcStatePath, dirSizeBytes } from './paths.js';
 import { removeWorktree, removeReclaimingTrash } from './worktree.js';
 import { pidAlive, tryAcquireSlot, hasLiveSlotHolder, peekLiveSlotHolder } from './semaphore.js';
 import { loadConfig, mergedRuntimeDescriptors, normalizeRuntimeId, parseDuration } from './config.js';
+import { getRuntimePorts } from './ports.js';
 import type { RunMeta, WorkerEvent, Envelope, DelegatorConfig, CheckoutState, ReclaimReason } from './types.js';
-
 
 let activeProjectKey = 'default';
 
@@ -31,7 +23,6 @@ export function chainLockScope(projKey: string, rootId: string): string {
   return `continue-${projKey}-${rootId}`;
 }
 
-// A run id must be one path segment so cleanup cannot escape the run store.
 function assertSafeRunId(id: string): void {
   if (!id || id !== path.basename(id) || id.includes('..')) {
     throw new Error(`invalid run id: ${JSON.stringify(id)}`);
@@ -46,12 +37,13 @@ function assertSafeProjectKey(key: string): void {
 
 function resolveRunDir(id: string): string {
   assertSafeRunId(id);
+  const f = getRuntimePorts().fs;
   const proj = path.join(projectsRoot(), activeProjectKey, id);
-  if (fs.existsSync(proj)) return proj;
+  if (f.existsSync(proj)) return proj;
   const legacyGrouped = path.join(runsRoot(), activeProjectKey, id);
-  if (fs.existsSync(legacyGrouped)) return legacyGrouped;
+  if (f.existsSync(legacyGrouped)) return legacyGrouped;
   const legacy = path.join(runsRoot(), id);
-  if (fs.existsSync(legacy)) return legacy;
+  if (f.existsSync(legacy)) return legacy;
   return proj;
 }
 
@@ -61,44 +53,38 @@ function projectRunDir(projKey: string, id: string): string {
   return path.join(projectsRoot(), projKey, id);
 }
 
+export const eventsPath = (id: string): string => path.join(resolveRunDir(id), 'events.jsonl');
 
-export const eventsPath = (id: string): string =>
-  path.join(resolveRunDir(id), 'events.jsonl');
+const briefPath = (id: string): string => path.join(resolveRunDir(id), 'brief.md');
 
-const briefPath = (id: string): string =>
-  path.join(resolveRunDir(id), 'brief.md');
+const metaPath = (id: string): string => path.join(resolveRunDir(id), 'meta.json');
 
-const metaPath = (id: string): string =>
-  path.join(resolveRunDir(id), 'meta.json');
+const envelopePath = (id: string): string => path.join(resolveRunDir(id), 'envelope.json');
 
-const envelopePath = (id: string): string =>
-  path.join(resolveRunDir(id), 'envelope.json');
-
-const patchFilePath = (id: string): string =>
-  path.join(resolveRunDir(id), 'patch.diff');
-
+const patchFilePath = (id: string): string => path.join(resolveRunDir(id), 'patch.diff');
 
 export function newRunId(): string {
   return 'dlg_' + crypto.randomBytes(4).toString('hex');
 }
 
-
 function writeRunRecord(file: string, record: RunMeta | Envelope): void {
+  const f = getRuntimePorts().fs;
   const tmp = `${file}.${process.pid}.${crypto.randomUUID()}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(record, null, 2), 'utf8');
-  fs.renameSync(tmp, file);
+  f.writeFileSync(tmp, JSON.stringify(record, null, 2), 'utf8');
+  f.renameSync(tmp, file);
 }
 
 export function createRun(meta: RunMeta, brief: string, gen: () => string = newRunId): RunMeta {
+  const f = getRuntimePorts().fs;
   for (let attempt = 0; attempt < 5; attempt++) {
     const id = attempt === 0 ? meta.id : gen();
     const runMeta: RunMeta = { ...meta, id, ownerPid: meta.ownerPid ?? process.pid };
     const dir = resolveRunDir(id);
     try {
       ensureDir(path.dirname(dir));
-      fs.mkdirSync(dir);
+      f.mkdirSync(dir);
       writeRunRecord(metaPath(id), runMeta);
-      fs.writeFileSync(briefPath(id), brief, 'utf8');
+      f.writeFileSync(briefPath(id), brief, 'utf8');
       return runMeta;
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === 'EEXIST') continue;
@@ -110,7 +96,7 @@ export function createRun(meta: RunMeta, brief: string, gen: () => string = newR
 
 export function readMeta(id: string): RunMeta {
   try {
-    return JSON.parse(fs.readFileSync(metaPath(id), 'utf8')) as RunMeta;
+    return JSON.parse(getRuntimePorts().fs.readFileSync(metaPath(id), 'utf8')) as RunMeta;
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
       throw new Error(`run not found: ${id}`);
@@ -126,8 +112,7 @@ export function updateMeta(id: string, patch: Partial<RunMeta>): RunMeta {
   return updated;
 }
 
-const killRequestPath = (id: string): string =>
-  path.join(resolveRunDir(id), 'kill-request.json');
+const killRequestPath = (id: string): string => path.join(resolveRunDir(id), 'kill-request.json');
 
 export function requestKill(id: string): void {
   fs.writeFileSync(killRequestPath(id), JSON.stringify({ requestedAt: new Date().toISOString() }), 'utf8');
@@ -137,22 +122,20 @@ export function killRequested(id: string): boolean {
   return fs.existsSync(killRequestPath(id));
 }
 
-
 export function appendEvent(id: string, ev: WorkerEvent): void {
-  fs.appendFileSync(eventsPath(id), JSON.stringify(ev) + '\n');
+  getRuntimePorts().fs.appendFileSync(eventsPath(id), JSON.stringify(ev) + '\n');
 }
 
 export function readEventsTail(id: string, n: number): string[] {
   let content: string;
   try {
-    content = fs.readFileSync(eventsPath(id), 'utf8');
+    content = getRuntimePorts().fs.readFileSync(eventsPath(id), 'utf8');
   } catch {
     return [];
   }
-  const lines = content.split('\n').filter(l => l.length > 0);
+  const lines = content.split('\n').filter((l) => l.length > 0);
   return lines.slice(-n);
 }
-
 
 export function writeEnvelope(id: string, env: Envelope): void {
   writeRunRecord(envelopePath(id), env);
@@ -160,7 +143,7 @@ export function writeEnvelope(id: string, env: Envelope): void {
 
 export function readEnvelope(id: string): Envelope | null {
   try {
-    return JSON.parse(fs.readFileSync(envelopePath(id), 'utf8')) as Envelope;
+    return JSON.parse(getRuntimePorts().fs.readFileSync(envelopePath(id), 'utf8')) as Envelope;
   } catch {
     return null;
   }
@@ -168,7 +151,8 @@ export function readEnvelope(id: string): Envelope | null {
 
 function readEnvelopeInProject(projKey: string, id: string): Envelope | null {
   try {
-    return JSON.parse(fs.readFileSync(path.join(projectRunDir(projKey, id), 'envelope.json'), 'utf8')) as Envelope;
+    const raw = getRuntimePorts().fs.readFileSync(path.join(projectRunDir(projKey, id), 'envelope.json'), 'utf8');
+    return JSON.parse(raw) as Envelope;
   } catch {
     return null;
   }
@@ -176,7 +160,8 @@ function readEnvelopeInProject(projKey: string, id: string): Envelope | null {
 
 function readMetaInProject(projKey: string, id: string): RunMeta | null {
   try {
-    return JSON.parse(fs.readFileSync(path.join(projectRunDir(projKey, id), 'meta.json'), 'utf8')) as RunMeta;
+    const raw = getRuntimePorts().fs.readFileSync(path.join(projectRunDir(projKey, id), 'meta.json'), 'utf8');
+    return JSON.parse(raw) as RunMeta;
   } catch {
     return null;
   }
@@ -186,24 +171,21 @@ function writeMetaInProject(projKey: string, meta: RunMeta): void {
   writeRunRecord(path.join(projectRunDir(projKey, meta.id), 'meta.json'), meta);
 }
 
-
 export function writePatch(id: string, patch: string): string {
   const p = patchFilePath(id);
-  fs.writeFileSync(p, patch, 'utf8');
+  getRuntimePorts().fs.writeFileSync(p, patch, 'utf8');
   return path.resolve(p);
 }
 
 export function writeIncrementalPatch(id: string, patch: string): string {
   const file = path.join(resolveRunDir(id), 'patch.incremental.diff');
-  fs.writeFileSync(file, patch, 'utf8');
+  getRuntimePorts().fs.writeFileSync(file, patch, 'utf8');
   return path.resolve(file);
 }
 
-
-// Owner liveness detects in-process orphans; never signal a stored worker PID that may have been reused.
 function reapIfOrphanedInProject(projKey: string, m: RunMeta): void {
   if (m.state === 'done') return;
-  if (m.ownerPid === undefined) return;   // A receipt without an owner PID has no reliable liveness signal.
+  if (m.ownerPid === undefined) return;
   if (pidAlive(m.ownerPid)) return;
   const skip = { status: 'skipped' as const, outputTail: 'run orphaned before verification' };
   const endedAt = new Date().toISOString();
@@ -225,10 +207,13 @@ function reapIfOrphanedInProject(projKey: string, m: RunMeta): void {
     worktree: m.worktree,
   };
   try {
-    // Re-read before reaping so a completed real result is not overwritten by an orphan result.
     const fresh = readMetaInProject(projKey, m.id);
     if (!fresh) return;
-    if (fresh.state === 'done') { m.state = 'done'; m.endedAt = fresh.endedAt; return; }
+    if (fresh.state === 'done') {
+      m.state = 'done';
+      m.endedAt = fresh.endedAt;
+      return;
+    }
     if (readEnvelopeInProject(projKey, m.id)) {
       writeMetaInProject(projKey, { ...fresh, state: 'done' });
       m.state = 'done';
@@ -239,9 +224,7 @@ function reapIfOrphanedInProject(projKey: string, m: RunMeta): void {
     writeMetaInProject(projKey, { ...fresh, state: 'done', endedAt });
     m.state = 'done';
     m.endedAt = endedAt;
-  } catch {
-    // Concurrent finalization or an unreadable store must not break listing.
-  }
+  } catch {}
 }
 
 export function listRunsInProject(
@@ -254,7 +237,7 @@ export function listRunsInProject(
   const base = path.join(projectsRoot(), projKey);
   let entries: string[] = [];
   try {
-    entries = fs.readdirSync(base);
+    entries = getRuntimePorts().fs.readdirSync(base);
   } catch {
     entries = [];
   }
@@ -287,7 +270,7 @@ export function listProjectKeys(): string[] {
   const root = projectsRoot();
   let entries: fs.Dirent[];
   try {
-    entries = fs.readdirSync(root, { withFileTypes: true });
+    entries = getRuntimePorts().fs.readdirSync(root, { withFileTypes: true });
   } catch {
     return [];
   }
@@ -296,7 +279,6 @@ export function listProjectKeys(): string[] {
     .map((e) => e.name)
     .sort();
 }
-
 
 function buildChainFromRecords(records: RunMeta[], id: string): RunMeta[] {
   const meta = records.find((r) => r.id === id);
@@ -307,7 +289,10 @@ function buildChainFromRecords(records: RunMeta[], id: string): RunMeta[] {
   const depth = (m: RunMeta): number => {
     let n = 0;
     let parent = m.parentRunId;
-    while (parent && n < members.length) { n++; parent = byId.get(parent)?.parentRunId; }
+    while (parent && n < members.length) {
+      n++;
+      parent = byId.get(parent)?.parentRunId;
+    }
     return n;
   };
   return members.sort((a, b) => depth(a) - depth(b) || a.createdAt.localeCompare(b.createdAt));
@@ -322,7 +307,10 @@ export function runChain(id: string): RunMeta[] {
   const depth = (m: RunMeta): number => {
     let n = 0;
     let parent = m.parentRunId;
-    while (parent && n < members.length) { n++; parent = byId.get(parent)?.parentRunId; }
+    while (parent && n < members.length) {
+      n++;
+      parent = byId.get(parent)?.parentRunId;
+    }
     return n;
   };
   return members.sort((a, b) => depth(a) - depth(b) || a.createdAt.localeCompare(b.createdAt));
@@ -351,7 +339,10 @@ function isRuntimeContinuable(runtime: string, cfg?: DelegatorConfig): boolean {
 export type CheckoutDecision =
   | { readonly kind: 'pin-hard'; readonly reason: 'active' | 'keep' | 'unfinished' }
   | { readonly kind: 'pin-soft'; readonly reason: 'continuation'; readonly expiresAtMs: number }
-  | { readonly kind: 'reclaim'; readonly reason: 'applied' | 'on-finish' | 'clean-finish' | 'ttl' | 'abandoned' | 'dirty' | 'no-git' };
+  | {
+      readonly kind: 'reclaim';
+      readonly reason: 'applied' | 'on-finish' | 'clean-finish' | 'ttl' | 'abandoned' | 'dirty' | 'no-git';
+    };
 
 export interface CheckoutRetentionInput {
   readonly meta: RunMeta;
@@ -366,55 +357,76 @@ export interface CheckoutRetentionInput {
   readonly abandonedUnfinishedMs: number;
 }
 
+function decideTerminalRetention(input: CheckoutRetentionInput, endedAtMs: number): CheckoutDecision {
+  if (!input.cleanlyDone && !input.applied) {
+    return input.nowMs - endedAtMs >= input.abandonedUnfinishedMs
+      ? { kind: 'reclaim', reason: 'abandoned' }
+      : { kind: 'pin-hard', reason: 'unfinished' };
+  }
+  if (input.continuable && input.continueTtlMs > 0) {
+    const expiresAtMs = endedAtMs + input.continueTtlMs;
+    return input.nowMs < expiresAtMs
+      ? { kind: 'pin-soft', reason: 'continuation', expiresAtMs }
+      : { kind: 'reclaim', reason: 'ttl' };
+  }
+  return input.applied ? { kind: 'reclaim', reason: 'applied' } : { kind: 'reclaim', reason: 'clean-finish' };
+}
+
 export function decideCheckoutRetention(input: CheckoutRetentionInput): CheckoutDecision {
   if (input.chainActive) return { kind: 'pin-hard', reason: 'active' };
-  if (input.meta.request?.dirty) return { kind: 'reclaim', reason: 'dirty' };
+  if (input.meta.request.dirty) return { kind: 'reclaim', reason: 'dirty' };
   if (input.meta.baseCommit === 'no-git') return { kind: 'reclaim', reason: 'no-git' };
   if (input.retention === 'on-finish') return { kind: 'reclaim', reason: 'on-finish' };
   if (input.retention === 'keep' && !input.applied) return { kind: 'pin-hard', reason: 'keep' };
+  const refTime = input.meta.endedAt ?? input.meta.createdAt;
+  const endedAtMs = input.chainHeadEndedAtMs ?? new Date(refTime).getTime();
+  return decideTerminalRetention(input, endedAtMs);
+}
 
-  const endedAtMs = input.chainHeadEndedAtMs ?? new Date(input.meta.endedAt ?? input.meta.createdAt).getTime();
-  if (!input.cleanlyDone && !input.applied) {
-    if (input.nowMs - endedAtMs >= input.abandonedUnfinishedMs) {
-      return { kind: 'reclaim', reason: 'abandoned' };
-    }
-    return { kind: 'pin-hard', reason: 'unfinished' };
+function loadConfigQuiet(cwd: string): DelegatorConfig | undefined {
+  try {
+    return loadConfig(cwd);
+  } catch {
+    return undefined;
   }
+}
 
-  if (input.continuable && input.continueTtlMs > 0) {
-    const expiresAtMs = endedAtMs + input.continueTtlMs;
-    if (input.nowMs < expiresAtMs) {
-      return { kind: 'pin-soft', reason: 'continuation', expiresAtMs };
-    }
-    return { kind: 'reclaim', reason: 'ttl' };
-  }
+function isContinuationEligible(meta: RunMeta, cfg: DelegatorConfig): boolean {
+  if (meta.request.dirty || meta.baseCommit === 'no-git' || !meta.session?.id) return false;
+  if (readEnvelope(meta.id)?.status === 'rejected') return false;
+  if (cfg.defaults.worktreeRetention === 'on-finish') return false;
+  return isRuntimeContinuable(meta.runtime, cfg);
+}
 
-  if (input.applied) return { kind: 'reclaim', reason: 'applied' };
-  return { kind: 'reclaim', reason: 'clean-finish' };
+function continuationKeepTtlMs(cfg: DelegatorConfig | undefined): number {
+  return cfg?.defaults.continue?.keepWorktreeMs ?? parseDuration('1h');
 }
 
 export function keepContinuationWorktree(meta: RunMeta, config?: DelegatorConfig): boolean {
-  if (!meta.request?.cwd) return false;
-  let cfg = config;
-  if (!cfg) {
-    try { cfg = loadConfig(meta.request.cwd); } catch { return false; }
-  }
-  if (meta.request.dirty || meta.baseCommit === 'no-git' || !meta.session?.id
-    || readEnvelope(meta.id)?.status === 'rejected' || cfg.defaults.worktreeRetention === 'on-finish') return false;
-  if (!isRuntimeContinuable(meta.runtime, cfg)) return false;
+  const cwd = meta.request?.cwd;
+  if (!cwd) return false;
+  const cfg = config ?? loadConfigQuiet(cwd);
+  if (!cfg || !isContinuationEligible(meta, cfg)) return false;
   const root = readMeta(meta.rootRunId ?? meta.id);
-  if (!root.worktree || !fs.existsSync(root.worktree)) return false;
-  const ttl = cfg.defaults.continue?.keepWorktreeMs ?? parseDuration('1h');
+  if (!root.worktree || !getRuntimePorts().fs.existsSync(root.worktree)) return false;
+  const ttl = continuationKeepTtlMs(cfg);
   if (ttl === 0) return false;
   const head = chainHead(meta.id);
-  return head.state !== 'done' || Date.now() - new Date(head.endedAt ?? head.createdAt).getTime() < ttl;
+  if (head.state !== 'done') return true;
+  return getRuntimePorts().clock.now() - new Date(head.endedAt ?? head.createdAt).getTime() < ttl;
 }
 
 function removeSessionConfigInProject(projKey: string, root: RunMeta): void {
   const dir = root.session?.configDir;
   const base = projectRunDir(projKey, root.id);
-  if (dir && path.dirname(path.resolve(dir)) === path.resolve(base) && path.basename(dir).startsWith('claude-config-')) {
-    try { fs.rmSync(dir, { recursive: true, force: true }); } catch {  }
+  if (
+    dir &&
+    path.dirname(path.resolve(dir)) === path.resolve(base) &&
+    path.basename(dir).startsWith('claude-config-')
+  ) {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch {}
   }
 }
 
@@ -422,14 +434,56 @@ export function removeSessionConfig(meta: RunMeta): void {
   const root = readMeta(meta.rootRunId ?? meta.id);
   const dir = root.session?.configDir;
   const base = path.dirname(eventsPath(root.id));
-  if (dir && path.dirname(path.resolve(dir)) === path.resolve(base) && path.basename(dir).startsWith('claude-config-')) {
-    try { fs.rmSync(dir, { recursive: true, force: true }); } catch {  }
+  if (
+    dir &&
+    path.dirname(path.resolve(dir)) === path.resolve(base) &&
+    path.basename(dir).startsWith('claude-config-')
+  ) {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch {}
   }
 }
 
 export function removeRun(id: string): void {
   const dir = resolveRunDir(id);
-  fs.rmSync(dir, { recursive: true, force: true });
+  getRuntimePorts().fs.rmSync(dir, { recursive: true, force: true });
+}
+
+function removeRootWorktreeSafe(root: RunMeta): void {
+  const f = getRuntimePorts().fs;
+  if (!root.worktree || !f.existsSync(root.worktree)) return;
+  try {
+    removeWorktree(root.request.cwd, root.worktree);
+  } catch {
+    f.rmSync(root.worktree, { recursive: true, force: true });
+  }
+}
+
+function pruneChainGroup(group: RunMeta[], removed: string[]): void {
+  const root = group.find((m) => !m.rootRunId);
+  const slot = root
+    ? tryAcquireSlot(chainLockScope(activeProjectKey, root.id), { limit: 1, runId: `prune-${root.id}` })
+    : null;
+  if (root && !slot) return;
+  try {
+    if (root) {
+      const freshChain = runChain(root.id);
+      if (freshChain.some((m) => m.state !== 'done')) return;
+      removeRootWorktreeSafe(freshChain.find((m) => !m.rootRunId) ?? root);
+    }
+    for (const m of group.filter((member) => member.rootRunId)) {
+      removeRun(m.id);
+      removed.push(m.id);
+    }
+    if (root) {
+      removeRun(root.id);
+      removed.push(root.id);
+    }
+  } catch {
+  } finally {
+    slot?.release();
+  }
 }
 
 export function pruneRuns(keep: number): string[] {
@@ -443,36 +497,11 @@ export function pruneRuns(keep: number): string[] {
   }
   const done = [...groups.values()].filter((group) => group.every((m) => m.state === 'done'));
   const removed: string[] = [];
-  for (const group of done.slice(keep)) {
-    const root = group.find((m) => !m.rootRunId);
-    const slot = root
-      ? tryAcquireSlot(chainLockScope(activeProjectKey, root.id), { limit: 1, runId: `prune-${root.id}` })
-      : null;
-    if (root && !slot) continue;
-    try {
-      // Re-check under the chain slot so a concurrently started continuation is never pruned.
-      if (root) {
-        const freshChain = runChain(root.id);
-        if (freshChain.some((m) => m.state !== 'done')) continue;
-        const freshRoot = freshChain.find((m) => !m.rootRunId) ?? root;
-        if (freshRoot.worktree && fs.existsSync(freshRoot.worktree)) {
-          try { removeWorktree(freshRoot.request.cwd, freshRoot.worktree); }
-          catch { fs.rmSync(freshRoot.worktree, { recursive: true, force: true }); }
-        }
-      }
-      for (const m of group.filter((m) => m.rootRunId)) { removeRun(m.id); removed.push(m.id); }
-      if (root) { removeRun(root.id); removed.push(root.id); }
-    } catch {
-    } finally {
-      slot?.release();
-    }
-  }
+  for (const group of done.slice(keep)) pruneChainGroup(group, removed);
   return removed;
 }
 
-export type GcScope =
-  | { readonly kind: 'project'; readonly projectKey: string }
-  | { readonly kind: 'global' };
+export type GcScope = { readonly kind: 'project'; readonly projectKey: string } | { readonly kind: 'global' };
 
 export type GcMode = 'policy' | 'manual-all-inactive';
 
@@ -513,8 +542,6 @@ function emptySkipped(): Record<SkipReason, number> {
   };
 }
 
-// Derive heavy checkout paths strictly from validated project keys + run id under ~/.delegator/projects
-// so corrupted metadata can never redirect rename/delete outside the run store.
 function heavyDirsForRoot(
   projKey: string,
   rootId: string,
@@ -547,8 +574,7 @@ function heavyDirsForRoot(
           seen.add(fullPath);
           dirs.push({ name, fullPath });
         }
-      } catch {
-      }
+      } catch {}
     }
   }
   return dirs;
@@ -572,70 +598,81 @@ function updateCheckoutUnderLock(
   }
 }
 
-function retryPendingTrashInProject(
+interface TrashRetryTotals {
+  dropped: number;
+  freedBytes: number;
+  pendingTrash: number;
+  pendingTrashBytes: number;
+  locked: number;
+}
+
+function finalizePendingTrashRemoval(projKey: string, root: RunMeta, trashPath: string, sizeBytes: number): void {
+  const remaining = heavyDirsForRoot(projKey, root.id, root.request.cwd);
+  if (remaining.length > 0) return;
+  removeSessionConfigInProject(projKey, root);
+  updateCheckoutUnderLock(projKey, root.id, (fresh) => {
+    if (fresh.checkout?.kind !== 'reclaiming' || fresh.checkout.trashPath !== trashPath) return null;
+    return {
+      kind: 'reclaimed',
+      rootRunId: fresh.id,
+      reclaimedAt: new Date().toISOString(),
+      reason: fresh.checkout.reason,
+      freedBytes: sizeBytes,
+    };
+  });
+}
+
+function handlePendingTrashDir(
   projKey: string,
-  records: RunMeta[],
+  root: RunMeta | undefined,
+  trashPath: string,
   dryRun: boolean,
-): { dropped: number; freedBytes: number; pendingTrash: number; pendingTrashBytes: number; locked: number } {
-  let dropped = 0;
-  let freedBytes = 0;
-  let pendingTrash = 0;
-  let pendingTrashBytes = 0;
-  let locked = 0;
+  totals: TrashRetryTotals,
+): void {
+  const sz = dirSizeBytes(trashPath);
+  if (dryRun) {
+    totals.dropped += 1;
+    totals.freedBytes += sz;
+    return;
+  }
+  const removed = removeReclaimingTrash(trashPath, root?.request.cwd);
+  if (!removed) {
+    totals.pendingTrash += 1;
+    totals.pendingTrashBytes += sz;
+    totals.locked += 1;
+    return;
+  }
+  totals.dropped += 1;
+  totals.freedBytes += sz;
+  if (root) finalizePendingTrashRemoval(projKey, root, trashPath, sz);
+}
+
+function retryPendingTrashInProject(projKey: string, records: RunMeta[], dryRun: boolean): TrashRetryTotals {
+  const totals: TrashRetryTotals = { dropped: 0, freedBytes: 0, pendingTrash: 0, pendingTrashBytes: 0, locked: 0 };
   const base = path.join(projectsRoot(), projKey);
   const byId = new Map(records.map((r) => [r.id, r]));
   let runEntries: fs.Dirent[];
   try {
     runEntries = fs.readdirSync(base, { withFileTypes: true });
   } catch {
-    return { dropped, freedBytes, pendingTrash, pendingTrashBytes, locked };
+    return totals;
   }
   for (const ent of runEntries) {
     if (!ent.isDirectory() || !ent.name.startsWith('dlg_')) continue;
     const runDir = path.join(base, ent.name);
     let children: fs.Dirent[];
-    try { children = fs.readdirSync(runDir, { withFileTypes: true }); }
-    catch { continue; }
+    try {
+      children = fs.readdirSync(runDir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    const root = byId.get(ent.name);
     for (const child of children) {
       if (!child.isDirectory() || !child.name.startsWith('.reclaiming-')) continue;
-      const trashPath = path.join(runDir, child.name);
-      const sz = dirSizeBytes(trashPath);
-      if (dryRun) {
-        dropped += 1;
-        freedBytes += sz;
-        continue;
-      }
-      const root = byId.get(ent.name);
-      const removed = removeReclaimingTrash(trashPath, root?.request?.cwd);
-      if (removed) {
-        dropped += 1;
-        freedBytes += sz;
-        if (root) {
-          const remaining = heavyDirsForRoot(projKey, root.id, root.request?.cwd);
-          if (remaining.length === 0) {
-            removeSessionConfigInProject(projKey, root);
-            updateCheckoutUnderLock(projKey, root.id, (fresh) => {
-              if (fresh.checkout?.kind === 'reclaiming' && fresh.checkout.trashPath === trashPath) {
-                return {
-                  kind: 'reclaimed',
-                  rootRunId: fresh.id,
-                  reclaimedAt: new Date().toISOString(),
-                  reason: fresh.checkout.reason,
-                  freedBytes: sz,
-                };
-              }
-              return null;
-            });
-          }
-        }
-      } else {
-        pendingTrash += 1;
-        pendingTrashBytes += sz;
-        locked += 1;
-      }
+      handlePendingTrashDir(projKey, root, path.join(runDir, child.name), dryRun, totals);
     }
   }
-  return { dropped, freedBytes, pendingTrash, pendingTrashBytes, locked };
+  return totals;
 }
 
 function resolveProjectConfigForGc(
@@ -644,7 +681,6 @@ function resolveProjectConfigForGc(
   callerConfig: DelegatorConfig | undefined,
   cache: Map<string, { ok: true; cfg: DelegatorConfig } | { ok: false; missingRepo: boolean }>,
 ): { ok: true; cfg: DelegatorConfig } | { ok: false; missingRepo: boolean } {
-  // Never let another project's caller config override this project's own .delegator.yaml.
   if (projKey === activeProjectKey && callerConfig) {
     return { ok: true, cfg: callerConfig };
   }
@@ -674,6 +710,23 @@ interface PolicyEvalContext {
   readonly abandonedUnfinishedMs: number;
 }
 
+function isHeadContinuable(head: RunMeta, headEnv: Envelope | null, projCfg: DelegatorConfig | undefined): boolean {
+  if (!head.session?.id || head.request.dirty || head.baseCommit === 'no-git') return false;
+  if (headEnv?.status === 'rejected') return false;
+  return isRuntimeContinuable(head.runtime, projCfg);
+}
+
+function resolvePolicyRetention(
+  persisted: Extract<CheckoutState, { readonly kind: 'present' }> | null,
+  projCfg: DelegatorConfig | undefined,
+): { retention: 'keep-unfinished' | 'on-finish' | 'keep'; continueTtlMs: number } {
+  if (persisted) return { retention: persisted.retention, continueTtlMs: persisted.continueTtlMs };
+  return {
+    retention: projCfg?.defaults.worktreeRetention ?? 'keep-unfinished',
+    continueTtlMs: continuationKeepTtlMs(projCfg),
+  };
+}
+
 function evaluateChainPolicy(
   projKey: string,
   metas: RunMeta[],
@@ -683,38 +736,20 @@ function evaluateChainPolicy(
   const head = chainHeadInProject(projKey, metas, root.id) ?? root;
   const headEnv = readEnvelopeInProject(projKey, head.id);
   const headEndedAtMs = new Date(head.endedAt ?? head.createdAt).getTime();
-  // Use the effective chain head's applied status so a failed continuation after an applied parent stays protected.
-  const applied = headEnv?.changes.applied === true;
-  // Require a readable envelope with status === 'completed'; missing/corrupt envelopes are retained conservatively.
-  const cleanlyDone = headEnv?.status === 'completed';
-  const persisted = root.checkout?.kind === 'present' ? root.checkout : null;
-
-  // Dirty snapshots and no-git workspaces are never pinned by worktreeRetention regardless of config readability.
-  if (root.request?.dirty) return { decision: { kind: 'reclaim', reason: 'dirty' }, head, headEndedAtMs };
+  if (root.request.dirty) return { decision: { kind: 'reclaim', reason: 'dirty' }, head, headEndedAtMs };
   if (root.baseCommit === 'no-git') return { decision: { kind: 'reclaim', reason: 'no-git' }, head, headEndedAtMs };
-
-  // If the repo exists on disk, has no persisted policy snapshot, and its config failed to load, retain conservatively.
+  const persisted = root.checkout?.kind === 'present' ? root.checkout : null;
   if (!persisted && ctx.configUnreadableOnDisk) {
     return { decision: { kind: 'pin-hard', reason: 'keep' }, head, headEndedAtMs };
   }
-
-  const retention = persisted?.retention ?? ctx.projCfg?.defaults.worktreeRetention ?? 'keep-unfinished';
-  const continueTtlMs = persisted?.continueTtlMs ?? ctx.projCfg?.defaults.continue?.keepWorktreeMs ?? parseDuration('1h');
-  const continuable = Boolean(
-    head.session?.id
-    && !head.request?.dirty
-    && head.baseCommit !== 'no-git'
-    && headEnv?.status !== 'rejected'
-    && isRuntimeContinuable(head.runtime, ctx.projCfg),
-  );
-
+  const { retention, continueTtlMs } = resolvePolicyRetention(persisted, ctx.projCfg);
   const decision = decideCheckoutRetention({
     meta: root,
     retention,
     continueTtlMs,
-    continuable,
-    applied,
-    cleanlyDone,
+    continuable: isHeadContinuable(head, headEnv, ctx.projCfg),
+    applied: headEnv?.changes.applied === true,
+    cleanlyDone: headEnv?.status === 'completed',
     chainActive: false,
     chainHeadEndedAtMs: headEndedAtMs,
     nowMs: ctx.nowMs,
@@ -732,7 +767,7 @@ interface EvictableCandidate {
   policyCtx: PolicyEvalContext;
 }
 
-function reclaimCheckoutTwoPhase(opts: {
+interface ReclaimOpts {
   projKey: string;
   rootId: string;
   mode: GcMode;
@@ -742,118 +777,368 @@ function reclaimCheckoutTwoPhase(opts: {
   expectedLastUsedMs?: number;
   policyCtx?: PolicyEvalContext;
   allowSoftBudgetEvict?: boolean;
-}): { outcome: 'reclaimed' | 'pending' | 'active' | 'locked' | 'changed'; dirsDropped: number; freedBytes: number; remainingBytes: number } {
-  const { projKey, rootId, dryRun } = opts;
-  const scope = chainLockScope(projKey, rootId);
-  if (dryRun) {
-    if (peekLiveSlotHolder(scope)) return { outcome: 'active', dirsDropped: 0, freedBytes: 0, remainingBytes: 0 };
-    const snap = readMetaInProject(projKey, rootId);
-    const heavyDirs = heavyDirsForRoot(projKey, rootId, snap?.request?.cwd);
-    const sz = heavyDirs.reduce((acc, d) => acc + dirSizeBytes(d.fullPath), 0);
-    return { outcome: 'reclaimed', dirsDropped: heavyDirs.length, freedBytes: sz, remainingBytes: 0 };
+}
+
+interface ReclaimResult {
+  outcome: 'reclaimed' | 'pending' | 'active' | 'locked' | 'changed';
+  dirsDropped: number;
+  freedBytes: number;
+  remainingBytes: number;
+}
+
+function dryRunReclaim(projKey: string, rootId: string, scope: string): ReclaimResult {
+  if (peekLiveSlotHolder(scope)) return { outcome: 'active', dirsDropped: 0, freedBytes: 0, remainingBytes: 0 };
+  const snap = readMetaInProject(projKey, rootId);
+  const heavyDirs = heavyDirsForRoot(projKey, rootId, snap?.request.cwd);
+  const sz = heavyDirs.reduce((acc, d) => acc + dirSizeBytes(d.fullPath), 0);
+  return { outcome: 'reclaimed', dirsDropped: heavyDirs.length, freedBytes: sz, remainingBytes: 0 };
+}
+
+function verifyReclaimEligibility(
+  projKey: string,
+  metas: RunMeta[],
+  freshRoot: RunMeta,
+  opts: ReclaimOpts,
+): 'ok' | 'active' | 'changed' {
+  const chain = buildChainFromRecords(metas, opts.rootId);
+  if (chain.some((m) => m.state !== 'done' && m.ownerPid !== undefined && pidAlive(m.ownerPid))) {
+    return 'active';
   }
+  if (opts.mode !== 'policy' || !opts.policyCtx) return 'ok';
+  const freshEval = evaluateChainPolicy(projKey, metas, freshRoot, opts.policyCtx);
+  if (opts.expectedHeadId !== undefined && freshEval.head.id !== opts.expectedHeadId) return 'changed';
+  if (opts.expectedLastUsedMs !== undefined && freshEval.headEndedAtMs !== opts.expectedLastUsedMs) return 'changed';
+  const eligible =
+    freshEval.decision.kind === 'reclaim' || (opts.allowSoftBudgetEvict && freshEval.decision.kind === 'pin-soft');
+  return eligible ? 'ok' : 'changed';
+}
 
-  const slot = tryAcquireSlot(scope, { limit: 1, runId: `gc-${rootId}` });
-  if (!slot) return { outcome: 'active', dirsDropped: 0, freedBytes: 0, remainingBytes: 0 };
-
-  let trashPath = '';
+function moveDirsToTrash(
+  runDir: string,
+  existingDirs: Array<{ name: 'worktree' | 'workspace' | 'pristine'; fullPath: string }>,
+): { trashPath: string; movedCount: number; failedMoves: number } {
+  const f = getRuntimePorts().fs;
+  const trashPath = path.join(runDir, `.reclaiming-${process.pid}-${crypto.randomBytes(4).toString('hex')}`);
+  f.mkdirSync(trashPath, { recursive: true });
+  let idx = 0;
   let movedCount = 0;
   let failedMoves = 0;
-  let rootCwd: string | undefined;
-  const runDir = projectRunDir(projKey, rootId);
-  try {
-    // Re-read fresh metadata and chain state inside the chain lock to eliminate TOCTOU races.
-    const { metas } = listRunsInProject(projKey);
-    const freshRoot = metas.find((m) => m.id === rootId) ?? readMetaInProject(projKey, rootId);
-    if (!freshRoot) return { outcome: 'changed', dirsDropped: 0, freedBytes: 0, remainingBytes: 0 };
-    rootCwd = freshRoot.request?.cwd;
-
-    const chain = buildChainFromRecords(metas, rootId);
-    if (chain.some((m) => m.state !== 'done' && m.ownerPid !== undefined && pidAlive(m.ownerPid))) {
-      return { outcome: 'active', dirsDropped: 0, freedBytes: 0, remainingBytes: 0 };
+  for (const d of existingDirs) {
+    try {
+      f.renameSync(d.fullPath, path.join(trashPath, `${idx++}-${d.name}`));
+      movedCount += 1;
+    } catch {
+      failedMoves += 1;
     }
-
-    if (opts.mode === 'policy' && opts.policyCtx) {
-      const freshEval = evaluateChainPolicy(projKey, metas, freshRoot, opts.policyCtx);
-      if (opts.expectedHeadId !== undefined && freshEval.head.id !== opts.expectedHeadId) {
-        return { outcome: 'changed', dirsDropped: 0, freedBytes: 0, remainingBytes: 0 };
-      }
-      if (opts.expectedLastUsedMs !== undefined && freshEval.headEndedAtMs !== opts.expectedLastUsedMs) {
-        return { outcome: 'changed', dirsDropped: 0, freedBytes: 0, remainingBytes: 0 };
-      }
-      const eligible = freshEval.decision.kind === 'reclaim'
-        || (opts.allowSoftBudgetEvict && freshEval.decision.kind === 'pin-soft');
-      if (!eligible) {
-        return { outcome: 'changed', dirsDropped: 0, freedBytes: 0, remainingBytes: 0 };
-      }
-    }
-
-    const existingDirs = heavyDirsForRoot(projKey, rootId, rootCwd);
-    if (existingDirs.length === 0) {
-      return { outcome: 'reclaimed', dirsDropped: 0, freedBytes: 0, remainingBytes: 0 };
-    }
-
-    trashPath = path.join(runDir, `.reclaiming-${process.pid}-${crypto.randomBytes(4).toString('hex')}`);
-    fs.mkdirSync(trashPath, { recursive: true });
-    let idx = 0;
-    for (const d of existingDirs) {
-      const target = path.join(trashPath, `${idx++}-${d.name}`);
-      try {
-        fs.renameSync(d.fullPath, target);
-        movedCount += 1;
-      } catch {
-        failedMoves += 1;
-      }
-    }
-    if (movedCount === 0) {
-      try { fs.rmSync(trashPath, { recursive: true, force: true }); } catch {  }
-      const remSz = heavyDirsForRoot(projKey, rootId, rootCwd).reduce((a, d) => a + dirSizeBytes(d.fullPath), 0);
-      return { outcome: 'locked', dirsDropped: 0, freedBytes: 0, remainingBytes: remSz };
-    }
-    if (failedMoves === 0) {
-      const reclaimingState: CheckoutState = {
-        kind: 'reclaiming',
-        rootRunId: freshRoot.id,
-        trashPath,
-        reason: opts.reason,
-        startedAt: new Date().toISOString(),
-      };
-      try { writeMetaInProject(projKey, { ...freshRoot, checkout: reclaimingState }); } catch {  }
-    }
-  } finally {
-    slot.release();
   }
+  return { trashPath, movedCount, failedMoves };
+}
 
-  // Delete outside the chain lock so long filesystem removals do not stall other commands.
+function finalizeReclaimTrash(
+  projKey: string,
+  rootId: string,
+  rootCwd: string | undefined,
+  trashPath: string,
+  movedCount: number,
+  failedMoves: number,
+  reason: ReclaimReason,
+): ReclaimResult {
   const trashBytes = dirSizeBytes(trashPath);
   const removed = removeReclaimingTrash(trashPath, rootCwd);
   const remainingDirs = heavyDirsForRoot(projKey, rootId, rootCwd);
-  const remainingBytes = remainingDirs.reduce((a, d) => a + dirSizeBytes(d.fullPath), 0)
-    + (removed ? 0 : dirSizeBytes(trashPath));
-
+  const remainingBytes =
+    remainingDirs.reduce((a, d) => a + dirSizeBytes(d.fullPath), 0) + (removed ? 0 : dirSizeBytes(trashPath));
   if (removed && failedMoves === 0 && remainingDirs.length === 0) {
     updateCheckoutUnderLock(projKey, rootId, (fresh) => {
-      if (fresh.checkout?.kind === 'reclaiming' && fresh.checkout.trashPath === trashPath) {
-        removeSessionConfigInProject(projKey, fresh);
-        return {
-          kind: 'reclaimed',
-          rootRunId: fresh.id,
-          reclaimedAt: new Date().toISOString(),
-          reason: opts.reason,
-          freedBytes: trashBytes,
-        };
-      }
-      return null;
+      if (fresh.checkout?.kind !== 'reclaiming' || fresh.checkout.trashPath !== trashPath) return null;
+      removeSessionConfigInProject(projKey, fresh);
+      return {
+        kind: 'reclaimed',
+        rootRunId: fresh.id,
+        reclaimedAt: new Date().toISOString(),
+        reason,
+        freedBytes: trashBytes,
+      };
     });
     return { outcome: 'reclaimed', dirsDropped: movedCount, freedBytes: trashBytes, remainingBytes: 0 };
   }
-
   return {
     outcome: removed ? 'locked' : 'pending',
     dirsDropped: removed ? movedCount : 0,
     freedBytes: removed ? trashBytes : 0,
     remainingBytes,
   };
+}
+
+function reclaimCheckoutTwoPhase(opts: ReclaimOpts): ReclaimResult {
+  const { projKey, rootId, dryRun } = opts;
+  const scope = chainLockScope(projKey, rootId);
+  if (dryRun) return dryRunReclaim(projKey, rootId, scope);
+  const slot = tryAcquireSlot(scope, { limit: 1, runId: `gc-${rootId}` });
+  if (!slot) return { outcome: 'active', dirsDropped: 0, freedBytes: 0, remainingBytes: 0 };
+  let trashPath = '';
+  let movedCount = 0;
+  let failedMoves = 0;
+  let rootCwd: string | undefined;
+  try {
+    const { metas } = listRunsInProject(projKey);
+    const freshRoot = metas.find((m) => m.id === rootId) ?? readMetaInProject(projKey, rootId);
+    if (!freshRoot) return { outcome: 'changed', dirsDropped: 0, freedBytes: 0, remainingBytes: 0 };
+    rootCwd = freshRoot.request.cwd;
+    const status = verifyReclaimEligibility(projKey, metas, freshRoot, opts);
+    if (status !== 'ok') return { outcome: status, dirsDropped: 0, freedBytes: 0, remainingBytes: 0 };
+    const existingDirs = heavyDirsForRoot(projKey, rootId, rootCwd);
+    if (existingDirs.length === 0) return { outcome: 'reclaimed', dirsDropped: 0, freedBytes: 0, remainingBytes: 0 };
+    ({ trashPath, movedCount, failedMoves } = moveDirsToTrash(projectRunDir(projKey, rootId), existingDirs));
+    if (movedCount === 0) {
+      try {
+        getRuntimePorts().fs.rmSync(trashPath, { recursive: true, force: true });
+      } catch {}
+      const remSz = heavyDirsForRoot(projKey, rootId, rootCwd).reduce((a, d) => a + dirSizeBytes(d.fullPath), 0);
+      return { outcome: 'locked', dirsDropped: 0, freedBytes: 0, remainingBytes: remSz };
+    }
+    if (failedMoves === 0) {
+      const checkout: CheckoutState = {
+        kind: 'reclaiming',
+        rootRunId: freshRoot.id,
+        trashPath,
+        reason: opts.reason,
+        startedAt: new Date().toISOString(),
+      };
+      try {
+        writeMetaInProject(projKey, { ...freshRoot, checkout });
+      } catch {}
+    }
+  } finally {
+    slot.release();
+  }
+  return finalizeReclaimTrash(projKey, rootId, rootCwd, trashPath, movedCount, failedMoves, opts.reason);
+}
+
+interface GcTotals {
+  dropped: number;
+  reclaimedCheckouts: number;
+  pendingTrash: number;
+  freedBytes: number;
+  usedBytes: number;
+  skipped: Record<SkipReason, number>;
+  softEvictable: EvictableCandidate[];
+}
+
+type ProjectConfigCache = Map<string, { ok: true; cfg: DelegatorConfig } | { ok: false; missingRepo: boolean }>;
+
+function applyReclaimResult(res: ReclaimResult, totals: GcTotals, fallbackBytes: number): void {
+  if (res.outcome === 'reclaimed') {
+    totals.dropped += res.dirsDropped;
+    totals.reclaimedCheckouts += 1;
+    totals.freedBytes += res.freedBytes;
+    return;
+  }
+  if (res.outcome === 'active' || res.outcome === 'changed') {
+    totals.skipped.active += 1;
+    totals.usedBytes += fallbackBytes;
+    return;
+  }
+  totals.skipped.locked += 1;
+  if (res.outcome === 'pending') totals.pendingTrash += 1;
+  totals.usedBytes += res.remainingBytes;
+  totals.dropped += res.dirsDropped;
+  totals.freedBytes += res.freedBytes;
+}
+
+function measureOrCacheCheckoutSize(
+  projKey: string,
+  root: RunMeta,
+  measureHeavy: () => number,
+  dryRun: boolean,
+): number {
+  const persisted = root.checkout?.kind === 'present' ? root.checkout : null;
+  if (persisted?.sizeBytes !== null && persisted?.sizeBytes !== undefined) return persisted.sizeBytes;
+  const sz = measureHeavy();
+  if (!dryRun && persisted) {
+    updateCheckoutUnderLock(projKey, root.id, (fresh) =>
+      fresh.checkout?.kind === 'present' && fresh.checkout.sizeBytes === null
+        ? { ...fresh.checkout, sizeBytes: sz }
+        : null,
+    );
+  }
+  return sz;
+}
+
+function isChainActiveForGc(projKey: string, rootId: string, metas: RunMeta[], dryRun: boolean): boolean {
+  const scope = chainLockScope(projKey, rootId);
+  const slotHeld = dryRun ? peekLiveSlotHolder(scope) : hasLiveSlotHolder(scope);
+  if (slotHeld) return true;
+  const chain = buildChainFromRecords(metas, rootId);
+  return chain.some((member) => member.state !== 'done' && member.ownerPid !== undefined && pidAlive(member.ownerPid));
+}
+
+function gcPolicyRoot(
+  projKey: string,
+  metas: RunMeta[],
+  root: RunMeta,
+  measureHeavy: () => number,
+  dryRun: boolean,
+  callerConfig: DelegatorConfig | undefined,
+  nowMs: number,
+  abandonedUnfinishedMs: number,
+  cache: ProjectConfigCache,
+  totals: GcTotals,
+): void {
+  const cfgRes = resolveProjectConfigForGc(projKey, root.request.cwd, callerConfig, cache);
+  const policyCtx: PolicyEvalContext = {
+    projCfg: cfgRes.ok ? cfgRes.cfg : undefined,
+    configUnreadableOnDisk: !cfgRes.ok && !cfgRes.missingRepo,
+    nowMs,
+    abandonedUnfinishedMs,
+  };
+  const evalRes = evaluateChainPolicy(projKey, metas, root, policyCtx);
+  if (evalRes.decision.kind === 'reclaim') {
+    const res = reclaimCheckoutTwoPhase({
+      projKey,
+      rootId: root.id,
+      mode: 'policy',
+      reason: evalRes.decision.reason,
+      dryRun,
+      expectedHeadId: evalRes.head.id,
+      expectedLastUsedMs: evalRes.headEndedAtMs,
+      policyCtx,
+    });
+    applyReclaimResult(res, totals, measureHeavy());
+    return;
+  }
+  const sz = measureOrCacheCheckoutSize(projKey, root, measureHeavy, dryRun);
+  totals.usedBytes += sz;
+  if (evalRes.decision.kind === 'pin-soft') {
+    totals.softEvictable.push({
+      projKey,
+      rootId: root.id,
+      expectedHeadId: evalRes.head.id,
+      expectedLastUsedMs: evalRes.headEndedAtMs,
+      sizeBytes: sz,
+      policyCtx,
+    });
+  } else if (evalRes.decision.reason === 'keep') {
+    totals.skipped['pinned-keep'] += 1;
+  } else {
+    totals.skipped['pinned-unfinished'] += 1;
+  }
+}
+
+function gcSingleRoot(
+  projKey: string,
+  metas: RunMeta[],
+  unreadableIds: string[],
+  root: RunMeta,
+  opts: { mode: GcMode; dryRun: boolean; config?: DelegatorConfig },
+  nowMs: number,
+  abandonedUnfinishedMs: number,
+  cache: ProjectConfigCache,
+  totals: GcTotals,
+): void {
+  const heavyDirs = heavyDirsForRoot(projKey, root.id, root.request.cwd);
+  if (heavyDirs.length === 0) return;
+  const measureHeavy = (): number => heavyDirs.reduce((a, d) => a + dirSizeBytes(d.fullPath), 0);
+  const isModernProtocol = root.checkout?.kind === 'present' && root.checkout.protocolVersion === 2;
+  if (unreadableIds.length > 0 && !isModernProtocol) {
+    totals.skipped['legacy-unreadable-guard'] += 1;
+    totals.usedBytes += measureHeavy();
+    return;
+  }
+  if (isChainActiveForGc(projKey, root.id, metas, opts.dryRun)) {
+    totals.skipped.active += 1;
+    const cachedSize = root.checkout?.kind === 'present' ? root.checkout.sizeBytes : null;
+    totals.usedBytes += cachedSize ?? measureHeavy();
+    return;
+  }
+  if (opts.mode === 'manual-all-inactive') {
+    const res = reclaimCheckoutTwoPhase({
+      projKey,
+      rootId: root.id,
+      mode: 'manual-all-inactive',
+      reason: 'manual',
+      dryRun: opts.dryRun,
+    });
+    applyReclaimResult(res, totals, measureHeavy());
+    return;
+  }
+  gcPolicyRoot(
+    projKey,
+    metas,
+    root,
+    measureHeavy,
+    opts.dryRun,
+    opts.config,
+    nowMs,
+    abandonedUnfinishedMs,
+    cache,
+    totals,
+  );
+}
+
+function gcProject(
+  projKey: string,
+  opts: { mode: GcMode; dryRun: boolean; config?: DelegatorConfig },
+  nowMs: number,
+  abandonedUnfinishedMs: number,
+  cache: ProjectConfigCache,
+  totals: GcTotals,
+): void {
+  const { metas, unreadableIds } = listRunsInProject(projKey, { readonly: opts.dryRun });
+  if (unreadableIds.length > 0) totals.skipped['unreadable-meta'] += unreadableIds.length;
+  const trashRes = retryPendingTrashInProject(projKey, metas, opts.dryRun);
+  totals.dropped += trashRes.dropped;
+  totals.freedBytes += trashRes.freedBytes;
+  totals.pendingTrash += trashRes.pendingTrash;
+  totals.usedBytes += trashRes.pendingTrashBytes;
+  totals.skipped.locked += trashRes.locked;
+  const seenRoots = new Set<string>();
+  for (const record of metas) {
+    const rootId = record.rootRunId ?? record.id;
+    if (seenRoots.has(rootId)) continue;
+    seenRoots.add(rootId);
+    const root = metas.find((m) => m.id === rootId) ?? readMetaInProject(projKey, rootId);
+    if (root) gcSingleRoot(projKey, metas, unreadableIds, root, opts, nowMs, abandonedUnfinishedMs, cache, totals);
+  }
+}
+
+function evictSoftCandidates(maxBytes: number | null, dryRun: boolean, totals: GcTotals): void {
+  if (maxBytes === null || totals.usedBytes <= maxBytes) {
+    totals.skipped['continuation-ttl'] += totals.softEvictable.length;
+    return;
+  }
+  totals.softEvictable.sort((a, b) => a.expectedLastUsedMs - b.expectedLastUsedMs);
+  for (const cand of totals.softEvictable) {
+    if (totals.usedBytes <= maxBytes) {
+      totals.skipped['continuation-ttl'] += 1;
+      continue;
+    }
+    const res = reclaimCheckoutTwoPhase({
+      projKey: cand.projKey,
+      rootId: cand.rootId,
+      mode: 'policy',
+      reason: 'budget',
+      dryRun,
+      expectedHeadId: cand.expectedHeadId,
+      expectedLastUsedMs: cand.expectedLastUsedMs,
+      policyCtx: cand.policyCtx,
+      allowSoftBudgetEvict: true,
+    });
+    if (res.outcome === 'reclaimed') {
+      totals.dropped += res.dirsDropped;
+      totals.reclaimedCheckouts += 1;
+      totals.freedBytes += res.freedBytes;
+      totals.usedBytes = Math.max(0, totals.usedBytes - cand.sizeBytes);
+    } else if (res.outcome === 'active' || res.outcome === 'changed') {
+      totals.skipped.active += 1;
+    } else {
+      totals.skipped.locked += 1;
+      if (res.outcome === 'pending') totals.pendingTrash += 1;
+      totals.dropped += res.dirsDropped;
+      totals.freedBytes += res.freedBytes;
+      totals.usedBytes = Math.max(0, totals.usedBytes - cand.sizeBytes + res.remainingBytes);
+    }
+  }
 }
 
 export function gcWorktrees(opts: {
@@ -864,13 +1149,19 @@ export function gcWorktrees(opts: {
   readonly nowMs?: number;
 }): GcReport {
   const dryRun = Boolean(opts.dryRun);
-  const nowMs = opts.nowMs ?? Date.now();
-  const skipped = emptySkipped();
-  const maxBytes = opts.config?.defaults.worktrees?.maxBytes !== undefined
-    ? opts.config.defaults.worktrees.maxBytes
-    : 20 * 1024 ** 3;
-  const abandonedUnfinishedMs = opts.config?.defaults.worktrees?.abandonedUnfinishedMs ?? parseDuration('72h');
-
+  const nowMs = opts.nowMs ?? getRuntimePorts().clock.now();
+  const wtCfg = opts.config?.defaults.worktrees;
+  const maxBytes = wtCfg?.maxBytes !== undefined ? wtCfg.maxBytes : 20 * 1024 ** 3;
+  const abandonedUnfinishedMs = wtCfg?.abandonedUnfinishedMs ?? parseDuration('72h');
+  const totals: GcTotals = {
+    dropped: 0,
+    reclaimedCheckouts: 0,
+    pendingTrash: 0,
+    freedBytes: 0,
+    usedBytes: 0,
+    skipped: emptySkipped(),
+    softEvictable: [],
+  };
   const globalLock = dryRun ? null : tryAcquireSlot('gc-global', { limit: 1, runId: `gc-${process.pid}` });
   if (!dryRun && !globalLock) {
     return {
@@ -879,219 +1170,31 @@ export function gcWorktrees(opts: {
       reclaimedCheckouts: 0,
       pendingTrash: 0,
       freedBytes: 0,
-      skipped,
+      skipped: totals.skipped,
       budget: { usedBytes: 0, maxBytes, unmeetable: false },
       dryRun,
       busy: true,
     };
   }
-
-  let dropped = 0;
-  let reclaimedCheckouts = 0;
-  let pendingTrash = 0;
-  let freedBytes = 0;
-  let usedBytes = 0;
-  const softEvictable: EvictableCandidate[] = [];
-  const projectConfigCache = new Map<string, { ok: true; cfg: DelegatorConfig } | { ok: false; missingRepo: boolean }>();
-
+  const cache: ProjectConfigCache = new Map();
   try {
-    const projectKeys = opts.scope.kind === 'global'
-      ? listProjectKeys()
-      : [opts.scope.projectKey];
-
+    const projectKeys = opts.scope.kind === 'global' ? listProjectKeys() : [opts.scope.projectKey];
     for (const projKey of projectKeys) {
-      const { metas, unreadableIds } = listRunsInProject(projKey, { readonly: dryRun });
-      if (unreadableIds.length > 0) skipped['unreadable-meta'] += unreadableIds.length;
-
-      const trashRes = retryPendingTrashInProject(projKey, metas, dryRun);
-      dropped += trashRes.dropped;
-      freedBytes += trashRes.freedBytes;
-      pendingTrash += trashRes.pendingTrash;
-      usedBytes += trashRes.pendingTrashBytes;
-      skipped.locked += trashRes.locked;
-
-      const seenRoots = new Set<string>();
-      for (const record of metas) {
-        const rootId = record.rootRunId ?? record.id;
-        if (seenRoots.has(rootId)) continue;
-        seenRoots.add(rootId);
-
-        const root = metas.find((m) => m.id === rootId) ?? readMetaInProject(projKey, rootId);
-        if (!root) continue;
-
-        const heavyDirs = heavyDirsForRoot(projKey, root.id, root.request?.cwd);
-        if (heavyDirs.length === 0) continue;
-
-        const measureHeavy = (): number => heavyDirs.reduce((a, d) => a + dirSizeBytes(d.fullPath), 0);
-
-        // Legacy roots (written before chain-slot protocol v2) cannot rely on the root lock
-        // when an unreadable sibling may belong to a live continuation child.
-        const isModernProtocol = root.checkout?.kind === 'present' && root.checkout.protocolVersion === 2;
-        if (unreadableIds.length > 0 && !isModernProtocol) {
-          skipped['legacy-unreadable-guard'] += 1;
-          usedBytes += measureHeavy();
-          continue;
-        }
-
-        const chain = buildChainFromRecords(metas, rootId);
-        const slotHeld = dryRun
-          ? peekLiveSlotHolder(chainLockScope(projKey, rootId))
-          : hasLiveSlotHolder(chainLockScope(projKey, rootId));
-        const pidActive = chain.some((member) => member.state !== 'done' && member.ownerPid !== undefined && pidAlive(member.ownerPid));
-        if (slotHeld || pidActive) {
-          skipped.active += 1;
-          usedBytes += root.checkout?.kind === 'present' && root.checkout.sizeBytes !== null
-            ? root.checkout.sizeBytes
-            : measureHeavy();
-          continue;
-        }
-
-        if (opts.mode === 'manual-all-inactive') {
-          const res = reclaimCheckoutTwoPhase({
-            projKey,
-            rootId: root.id,
-            mode: 'manual-all-inactive',
-            reason: 'manual',
-            dryRun,
-          });
-          if (res.outcome === 'reclaimed') {
-            dropped += res.dirsDropped;
-            reclaimedCheckouts += 1;
-            freedBytes += res.freedBytes;
-          } else if (res.outcome === 'active' || res.outcome === 'changed') {
-            skipped.active += 1;
-            usedBytes += measureHeavy();
-          } else {
-            skipped.locked += 1;
-            if (res.outcome === 'pending') pendingTrash += 1;
-            usedBytes += res.remainingBytes;
-            dropped += res.dirsDropped;
-            freedBytes += res.freedBytes;
-          }
-          continue;
-        }
-
-        // Policy mode: load this project's own config (cached per cwd) instead of caller's config.
-        const cfgRes = resolveProjectConfigForGc(projKey, root.request?.cwd, opts.config, projectConfigCache);
-        const policyCtx: PolicyEvalContext = {
-          projCfg: cfgRes.ok ? cfgRes.cfg : undefined,
-          configUnreadableOnDisk: !cfgRes.ok && !cfgRes.missingRepo,
-          nowMs,
-          abandonedUnfinishedMs,
-        };
-        const evalRes = evaluateChainPolicy(projKey, metas, root, policyCtx);
-
-        if (evalRes.decision.kind === 'reclaim') {
-          const res = reclaimCheckoutTwoPhase({
-            projKey,
-            rootId: root.id,
-            mode: 'policy',
-            reason: evalRes.decision.reason,
-            dryRun,
-            expectedHeadId: evalRes.head.id,
-            expectedLastUsedMs: evalRes.headEndedAtMs,
-            policyCtx,
-          });
-          if (res.outcome === 'reclaimed') {
-            dropped += res.dirsDropped;
-            reclaimedCheckouts += 1;
-            freedBytes += res.freedBytes;
-          } else if (res.outcome === 'active' || res.outcome === 'changed') {
-            skipped.active += 1;
-            usedBytes += measureHeavy();
-          } else {
-            skipped.locked += 1;
-            if (res.outcome === 'pending') pendingTrash += 1;
-            usedBytes += res.remainingBytes;
-            dropped += res.dirsDropped;
-            freedBytes += res.freedBytes;
-          }
-          continue;
-        }
-
-        // Retained checkout: measure and cache size lazily under the chain lock.
-        const persisted = root.checkout?.kind === 'present' ? root.checkout : null;
-        let sz = persisted?.sizeBytes ?? null;
-        if (sz === null) {
-          sz = measureHeavy();
-          if (!dryRun && persisted) {
-            const measured = sz;
-            updateCheckoutUnderLock(projKey, root.id, (fresh) =>
-              fresh.checkout?.kind === 'present' && fresh.checkout.sizeBytes === null
-                ? { ...fresh.checkout, sizeBytes: measured }
-                : null,
-            );
-          }
-        }
-        usedBytes += sz;
-
-        if (evalRes.decision.kind === 'pin-soft') {
-          softEvictable.push({
-            projKey,
-            rootId: root.id,
-            expectedHeadId: evalRes.head.id,
-            expectedLastUsedMs: evalRes.headEndedAtMs,
-            sizeBytes: sz,
-            policyCtx,
-          });
-        } else if (evalRes.decision.reason === 'keep') {
-          skipped['pinned-keep'] += 1;
-        } else {
-          skipped['pinned-unfinished'] += 1;
-        }
-      }
+      gcProject(projKey, { mode: opts.mode, dryRun, config: opts.config }, nowMs, abandonedUnfinishedMs, cache, totals);
     }
-
-    // Pass 2 (policy mode only): if usage still exceeds maxBytes, evict soft-pinned
-    // continuation checkouts oldest-first until within budget.
-    if (opts.mode === 'policy' && maxBytes !== null && usedBytes > maxBytes) {
-      softEvictable.sort((a, b) => a.expectedLastUsedMs - b.expectedLastUsedMs);
-      for (const cand of softEvictable) {
-        if (usedBytes <= maxBytes) {
-          skipped['continuation-ttl'] += 1;
-          continue;
-        }
-        const res = reclaimCheckoutTwoPhase({
-          projKey: cand.projKey,
-          rootId: cand.rootId,
-          mode: 'policy',
-          reason: 'budget',
-          dryRun,
-          expectedHeadId: cand.expectedHeadId,
-          expectedLastUsedMs: cand.expectedLastUsedMs,
-          policyCtx: cand.policyCtx,
-          allowSoftBudgetEvict: true,
-        });
-        if (res.outcome === 'reclaimed') {
-          dropped += res.dirsDropped;
-          reclaimedCheckouts += 1;
-          freedBytes += res.freedBytes;
-          usedBytes = Math.max(0, usedBytes - cand.sizeBytes);
-        } else if (res.outcome === 'active' || res.outcome === 'changed') {
-          skipped.active += 1;
-        } else {
-          skipped.locked += 1;
-          if (res.outcome === 'pending') pendingTrash += 1;
-          dropped += res.dirsDropped;
-          freedBytes += res.freedBytes;
-          usedBytes = Math.max(0, usedBytes - cand.sizeBytes + res.remainingBytes);
-        }
-      }
-    } else {
-      skipped['continuation-ttl'] += softEvictable.length;
-    }
-
+    if (opts.mode === 'policy') evictSoftCandidates(maxBytes, dryRun, totals);
+    else totals.skipped['continuation-ttl'] += totals.softEvictable.length;
     return {
       scannedProjects: projectKeys.length,
-      dropped,
-      reclaimedCheckouts,
-      pendingTrash,
-      freedBytes,
-      skipped,
+      dropped: totals.dropped,
+      reclaimedCheckouts: totals.reclaimedCheckouts,
+      pendingTrash: totals.pendingTrash,
+      freedBytes: totals.freedBytes,
+      skipped: totals.skipped,
       budget: {
-        usedBytes,
+        usedBytes: totals.usedBytes,
         maxBytes,
-        unmeetable: maxBytes !== null && usedBytes > maxBytes,
+        unmeetable: maxBytes !== null && totals.usedBytes > maxBytes,
       },
       dryRun,
       busy: false,
@@ -1101,21 +1204,20 @@ export function gcWorktrees(opts: {
   }
 }
 
-export function autoGcIfDue(config: DelegatorConfig, nowMs: number = Date.now()): GcReport | null {
+export function autoGcIfDue(config: DelegatorConfig, nowMs: number = getRuntimePorts().clock.now()): GcReport | null {
   try {
+    const f = getRuntimePorts().fs;
     const wtCfg = config.defaults.worktrees;
     if (wtCfg?.autoGc === false) return null;
     const intervalMs = wtCfg?.gcIntervalMs ?? parseDuration('1h');
     const stateFile = gcStatePath();
     if (intervalMs > 0) {
       try {
-        const parsed = JSON.parse(fs.readFileSync(stateFile, 'utf8')) as { lastRunAt?: number };
+        const parsed = JSON.parse(f.readFileSync(stateFile, 'utf8')) as { lastRunAt?: number };
         if (typeof parsed.lastRunAt === 'number' && nowMs - parsed.lastRunAt < intervalMs) {
           return null;
         }
-      } catch {
-        // Missing or unreadable state file means GC is due.
-      }
+      } catch {}
     }
     const report = gcWorktrees({
       scope: { kind: 'global' },
@@ -1128,9 +1230,9 @@ export function autoGcIfDue(config: DelegatorConfig, nowMs: number = Date.now())
       try {
         ensureDir(path.dirname(stateFile));
         const tmp = `${stateFile}.${process.pid}.${crypto.randomUUID()}.tmp`;
-        fs.writeFileSync(tmp, JSON.stringify({ lastRunAt: nowMs }), 'utf8');
-        fs.renameSync(tmp, stateFile);
-      } catch {  }
+        f.writeFileSync(tmp, JSON.stringify({ lastRunAt: nowMs }), 'utf8');
+        f.renameSync(tmp, stateFile);
+      } catch {}
     }
     return report;
   } catch {
@@ -1138,7 +1240,11 @@ export function autoGcIfDue(config: DelegatorConfig, nowMs: number = Date.now())
   }
 }
 
-export function reapWorktrees(config?: DelegatorConfig): { dropped: number; freedBytes: number; skippedActive: number } {
+export function reapWorktrees(config?: DelegatorConfig): {
+  dropped: number;
+  freedBytes: number;
+  skippedActive: number;
+} {
   const report = gcWorktrees({
     scope: { kind: 'project', projectKey: activeProjectKey },
     mode: 'policy',
@@ -1152,7 +1258,6 @@ export function reapWorktrees(config?: DelegatorConfig): { dropped: number; free
   };
 }
 
-
 export function journalAppend(env: Envelope, projKey: string = activeProjectKey): void {
   const line = JSON.stringify({
     ts: new Date().toISOString(),
@@ -1164,5 +1269,5 @@ export function journalAppend(env: Envelope, projKey: string = activeProjectKey)
     tokens: env.usage.tokens?.total ?? null,
     tokensReasoning: env.usage.tokens?.reasoning ?? null,
   });
-  fs.appendFileSync(runsJournalPath(), line + '\n');
+  getRuntimePorts().fs.appendFileSync(runsJournalPath(), line + '\n');
 }

@@ -15,7 +15,6 @@ export const updateCheckPath = (): string => path.join(configHome(), 'update-che
 export const runsJournalPath = (): string => path.join(configHome(), 'runs.jsonl');
 export const projectsRoot = (): string => path.join(configHome(), 'projects');
 export const gcStatePath = (): string => path.join(configHome(), 'gc-state.json');
-// Existing receipts still need to resolve their recorded legacy run locations.
 export const runsRoot = (): string => path.join(configHome(), 'runs');
 
 export const projectConfigPath = (cwd: string): string => path.join(cwd, '.delegator.yaml');
@@ -24,11 +23,13 @@ export function projectKey(repo: string): string {
   const resolved = path.resolve(repo);
   const hashInput = process.platform === 'win32' ? resolved.toLowerCase() : resolved;
   const hash = createHash('sha1').update(hashInput).digest('hex').slice(0, 8);
-  const base = path.basename(resolved)
-    .replace(/[^a-z0-9._-]+/gi, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 32)
-    .replace(/[-.]+$/g, '') || 'project';
+  const base =
+    path
+      .basename(resolved)
+      .replace(/[^a-z0-9._-]+/gi, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 32)
+      .replace(/[-.]+$/g, '') || 'project';
   return `${base}-${hash}`;
 }
 
@@ -56,8 +57,7 @@ export function dirSizeBytes(dir: string): number {
     try {
       if (e.isDirectory()) total += dirSizeBytes(p);
       else total += fs.lstatSync(p).size;
-    } catch {
-    }
+    } catch {}
   }
   return total;
 }

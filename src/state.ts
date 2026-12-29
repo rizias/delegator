@@ -1,4 +1,3 @@
-
 import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { configHome, ensureDir, stateFilePath } from './paths.js';
@@ -14,7 +13,6 @@ export interface BreakerEntry {
   lastFailureAt?: number;
 }
 
-// Store key hashes so persisted cooldown state never contains provider secrets.
 export interface KeyCooldownEntry {
   hash: string;
   until: number;
@@ -37,14 +35,12 @@ export function readState(): DelegatorState {
 
 export function writeState(s: DelegatorState): void {
   ensureDir(configHome());
-  // A partial state write would otherwise reset persisted accounting on the next read.
   const p = stateFilePath();
   const tmp = `${p}.${process.pid}.${randomUUID()}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(s, null, 2), 'utf8');
   fs.renameSync(tmp, p);
 }
 
-// Accounting fields share one file; updates must preserve unrelated cursors and cooldowns.
 export function mutateState<T>(fn: (s: DelegatorState) => T): T {
   const s = readState();
   const r = fn(s);

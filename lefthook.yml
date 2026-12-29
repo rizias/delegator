@@ -1,0 +1,16 @@
+pre-commit:
+  parallel: true
+  commands:
+    format:
+      glob: '*.{ts,tsx,mts,cts,js,jsx,mjs,cjs,json,md,css,html,yml,yaml}'
+      run: npx prettier --check {staged_files}
+    lint:
+      glob: '*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}'
+      run: npx oxlint --deny-warnings {staged_files}
+    secrets:
+      run: node scripts/gitleaks-if-present.mjs
+
+pre-push:
+  commands:
+    full-check:
+      run: npm run check

@@ -5,91 +5,75 @@ import type { ParserPreset } from './registry.js';
 
 const sessionEventSchema = z.object({ type: z.literal('thread.started'), thread_id: z.string().min(1) });
 
-const TOOL_ITEM_TYPES = new Set([
-  'command_execution',
-  'file_change',
-  'mcp_tool_call',
-  'web_search',
-  'todo_list',
-]);
+function stringField(obj: Record<string, unknown>, key: string): string | undefined {
+  return typeof obj[key] === 'string' ? (obj[key] as string) : undefined;
+}
+
+function parseCodexItemCompleted(obj: Record<string, unknown>, stream: 'stdout' | 'stderr', raw: string): WorkerEvent {
+  const item = itemObject(obj);
+  if (!item) return { ts: Date.now(), stream, kind: 'output', raw };
+  const itemType = stringField(item, 'type') ?? '';
+  if (itemType === 'agent_message') {
+    const text = stringField(item, 'text');
+    return { ts: Date.now(), stream, kind: 'output', raw, ...(text ? { text } : {}) };
+  }
+  if (itemType === 'reasoning') {
+    const text = stringField(item, 'text');
+    return { ts: Date.now(), stream, kind: 'noise', raw, ...(text ? { text } : {}) };
+  }
+  if (itemType === 'error') {
+    const message = stringField(item, 'message');
+    return { ts: Date.now(), stream, kind: 'noise', raw, ...(message ? { text: message } : {}) };
+  }
+  if (itemType === 'file_change') {
+    return { ts: Date.now(), stream, kind: 'output', raw, filePaths: pathsFromChanges(item) };
+  }
+  return { ts: Date.now(), stream, kind: 'output', raw };
+}
+
+function parseCodexObject(obj: Record<string, unknown>, stream: 'stdout' | 'stderr', raw: string): WorkerEvent {
+  const type = typeof obj.type === 'string' ? obj.type : '';
+  if (type === 'thread.started') {
+    const threadId = typeof obj.thread_id === 'string' ? obj.thread_id : undefined;
+    return { ts: Date.now(), stream, kind: 'noise', raw, ...(threadId ? { text: threadId } : {}) };
+  }
+  if (type === 'turn.started') return { ts: Date.now(), stream, kind: 'noise', raw };
+  if (type === 'turn.completed')
+    return { ts: Date.now(), stream, kind: 'turn', raw, tokens: usageFromTurnCompleted(obj) };
+  if (type === 'turn.failed' || type === 'error') {
+    return { ts: Date.now(), stream, kind: 'error', raw, text: errorText(obj) };
+  }
+  if (type === 'item.completed') return parseCodexItemCompleted(obj, stream, raw);
+  return { ts: Date.now(), stream, kind: 'output', raw };
+}
 
 export const codexExecJsonParser: ParserPreset = {
   sessionTotalUsage: true,
-
-  // codex exec runs exactly one turn per invocation.
   endsRun: (ev) => ev.kind === 'turn',
 
   parseLine(line: string, stream: 'stdout' | 'stderr'): WorkerEvent {
-    const raw = line;
-
     let parsed: unknown;
     try {
       parsed = JSON.parse(line);
     } catch {
       const kind: WorkerEvent['kind'] = stream === 'stderr' && /^\s*$/.test(line) ? 'noise' : 'output';
-      return { ts: Date.now(), stream, kind, raw };
+      return { ts: Date.now(), stream, kind, raw: line };
     }
-
     if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return { ts: Date.now(), stream, kind: 'output', raw };
+      return { ts: Date.now(), stream, kind: 'output', raw: line };
     }
-
-    const obj = parsed as Record<string, unknown>;
-    const type = typeof obj.type === 'string' ? obj.type : '';
-
-    if (type === 'thread.started') {
-      const threadId = typeof obj.thread_id === 'string' ? obj.thread_id : undefined;
-      return { ts: Date.now(), stream, kind: 'noise', raw, ...(threadId ? { text: threadId } : {}) };
-    }
-
-    if (type === 'turn.started') {
-      return { ts: Date.now(), stream, kind: 'noise', raw };
-    }
-
-    if (type === 'turn.completed') {
-      return { ts: Date.now(), stream, kind: 'turn', raw, tokens: usageFromTurnCompleted(obj) };
-    }
-
-    if (type === 'turn.failed') {
-      return { ts: Date.now(), stream, kind: 'error', raw, text: errorText(obj) };
-    }
-
-    if (type === 'error') {
-      return { ts: Date.now(), stream, kind: 'error', raw, text: errorText(obj) };
-    }
-
-    if (type === 'item.completed') {
-      const item = itemObject(obj);
-      const itemType = typeof item?.type === 'string' ? item.type : '';
-      if (itemType === 'agent_message') {
-        const text = typeof item?.text === 'string' ? item.text : undefined;
-        return { ts: Date.now(), stream, kind: 'output', raw, ...(text ? { text } : {}) };
-      }
-      if (itemType === 'reasoning') {
-        const text = typeof item?.text === 'string' ? item.text : undefined;
-        return { ts: Date.now(), stream, kind: 'noise', raw, ...(text ? { text } : {}) };
-      }
-      if (itemType === 'error') {
-        const message = typeof item?.message === 'string' ? item.message : undefined;
-        return { ts: Date.now(), stream, kind: 'noise', raw, ...(message ? { text: message } : {}) };
-      }
-      if (itemType === 'file_change') {
-        return { ts: Date.now(), stream, kind: 'output', raw, filePaths: pathsFromChanges(item!) };
-      }
-      if (TOOL_ITEM_TYPES.has(itemType)) {
-        return { ts: Date.now(), stream, kind: 'output', raw };
-      }
-    }
-
-    return { ts: Date.now(), stream, kind: 'output', raw };
+    return parseCodexObject(parsed as Record<string, unknown>, stream, line);
   },
 
   sessionId(events: WorkerEvent[]): string | undefined {
     for (const ev of events) {
       if (ev.stream !== 'stdout') continue;
       let parsed: unknown;
-      try { parsed = JSON.parse(ev.raw); }
-      catch { continue; }
+      try {
+        parsed = JSON.parse(ev.raw);
+      } catch {
+        continue;
+      }
       const session = sessionEventSchema.safeParse(parsed);
       if (session.success) return session.data.thread_id;
     }

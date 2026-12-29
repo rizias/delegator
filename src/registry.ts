@@ -9,15 +9,7 @@ import {
 } from './config.js';
 import { fetchProviderModels } from './models.js';
 import { globalConfigPath } from './paths.js';
-import type {
-  DelegatorConfig,
-  ProviderConfig,
-  WorkerConfig,
-  WorkerInfo,
-  ResolvedWorker,
-  TierConfig,
-} from './types.js';
-
+import type { DelegatorConfig, ProviderConfig, WorkerConfig, WorkerInfo, ResolvedWorker, TierConfig } from './types.js';
 
 import { loadSecretPools, loadSecrets, nextPoolKey } from './config.js';
 import { workerBreakerView } from './breaker.js';
@@ -40,7 +32,6 @@ export function resolveSecretForRun(p: ProviderConfig, providerId: string): stri
   return p.apiKeyEnv && ENV_NAME_RE.test(p.apiKeyEnv) ? process.env[p.apiKeyEnv] : undefined;
 }
 
-
 const _assumedBinaries = new Set<string>();
 export function _assumeBinariesForTest(names: string[]): void {
   for (const n of names) _assumedBinaries.add(n);
@@ -50,7 +41,6 @@ export function binaryOnPath(name: string): boolean {
   if (_assumedBinaries.has(name)) return true;
   return resolveBinary(name) !== null;
 }
-
 
 export function runtimeBinary(cfg: Pick<DelegatorConfig, 'runtimes'>, id: string): string | undefined {
   const descriptor = mergedRuntimeDescriptors(cfg)[normalizeRuntimeId(id)];
@@ -92,14 +82,27 @@ export function resolveWorkerHandle(id: string, cfg: DelegatorConfig): WorkerCon
 }
 
 export function isWorkerDisabled(worker: Pick<WorkerConfig, 'model'> | undefined, provider: ProviderConfig): boolean {
-  return provider.disabled === true || (worker?.model !== undefined && provider.models?.[worker.model]?.disabled === true);
+  return (
+    provider.disabled === true || (worker?.model !== undefined && provider.models?.[worker.model]?.disabled === true)
+  );
 }
 
-function disabledReason(id: string, worker: Pick<WorkerConfig, 'model'>, providerId: string, provider: ProviderConfig): string {
+function disabledReason(
+  id: string,
+  worker: Pick<WorkerConfig, 'model'>,
+  providerId: string,
+  provider: ProviderConfig,
+): string {
   if (provider.disabled === true) {
-    return `provider "${providerId}" is disabled in ${globalConfigPath()}; re-enable it with: dlg provider enable ${providerId}`;
+    return (
+      `provider "${providerId}" is disabled in ${globalConfigPath()}; ` +
+      `re-enable it with: dlg provider enable ${providerId}`
+    );
   }
-  return `worker "${id}" is disabled in ${globalConfigPath()}; re-enable it with: dlg provider enable ${providerId} ${worker.model!}`;
+  return (
+    `worker "${id}" is disabled in ${globalConfigPath()}; ` +
+    `re-enable it with: dlg provider enable ${providerId} ${worker.model!}`
+  );
 }
 
 export function assertWorkerEnabled(
@@ -111,35 +114,78 @@ export function assertWorkerEnabled(
   if (isWorkerDisabled(worker, provider)) throw new ConfigError(disabledReason(id, worker, providerId, provider));
 }
 
-export function workerInfo(id: string, cfg: DelegatorConfig, snapshot?: DelegatorState): WorkerInfo {
-  const worker = resolveWorkerHandle(id, cfg);
-  if (!worker) {
-    const provider = cfg.providers[id];
-    if (provider) {
-      return {
-        id, status: 'unconfigured',
-        reason: `"${id}" is a provider, not a worker — declare a worker (provider: ${id}, model: <model-id>) and run against that`,
-        provider: id, runtime: 'claude', tierMembership: [],
-      };
-    }
-    const firstSegment = id.split('/')[0]!;
-    const handleProvider = cfg.providers[firstSegment];
-    if (handleProvider && id.split('/').slice(1).join('/').trim() === '') {
-      return {
-        id, status: 'unconfigured',
-        reason: `handle "${id}" names provider "${firstSegment}" but has no model`,
-        provider: firstSegment, runtime: 'claude', tierMembership: [],
-      };
-    }
+function missingWorkerInfo(id: string, cfg: DelegatorConfig): WorkerInfo {
+  if (cfg.providers[id]) {
     return {
-      id, status: 'unconfigured', reason: `worker "${id}" not found in config (unknown worker/handle)`,
-      provider: '', runtime: 'claude', tierMembership: [],
+      id,
+      status: 'unconfigured',
+      reason:
+        `"${id}" is a provider, not a worker — declare a worker ` +
+        `(provider: ${id}, model: <model-id>) and run against that`,
+      provider: id,
+      runtime: 'claude',
+      tierMembership: [],
     };
   }
+  const firstSegment = id.split('/')[0]!;
+  if (cfg.providers[firstSegment] && id.split('/').slice(1).join('/').trim() === '') {
+    return {
+      id,
+      status: 'unconfigured',
+      reason: `handle "${id}" names provider "${firstSegment}" but has no model`,
+      provider: firstSegment,
+      runtime: 'claude',
+      tierMembership: [],
+    };
+  }
+  return {
+    id,
+    status: 'unconfigured',
+    reason: `worker "${id}" not found in config (unknown worker/handle)`,
+    provider: '',
+    runtime: 'claude',
+    tierMembership: [],
+  };
+}
 
+function checkWorkerAuthReason(providerId: string, provider: ProviderConfig): string | undefined {
+  const needsKey =
+    !isLocalProvider(provider) &&
+    provider.auth !== 'none' &&
+    provider.auth !== 'subscription' &&
+    (provider.kind === 'anthropic-compatible' || provider.kind === 'openai-compatible');
+  if (!needsKey || resolveSecret(provider, providerId)) return undefined;
+  const envOk = provider.apiKeyEnv !== undefined && ENV_NAME_RE.test(provider.apiKeyEnv);
+  const envHint = envOk ? ` or env ${provider.apiKeyEnv}` : '';
+  return `missing API key for provider "${providerId}" (edit ~/.delegator/secrets.yaml${envHint})`;
+}
+
+function checkWorkerBinaryReason(
+  id: string,
+  runtimeId: string | undefined,
+  providerId: string,
+  provider: ProviderConfig,
+  cfg: DelegatorConfig,
+): string | undefined {
+  if (runtimeId === undefined) {
+    return `worker "${id}" has no runtime (provider "${providerId}" kind "${provider.kind}" maps to none)`;
+  }
+  if (runtimeId === 'api') return undefined;
+  const binaryName = runtimeBinary(cfg, runtimeId);
+  if (binaryName === undefined) {
+    return (
+      `worker "${id}" needs runtime "${runtimeId}", not available in this build ` +
+      `(running "${provider.kind}" models is unsupported here; 'dlg models ${providerId}' can still list them)`
+    );
+  }
+  return binaryOnPath(binaryName) ? undefined : `binary not found: ${binaryName}`;
+}
+
+export function workerInfo(id: string, cfg: DelegatorConfig, snapshot?: DelegatorState): WorkerInfo {
+  const worker = resolveWorkerHandle(id, cfg);
+  if (!worker) return missingWorkerInfo(id, cfg);
   const providerId = worker.provider;
   const provider = cfg.providers[providerId];
-
   const base: WorkerInfo = {
     id,
     status: 'available',
@@ -152,50 +198,20 @@ export function workerInfo(id: string, cfg: DelegatorConfig, snapshot?: Delegato
     price: worker.price,
   };
   const as = (status: WorkerInfo['status'], reason?: string): WorkerInfo => ({ ...base, status, reason });
-
-  // Disabled entries must not be probed, even if their credentials and runtime are usable.
-  if (provider && isWorkerDisabled(worker, provider)) return as('disabled', disabledReason(id, worker, providerId, provider));
-
+  if (provider && isWorkerDisabled(worker, provider)) {
+    return as('disabled', disabledReason(id, worker, providerId, provider));
+  }
   const allow = cfg.restrict?.workers;
   if (allow && allow.length && !allow.includes(id)) {
     return as('restricted', 'not in restrict.workers for this project (.delegator.yaml)');
   }
-
   if (!provider) return as('unconfigured', `unknown provider ${providerId}`);
-
-  if (
-    !isLocalProvider(provider) &&
-    provider.auth !== 'none' &&
-    provider.auth !== 'subscription' &&
-    (provider.kind === 'anthropic-compatible' || provider.kind === 'openai-compatible') &&
-    !resolveSecret(provider, providerId)
-  ) {
-    // Raw configuration values may contain a pasted secret.
-    const envOk = provider.apiKeyEnv !== undefined && ENV_NAME_RE.test(provider.apiKeyEnv);
-    const envHint = envOk ? ` or env ${provider.apiKeyEnv}` : '';
-    return as('unconfigured', `missing API key for provider "${providerId}" (edit ~/.delegator/secrets.yaml${envHint})`);
-  }
-
-  const runtimeId = worker.runtime;
-  if (runtimeId === undefined) {
-    return as('unconfigured', `worker "${id}" has no runtime (provider "${providerId}" kind "${provider.kind}" maps to none)`);
-  }
-  if (runtimeId !== 'api') {
-    const binaryName = runtimeBinary(cfg, runtimeId);
-    if (binaryName === undefined) {
-      return as('unconfigured', `worker "${id}" needs runtime "${runtimeId}", not available in this build (running "${provider.kind}" models is unsupported here; 'dlg models ${providerId}' can still list them)`);
-    }
-    if (!binaryOnPath(binaryName)) {
-      return as('unconfigured', `binary not found: ${binaryName}`);
-    }
-  }
-
+  const authErr = checkWorkerAuthReason(providerId, provider);
+  if (authErr) return as('unconfigured', authErr);
+  const binErr = checkWorkerBinaryReason(id, worker.runtime, providerId, provider, cfg);
+  if (binErr) return as('unconfigured', binErr);
   const view = workerBreakerView(id, cfg, Date.now(), snapshot);
-  if (view.status !== 'available') {
-    return as(view.status, view.reason);
-  }
-
-  return base;
+  return view.status !== 'available' ? as(view.status, view.reason) : base;
 }
 
 function _tierMembership(workerId: string, cfg: DelegatorConfig): string[] {
@@ -203,7 +219,6 @@ function _tierMembership(workerId: string, cfg: DelegatorConfig): string[] {
     .filter(([, tier]) => tier.chain.includes(workerId))
     .map(([name]) => name);
 }
-
 
 export function listWorkers(cfg: DelegatorConfig): WorkerInfo[] {
   const snapshot = readState();
@@ -225,41 +240,55 @@ export function listWorkers(cfg: DelegatorConfig): WorkerInfo[] {
   return out;
 }
 
+function parseWorkerOrTierSelector(
+  cfg: DelegatorConfig,
+  sel: { workerId?: string; tier?: string },
+): { kind: 'worker'; workerId: string } | { kind: 'tier'; tierName: string; tierCfg: TierConfig } {
+  const defaultWorkerId = sel.workerId ?? (sel.tier === undefined ? cfg.defaults.model : undefined);
+  const hasWorker = defaultWorkerId !== undefined;
+  const hasTier = sel.tier !== undefined;
+  if (hasWorker === hasTier) {
+    throw new ConfigError(
+      hasWorker ? 'Specify exactly one of workerId or tier, not both' : 'Specify exactly one of workerId or tier',
+    );
+  }
+  if (hasWorker) return { kind: 'worker', workerId: defaultWorkerId };
+  const tierName = sel.tier!;
+  const tierCfg = cfg.tiers[tierName];
+  if (!tierCfg) throw new ConfigError(`Tier "${tierName}" not found in config`);
+  const allowTiers = cfg.restrict?.tiers;
+  if (allowTiers && allowTiers.length && !allowTiers.includes(tierName)) {
+    throw new ConfigError(
+      `Tier "${tierName}" is not allowed in this project. Allowed: ${allowTiers.join(', ')} ` +
+        '(edit restrict.tiers in .delegator.yaml)',
+    );
+  }
+  return { kind: 'tier', tierName, tierCfg };
+}
+
+function assertWorkerSelectable(wid: string, cfg: DelegatorConfig, info: WorkerInfo, tolerant = false): void {
+  if (info.status === 'disabled') throw new ConfigError(info.reason ?? `Worker "${wid}" is disabled`);
+  if (tolerant) return;
+  if (info.status === 'restricted') {
+    const allow = cfg.restrict?.workers ?? [];
+    throw new ConfigError(
+      `Worker "${wid}" is not allowed in this project. Allowed: ${allow.join(', ') || '(none)'} ` +
+        '(edit restrict.workers in .delegator.yaml)',
+    );
+  }
+  if (info.status === 'unconfigured') {
+    throw new ConfigError(info.reason ?? `Worker "${wid}" is unconfigured`);
+  }
+}
 
 export async function resolveForRun(
   cfg: DelegatorConfig,
   sel: { workerId?: string; tier?: string },
 ): Promise<{ resolved: ResolvedWorker; tierCfg?: TierConfig; tierName?: string }> {
-  const defaultWorkerId = sel.workerId ?? (sel.tier === undefined ? cfg.defaults.model : undefined);
-  const hasWorker = defaultWorkerId !== undefined;
-  const hasTier = sel.tier !== undefined;
-
-  if (hasWorker === hasTier) {
-    throw new ConfigError(
-      hasWorker
-        ? 'Specify exactly one of workerId or tier, not both'
-        : 'Specify exactly one of workerId or tier',
-    );
-  }
-
-  if (hasWorker) {
-    const wid = defaultWorkerId!;
-    const info = workerInfo(wid, cfg);
-
-    if (info.status === 'restricted') {
-      const allow = cfg.restrict?.workers ?? [];
-      throw new ConfigError(
-        `Worker "${wid}" is not allowed in this project. Allowed: ${allow.join(', ') || '(none)'} ` +
-          '(edit restrict.workers in .delegator.yaml)',
-      );
-    }
-
-    if (info.status === 'disabled') throw new ConfigError(info.reason ?? `Worker "${wid}" is disabled`);
-
-    if (info.status === 'unconfigured') {
-      throw new ConfigError(info.reason ?? `Worker "${wid}" is unconfigured`);
-    }
-
+  const selected = parseWorkerOrTierSelector(cfg, sel);
+  if (selected.kind === 'worker') {
+    const wid = selected.workerId;
+    assertWorkerSelectable(wid, cfg, workerInfo(wid, cfg));
     const chain = buildFallbackChain(cfg, wid);
     const candidate = chain.find((c) => c.available);
     if (!candidate) {
@@ -268,34 +297,16 @@ export async function resolveForRun(
           chain.map((c) => `  ${c.workerId}: ${c.skipReason ?? 'unavailable'}`).join('\n'),
       );
     }
-    const resolved = await resolveCandidate(candidate, cfg);
-    return { resolved };
+    return { resolved: await resolveCandidate(candidate, cfg) };
   }
-
-  const tierName = sel.tier!;
-  const tierCfg = cfg.tiers[tierName];
-  if (!tierCfg) {
-    throw new ConfigError(`Tier "${tierName}" not found in config`);
-  }
-
-  const allowTiers = cfg.restrict?.tiers;
-  if (allowTiers && allowTiers.length && !allowTiers.includes(tierName)) {
-    throw new ConfigError(
-      `Tier "${tierName}" is not allowed in this project. Allowed: ${allowTiers.join(', ')} ` +
-        '(edit restrict.tiers in .delegator.yaml)',
-    );
-  }
-
+  const { tierName, tierCfg } = selected;
   const reasons: string[] = [];
-
   for (const wid of tierCfg.chain) {
     const info = workerInfo(wid, cfg);
-
     if (info.status !== 'available' && info.status !== 'degraded') {
       reasons.push(`${wid}: ${info.reason ?? info.status}`);
       continue;
     }
-
     const worker = resolveWorkerHandle(wid, cfg)!;
     const prov = cfg.providers[worker.provider]!;
     const resolved = await resolveCandidate(
@@ -304,13 +315,10 @@ export async function resolveForRun(
     );
     return { resolved, tierCfg, tierName };
   }
-
   throw new ConfigError(
-    `No available worker in tier "${tierName}". Candidates:\n` +
-      reasons.map((r) => `  ${r}`).join('\n'),
+    `No available worker in tier "${tierName}". Candidates:\n` + reasons.map((r) => `  ${r}`).join('\n'),
   );
 }
-
 
 export interface RunCandidate {
   workerId: string;
@@ -328,11 +336,7 @@ export interface RunPlan {
   fallback: 'auto' | 'report';
 }
 
-function candidateForWorker(
-  handle: string,
-  cfg: DelegatorConfig,
-  snapshot?: DelegatorState,
-): RunCandidate | undefined {
+function candidateForWorker(handle: string, cfg: DelegatorConfig, snapshot?: DelegatorState): RunCandidate | undefined {
   const worker = resolveWorkerHandle(handle, cfg);
   if (worker === undefined) return undefined;
   const info = workerInfo(handle, cfg, snapshot);
@@ -350,11 +354,7 @@ function candidateForWorker(
   };
 }
 
-function buildFallbackChain(
-  cfg: DelegatorConfig,
-  head: string,
-  snapshot?: DelegatorState,
-): RunCandidate[] {
+function buildFallbackChain(cfg: DelegatorConfig, head: string, snapshot?: DelegatorState): RunCandidate[] {
   const candidates: RunCandidate[] = [];
   const seen = new Set<string>();
   const queue = [head];
@@ -416,7 +416,6 @@ async function resolveWorkerModel(
   return result.models[0];
 }
 
-// Rotate a key only when a candidate actually runs, not while inspecting a plan.
 export async function resolveCandidate(cand: RunCandidate, cfg: DelegatorConfig): Promise<ResolvedWorker> {
   const worker0 = cand.worker!;
   const provider = cand.provider!;
@@ -438,54 +437,15 @@ export function resolveRunPlan(
   sel: { workerId?: string; tier?: string },
   opts: { tolerant?: boolean } = {},
 ): RunPlan {
-  const defaultWorkerId = sel.workerId ?? (sel.tier === undefined ? cfg.defaults.model : undefined);
-  const hasWorker = defaultWorkerId !== undefined;
-  const hasTier = sel.tier !== undefined;
-  if (hasWorker === hasTier) {
-    throw new ConfigError(
-      hasWorker
-        ? 'Specify exactly one of workerId or tier, not both'
-        : 'Specify exactly one of workerId or tier',
-    );
-  }
-
+  const selected = parseWorkerOrTierSelector(cfg, sel);
   const snapshot = readState();
-
-  if (hasWorker) {
-    const wid = defaultWorkerId!;
-    const info = workerInfo(wid, cfg, snapshot);
-
-    if (info.status === 'disabled') throw new ConfigError(info.reason ?? `Worker "${wid}" is disabled`);
-
-    if (!opts.tolerant && info.status === 'restricted') {
-      const allow = cfg.restrict?.workers ?? [];
-      throw new ConfigError(
-        `Worker "${wid}" is not allowed in this project. Allowed: ${allow.join(', ') || '(none)'} ` +
-          '(edit restrict.workers in .delegator.yaml)',
-      );
-    }
-    if (!opts.tolerant && info.status === 'unconfigured') {
-      throw new ConfigError(info.reason ?? `Worker "${wid}" is unconfigured`);
-    }
+  if (selected.kind === 'worker') {
+    const wid = selected.workerId;
+    assertWorkerSelectable(wid, cfg, workerInfo(wid, cfg, snapshot), Boolean(opts.tolerant));
     const candidates = buildFallbackChain(cfg, wid, snapshot);
-    return {
-      candidates,
-      fallback: candidates.length > 1 ? 'auto' : 'report',
-    };
+    return { candidates, fallback: candidates.length > 1 ? 'auto' : 'report' };
   }
-
-  const tierName = sel.tier!;
-  const tierCfg = cfg.tiers[tierName];
-  if (!tierCfg) throw new ConfigError(`Tier "${tierName}" not found in config`);
-
-  const allowTiers = cfg.restrict?.tiers;
-  if (allowTiers && allowTiers.length && !allowTiers.includes(tierName)) {
-    throw new ConfigError(
-      `Tier "${tierName}" is not allowed in this project. Allowed: ${allowTiers.join(', ')} ` +
-        '(edit restrict.tiers in .delegator.yaml)',
-    );
-  }
-
+  const { tierName, tierCfg } = selected;
   const candidates: RunCandidate[] = [];
   for (const wid of tierCfg.chain) {
     const info = workerInfo(wid, cfg, snapshot);
@@ -498,7 +458,6 @@ export function resolveRunPlan(
       candidates.push({ workerId: wid, available: false, skipReason: info.reason ?? info.status });
     }
   }
-
   return { candidates, tierCfg, tierName, fallback: tierCfg.fallback };
 }
 
@@ -543,9 +502,8 @@ export function buildPlanView(plan: RunPlan, brief?: string): PlanView {
     };
   });
   const wouldRun = plan.candidates.find((c) => c.available)?.workerId;
-  const selector = plan.tierName !== undefined
-    ? `tier "${plan.tierName}"`
-    : `worker "${plan.candidates[0]?.workerId ?? '?'}"`;
+  const selector =
+    plan.tierName !== undefined ? `tier "${plan.tierName}"` : `worker "${plan.candidates[0]?.workerId ?? '?'}"`;
   return {
     selector,
     fallback: plan.fallback,

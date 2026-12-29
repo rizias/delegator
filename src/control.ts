@@ -36,26 +36,23 @@ export class Checkpointer {
     const tick = (): void => {
       if (this.killed) return;
 
-      const { budget, stallMs, silenceKillMs, getDiffHash, getLastEventTs, onKill } =
-        this.opts;
+      const { budget, stallMs, silenceKillMs, getDiffHash, getLastEventTs, onKill } = this.opts;
 
       const elapsed = Date.now() - this.startTime;
 
       if (elapsed > budget.wallClockMs) {
-        this.fireKill(
-          onKill,
-          'timeout',
-          `wall-clock budget ${budget.wallClockMs}ms exceeded (elapsed ${elapsed}ms)`,
-        );
+        this.fireKill(onKill, 'timeout', `wall-clock budget ${budget.wallClockMs}ms exceeded (elapsed ${elapsed}ms)`);
         return;
       }
 
       const silence = Date.now() - getLastEventTs();
       if (silence > silenceKillMs) {
+        const silenceSec = Math.round(silence / 1000);
+        const limitSec = Math.round(silenceKillMs / 1000);
         this.fireKill(
           onKill,
           'no-progress',
-          `worker produced no output for ${Math.round(silence / 1000)}s (silence limit ${Math.round(silenceKillMs / 1000)}s)`,
+          `worker produced no output for ${silenceSec}s (silence limit ${limitSec}s)`,
         );
         return;
       }
@@ -79,7 +76,8 @@ export class Checkpointer {
         this.fireKill(
           onKill,
           'no-progress',
-          `worktree diff unchanged for ${this.noProgressCount} consecutive checkpoints and no worker output for >${stallMs}ms`,
+          `worktree diff unchanged for ${this.noProgressCount} consecutive checkpoints ` +
+            `and no worker output for >${stallMs}ms`,
         );
         return;
       }
@@ -87,15 +85,14 @@ export class Checkpointer {
         this.fireKill(
           onKill,
           'no-progress',
-          'worktree diff is oscillating between previously seen states (cycle detected) - the worker is undoing its own work',
+          'worktree diff is oscillating between previously seen states (cycle detected) - ' +
+            'the worker is undoing its own work',
         );
       }
     };
 
     this.timer = setInterval(tick, this.opts.checkpointMs);
-    // The budget must not wait for the next checkpoint, which can be minutes away.
     this.deadline = setTimeout(tick, this.opts.budget.wallClockMs + 1);
-    // The monitor alone must not keep a finished process alive.
     this.timer.unref();
     this.deadline.unref();
   }
@@ -111,11 +108,7 @@ export class Checkpointer {
     }
   }
 
-  private fireKill(
-    onKill: CheckpointerOpts['onKill'],
-    reason: 'timeout' | 'no-progress',
-    diagnosis: string,
-  ): void {
+  private fireKill(onKill: CheckpointerOpts['onKill'], reason: 'timeout' | 'no-progress', diagnosis: string): void {
     if (this.killed) return;
     this.killed = true;
     this.stop();

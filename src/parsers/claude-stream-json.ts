@@ -4,102 +4,97 @@ import type { ParserPreset } from './registry.js';
 
 const sessionEventSchema = z.object({ session_id: z.string().min(1) });
 
+function parseClaudeStderr(line: string): WorkerEvent {
+  const kind: WorkerEvent['kind'] = line.includes('Warning') || /^\s*$/.test(line) ? 'noise' : 'output';
+  return { ts: Date.now(), stream: 'stderr', kind, raw: line };
+}
+
+function parseClaudeAssistantEvent(obj: Record<string, unknown>, raw: string): WorkerEvent {
+  const nested = obj['parent_tool_use_id'] !== undefined && obj['parent_tool_use_id'] !== null;
+  const text = extractAssistantText(obj);
+  const message = obj['message'] as Record<string, unknown> | undefined;
+  const synthetic = message?.['model'] === '<synthetic>';
+  const kind: WorkerEvent['kind'] = synthetic ? 'noise' : nested ? 'output' : 'turn';
+  return {
+    ts: Date.now(),
+    stream: 'stdout',
+    kind,
+    raw,
+    ...(synthetic ? { synthetic: true } : {}),
+    ...(text ? { text } : {}),
+  };
+}
+
+function sumDefinedNumbers(values: Array<number | undefined>): number | undefined {
+  const present = values.filter((v): v is number => v !== undefined);
+  return present.length > 0 ? present.reduce((sum, v) => sum + v, 0) : undefined;
+}
+
+function parseClaudeUsage(usage: unknown): TokenUsage | undefined {
+  if (usage === null || typeof usage !== 'object' || Array.isArray(usage)) return undefined;
+  const u = usage as Record<string, unknown>;
+  const num = (key: string): number | undefined => (typeof u[key] === 'number' ? (u[key] as number) : undefined);
+  const inp = sumDefinedNumbers([
+    num('input_tokens'),
+    num('cache_read_input_tokens'),
+    num('cache_creation_input_tokens'),
+  ]);
+  const out = num('output_tokens');
+  const reasoning = reasoningFromClaudeUsage(u);
+  if (inp === undefined && out === undefined && reasoning === undefined) return undefined;
+  const total = sumDefinedNumbers([inp, out]);
+  return { input: inp, output: out, reasoning, ...(total !== undefined ? { total } : {}) };
+}
+
+function parseClaudeResultEvent(obj: Record<string, unknown>, raw: string): WorkerEvent {
+  const tokens = parseClaudeUsage(obj['usage']);
+  const rawResult = obj['result'];
+  const resultText = typeof rawResult === 'string' ? rawResult : undefined;
+  const isError = obj['is_error'] === true ? true : undefined;
+  const subtype = typeof obj['subtype'] === 'string' ? obj['subtype'] : undefined;
+  const errors = Array.isArray(obj['errors']) ? (obj['errors'] as unknown[]).map(String) : undefined;
+  const numTurns = typeof obj['num_turns'] === 'number' ? obj['num_turns'] : undefined;
+  return {
+    ts: Date.now(),
+    stream: 'stdout',
+    kind: 'result',
+    raw,
+    tokens,
+    ...(resultText !== undefined ? { resultText } : {}),
+    ...(isError !== undefined ? { isError } : {}),
+    ...(subtype !== undefined ? { subtype } : {}),
+    ...(errors !== undefined ? { errors } : {}),
+    ...(numTurns !== undefined ? { iterations: numTurns } : {}),
+  };
+}
+
 export const claudeStreamJsonParser: ParserPreset = {
   parseLine(line: string, stream: 'stdout' | 'stderr'): WorkerEvent {
-    const raw = line;
-
-    if (stream === 'stderr') {
-      const kind: WorkerEvent['kind'] =
-        line.includes('Warning') || /^\s*$/.test(line) ? 'noise' : 'output';
-      return { ts: Date.now(), stream, kind, raw };
-    }
-
+    if (stream === 'stderr') return parseClaudeStderr(line);
     let parsed: unknown;
     try {
       parsed = JSON.parse(line);
     } catch {
-      return { ts: Date.now(), stream, kind: 'output', raw };
+      return { ts: Date.now(), stream, kind: 'output', raw: line };
     }
-
-    if (
-      parsed !== null &&
-      typeof parsed === 'object' &&
-      'type' in parsed
-    ) {
+    if (parsed !== null && typeof parsed === 'object' && 'type' in parsed) {
       const obj = parsed as Record<string, unknown>;
       const type = obj['type'];
-
-      if (type === 'assistant') {
-        const nested = obj['parent_tool_use_id'] !== undefined && obj['parent_tool_use_id'] !== null;
-        const text = extractAssistantText(obj);
-        // Synthetic notices are local CLI messages, not provider responses or model turns.
-        const message = obj['message'] as Record<string, unknown> | undefined;
-        const synthetic = message?.['model'] === '<synthetic>';
-        const kind: WorkerEvent['kind'] = synthetic ? 'noise' : nested ? 'output' : 'turn';
-        return {
-          ts: Date.now(), stream, kind, raw,
-          ...(synthetic ? { synthetic: true } : {}),
-          ...(text ? { text } : {}),
-        };
-      }
-
-      if (type === 'result') {
-        let tokens: TokenUsage | undefined;
-        const usage = obj['usage'];
-        if (
-          usage !== null &&
-          typeof usage === 'object' &&
-          !Array.isArray(usage)
-        ) {
-          const u = usage as Record<string, unknown>;
-          // Claude reports cached tokens separately; omitting them understates actual input usage.
-          const baseInp = typeof u['input_tokens'] === 'number' ? u['input_tokens'] : undefined;
-          const cacheRead = typeof u['cache_read_input_tokens'] === 'number' ? u['cache_read_input_tokens'] : undefined;
-          const cacheCreate = typeof u['cache_creation_input_tokens'] === 'number' ? u['cache_creation_input_tokens'] : undefined;
-          const inp = (baseInp === undefined && cacheRead === undefined && cacheCreate === undefined)
-            ? undefined
-            : (baseInp ?? 0) + (cacheRead ?? 0) + (cacheCreate ?? 0);
-          const out = typeof u['output_tokens'] === 'number' ? u['output_tokens'] : undefined;
-          const reasoning = reasoningFromClaudeUsage(u);
-          if (inp !== undefined || out !== undefined || reasoning !== undefined) {
-            tokens = {
-              input: inp,
-              output: out,
-              reasoning,
-              ...(inp !== undefined || out !== undefined ? { total: (inp ?? 0) + (out ?? 0) } : {}),
-            };
-          }
-        }
-        const rawResult = obj['result'];
-        const resultText = typeof rawResult === 'string' ? rawResult : undefined;
-        const isError = obj['is_error'] === true ? true : undefined;
-        const subtype = typeof obj['subtype'] === 'string' ? obj['subtype'] : undefined;
-        const errors = Array.isArray(obj['errors']) ? (obj['errors'] as unknown[]).map(String) : undefined;
-        const numTurns = typeof obj['num_turns'] === 'number' ? obj['num_turns'] : undefined;
-        return {
-          ts: Date.now(), stream, kind: 'result', raw, tokens,
-          ...(resultText !== undefined ? { resultText } : {}),
-          ...(isError !== undefined ? { isError } : {}),
-          ...(subtype !== undefined ? { subtype } : {}),
-          ...(errors !== undefined ? { errors } : {}),
-          ...(numTurns !== undefined ? { iterations: numTurns } : {}),
-        };
-      }
-
-      if (type === 'system' || type === 'user') {
-        return { ts: Date.now(), stream, kind: 'output', raw };
-      }
+      if (type === 'assistant') return parseClaudeAssistantEvent(obj, line);
+      if (type === 'result') return parseClaudeResultEvent(obj, line);
     }
-
-    return { ts: Date.now(), stream, kind: 'output', raw };
+    return { ts: Date.now(), stream, kind: 'output', raw: line };
   },
 
   sessionId(events: WorkerEvent[]): string | undefined {
     for (const ev of events) {
       if (ev.stream !== 'stdout') continue;
       let parsed: unknown;
-      try { parsed = JSON.parse(ev.raw); }
-      catch { continue; }
+      try {
+        parsed = JSON.parse(ev.raw);
+      } catch {
+        continue;
+      }
       const session = sessionEventSchema.safeParse(parsed);
       if (session.success) return session.data.session_id;
     }
@@ -115,7 +110,9 @@ export const claudeStreamJsonParser: ParserPreset = {
           const subtype = ev.subtype ?? 'error';
           const errs = ev.errors && ev.errors.length ? ev.errors.join('; ') : '';
           const lastText = lastAssistantText(events);
-          return `claude stopped: ${subtype}${errs ? ` (${errs})` : ''}${lastText ? `\nlast assistant message:\n${lastText}` : ''}`;
+          const errPart = errs ? ` (${errs})` : '';
+          const msgPart = lastText ? `\nlast assistant message:\n${lastText}` : '';
+          return `claude stopped: ${subtype}${errPart}${msgPart}`;
         }
         break;
       }
@@ -124,7 +121,7 @@ export const claudeStreamJsonParser: ParserPreset = {
     const assistant = lastAssistantText(events);
     if (assistant) return assistant;
     const lines = stdoutTail.split('\n');
-    const nonEmpty = lines.filter(l => l.trim().length > 0);
+    const nonEmpty = lines.filter((l) => l.trim().length > 0);
     return nonEmpty.join('\n');
   },
 
@@ -143,7 +140,6 @@ export const claudeStreamJsonParser: ParserPreset = {
     }
     return {};
   },
-
 };
 
 function extractAssistantText(obj: Record<string, unknown>): string | undefined {
@@ -151,8 +147,10 @@ function extractAssistantText(obj: Record<string, unknown>): string | undefined 
   const content = message?.['content'];
   if (!Array.isArray(content)) return undefined;
   const texts = content
-    .filter((c): c is { type: string; text: string } =>
-      c !== null && typeof c === 'object' && (c as { type?: unknown }).type === 'text')
+    .filter(
+      (c): c is { type: string; text: string } =>
+        c !== null && typeof c === 'object' && (c as { type?: unknown }).type === 'text',
+    )
     .map((c) => c.text);
   return texts.length ? texts.join('\n') : undefined;
 }
@@ -166,10 +164,8 @@ function lastAssistantText(events: WorkerEvent[]): string {
       const parsed = JSON.parse(events[i]!.raw) as Record<string, unknown>;
       const text = extractAssistantText(parsed);
       if (text) return text;
-    } catch {
-    }
+    } catch {}
   }
-  // A synthetic notice may still be the only readable explanation when no real turn completed.
   for (let i = events.length - 1; i >= 0; i--) {
     const ev = events[i]!;
     if (ev.synthetic && ev.text) return ev.text;

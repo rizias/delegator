@@ -27,29 +27,33 @@ export interface ComparisonView {
   fewestTokensRunId?: string;
 }
 
-export function buildComparison(envelopes: Envelope[]): ComparisonView {
-  const rows: RunCompareRow[] = envelopes.map((e) => ({
+function toCompareRow(e: Envelope): RunCompareRow {
+  const tokens = e.usage.tokens;
+  const ver = e.verification;
+  const row: RunCompareRow = {
     runId: e.runId,
     status: e.status,
     workerId: e.workerId,
-    ...(e.model ? { model: e.model } : {}),
     runtime: e.runtime,
-    build: e.verification?.build?.status ?? 'skipped',
-    test: e.verification?.test?.status ?? 'skipped',
-    lint: e.verification?.lint?.status ?? 'skipped',
+    build: ver.build.status,
+    test: ver.test.status,
+    lint: ver.lint.status,
     filesTouched: e.changes.filesTouched.length,
     diffStat: e.changes.diffStat,
-    ...(e.usage?.wallClockMs !== undefined ? { wallClockMs: e.usage.wallClockMs } : {}),
-    ...(e.usage?.tokens?.total !== undefined ? { tokensTotal: e.usage.tokens.total } : {}),
-    ...(e.usage?.tokens?.reasoning !== undefined ? { tokensReasoning: e.usage.tokens.reasoning } : {}),
     applied: e.changes.applied,
-    ...(e.changes.patchSha256 ? { patchSha256: e.changes.patchSha256 } : {}),
     errorCount: e.errors.length,
-  }));
+  };
+  if (e.model) row.model = e.model;
+  if (e.usage.wallClockMs !== undefined) row.wallClockMs = e.usage.wallClockMs;
+  if (tokens?.total !== undefined) row.tokensTotal = tokens.total;
+  if (tokens?.reasoning !== undefined) row.tokensReasoning = tokens.reasoning;
+  if (e.changes.patchSha256) row.patchSha256 = e.changes.patchSha256;
+  return row;
+}
 
+export function buildComparison(envelopes: Envelope[]): ComparisonView {
+  const rows: RunCompareRow[] = envelopes.map(toCompareRow);
   const completedRunIds = rows.filter((r) => r.status === 'completed').map((r) => r.runId);
-
-  // Missing hashes cannot establish identical patches and must not be grouped as converged work.
   const byHash = new Map<string, string[]>();
   for (const r of rows) {
     if (!r.patchSha256) continue;

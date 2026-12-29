@@ -1,4 +1,3 @@
-
 export type TerminalStatus =
   | 'completed'
   | 'partial'
@@ -9,14 +8,7 @@ export type TerminalStatus =
   | 'killed-manual'
   | 'rejected';
 
-export type RunState =
-  | 'queued'
-  | 'preparing'
-  | 'running'
-  | 'collecting'
-  | 'verifying'
-  | 'awaiting-approval'
-  | 'done';
+export type RunState = 'queued' | 'preparing' | 'running' | 'collecting' | 'verifying' | 'awaiting-approval' | 'done';
 
 export type Policy = 'auto' | 'review' | 'plan-first';
 export type DepsMode = 'copy' | 'none';
@@ -61,7 +53,6 @@ export type CheckoutState =
 export type RuntimeId = 'claude' | 'codex' | 'opencode' | 'pi' | 'api' | (string & {});
 export type ProviderProtocol = 'anthropic' | 'openai' | 'opencode' | 'none';
 export type ProviderAuth = 'api-key' | 'subscription' | 'none';
-
 
 export interface BudgetSpec {
   wallClockMs: number;
@@ -168,7 +159,6 @@ export interface WorkerConfig {
   provider: string;
   model?: string;
   reasoningEffort?: string;
-  // 'highest' depends on this catalog being ordered from weakest to strongest.
   reasoningEffortLevels?: string[];
   runtime: RuntimeId;
   budget?: Partial<BudgetSpec>;
@@ -181,8 +171,6 @@ export interface WorkerConfig {
   extraArgs?: string[];
   equip?: Equipment;
 }
-
-export interface WorkerProfile extends WorkerConfig {}
 
 export interface TierConfig {
   chain: string[];
@@ -249,7 +237,6 @@ export interface RestrictSpec {
   tiers?: string[];
 }
 
-
 export type WorkerStatus = 'available' | 'degraded' | 'unavailable' | 'unconfigured' | 'restricted' | 'disabled';
 
 export interface WorkerInfo {
@@ -265,7 +252,6 @@ export interface WorkerInfo {
   price?: { inPerMtok?: number; outPerMtok?: number };
   canonicalHandle?: string;
 }
-
 
 export interface RunRequest {
   workerId?: string;
@@ -285,7 +271,7 @@ export interface ResolvedWorker {
   worker: WorkerConfig;
   provider: ProviderConfig;
   providerId: string;
-  apiKey?: string;               // Persisting this value would leak the provider credential into receipts.
+  apiKey?: string;
 }
 
 export interface RunMeta {
@@ -320,7 +306,6 @@ export interface WorkerEvent {
   kind: 'output' | 'turn' | 'usage' | 'result' | 'error' | 'noise';
   raw: string;
   text?: string;
-  // A synthetic CLI notice never reached the provider and cannot establish a provider failure.
   synthetic?: boolean;
   filePaths?: string[];
   tokens?: TokenUsage;
@@ -406,13 +391,29 @@ export interface VerificationResult {
 
 export interface ErrorEntry {
   type:
-    | 'unconfigured' | 'auth' | 'rate-limit' | 'server' | 'cli-missing'
-    | 'worker-crash' | 'timeout' | 'no-progress' | 'manual-kill'
-    | 'verification-failed' | 'patch-conflict' | 'brief-invalid'
-    | 'continue-worktree-gone' | 'continue-no-session' | 'continue-unsupported'
-    | 'continue-session-not-found' | 'continue-worker-unavailable'
-    | 'continue-locked' | 'continue-not-chain-head' | 'apply-chain-conflict'
-    | 'isolation-unverified' | 'judge-tampered' | 'internal';
+    | 'unconfigured'
+    | 'auth'
+    | 'rate-limit'
+    | 'server'
+    | 'cli-missing'
+    | 'worker-crash'
+    | 'timeout'
+    | 'no-progress'
+    | 'manual-kill'
+    | 'verification-failed'
+    | 'patch-conflict'
+    | 'brief-invalid'
+    | 'continue-worktree-gone'
+    | 'continue-no-session'
+    | 'continue-unsupported'
+    | 'continue-session-not-found'
+    | 'continue-worker-unavailable'
+    | 'continue-locked'
+    | 'continue-not-chain-head'
+    | 'apply-chain-conflict'
+    | 'isolation-unverified'
+    | 'judge-tampered'
+    | 'internal';
   message: string;
   detail?: string;
 }
@@ -469,18 +470,14 @@ export interface Envelope {
   attempts?: AttemptRecord[];
 }
 
-
 export interface SpawnSpec {
   session?: RunMeta['session'];
   command: string;
   args: string[];
   env: Record<string, string>;
   cwd: string;
-  // Windows .cmd shims cannot reliably carry multiline briefs in argv.
   stdinData?: string;
-  // Subscription CLIs may store login in host variables that otherwise look like unrelated credentials.
   preserveEnv?: string[];
-  // A provider without an endpoint must not inherit another provider's ambient endpoint and token.
   clearEnv?: string[];
 }
 
@@ -506,16 +503,15 @@ export interface WorkerRuntimeAdapter {
   finalSummary(stdoutTail: string, events: WorkerEvent[]): string;
   messages?(events: WorkerEvent[]): string[];
   finalUsage(events: WorkerEvent[]): { tokens?: TokenUsage; iterations?: number };
-  // Usage after a resume includes what earlier runs of the same session already reported.
   sessionTotalUsage?: boolean;
-  // The worker has nothing left to do after this event, even if its process has not exited yet.
   endsRun?(ev: WorkerEvent): boolean;
-  classifyExit?(exitCode: number | null, events: WorkerEvent[]):
-    { status: 'partial'; stopReason: string; errType: 'timeout' } | null;
+  classifyExit?(
+    exitCode: number | null,
+    events: WorkerEvent[],
+  ): { status: 'partial'; stopReason: string; errType: 'timeout' } | null;
   preflight?(): { errType: ErrorEntry['type']; reason: string } | null;
   assessSandbox?(events: WorkerEvent[], worktree: string): { confined: boolean; detail?: string } | null;
 }
-
 
 export interface InProcessFailure {
   class: 'rate-limit' | 'auth' | 'server';
@@ -536,10 +532,7 @@ export interface InProcessResult {
 
 export interface InProcessRuntime {
   id: RuntimeId;
-  execute(
-    ctx: RuntimeContext,
-    opts: { timeoutMs: number; fetchImpl?: typeof fetch },
-  ): Promise<InProcessResult>;
+  execute(ctx: RuntimeContext, opts: { timeoutMs: number; fetchImpl?: typeof fetch }): Promise<InProcessResult>;
 }
 
 export type AnyRuntime = WorkerRuntimeAdapter | InProcessRuntime;

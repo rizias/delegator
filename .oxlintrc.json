@@ -1,0 +1,52 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["typescript"],
+  "jsPlugins": [
+    { "name": "local", "specifier": "./eslint.config.mjs" },
+    { "name": "@stylistic", "specifier": "@stylistic/eslint-plugin" }
+  ],
+  "categories": { "correctness": "off" },
+  "options": { "respectEslintDisableDirectives": false },
+  "ignorePatterns": ["dist/**", "coverage/**", ".claude/**"],
+  "rules": {
+    "local/no-comments": "error",
+    "complexity": ["error", 15],
+    "@stylistic/max-len": ["error", { "code": 120, "ignoreUrls": true, "ignoreRegExpLiterals": true }],
+    "no-var": "error",
+    "prefer-const": "error",
+    "prefer-rest-params": "error",
+    "prefer-spread": "error",
+    "typescript/ban-ts-comment": "error",
+    "no-array-constructor": "error",
+    "typescript/no-duplicate-enum-values": "error",
+    "typescript/no-empty-object-type": "error",
+    "typescript/no-explicit-any": "error",
+    "typescript/no-extra-non-null-assertion": "error",
+    "typescript/no-misused-new": "error",
+    "typescript/no-namespace": "error",
+    "typescript/no-non-null-asserted-optional-chain": "error",
+    "typescript/no-require-imports": "error",
+    "typescript/no-this-alias": "error",
+    "typescript/no-unnecessary-type-constraint": "error",
+    "typescript/no-unsafe-declaration-merging": "error",
+    "typescript/no-unsafe-function-type": "error",
+    "no-unused-expressions": "error",
+    "no-unused-vars": ["error", { "argsIgnorePattern": "^_" }],
+    "typescript/no-wrapper-object-types": "error",
+    "typescript/prefer-as-const": "error",
+    "typescript/prefer-namespace-keyword": "error",
+    "typescript/triple-slash-reference": "error"
+  },
+  "overrides": [
+    {
+      "files": ["tests/**/*.test.ts", "tests/**/*.test.mjs"],
+      "plugins": ["vitest"],
+      "rules": {
+        "local/no-test-logic": "error",
+        "vitest/no-focused-tests": "error",
+        "vitest/no-disabled-tests": "error",
+        "vitest/warn-todo": "error"
+      }
+    }
+  ]
+}

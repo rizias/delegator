@@ -1,4 +1,3 @@
-
 import type { ErrorEntry } from './types.js';
 
 export type FailureClass = 'rate-limit' | 'auth' | 'server';
@@ -6,21 +5,16 @@ export type FailureClass = 'rate-limit' | 'auth' | 'server';
 export interface FailureVerdict {
   class: FailureClass;
   errType: Extract<ErrorEntry['type'], 'rate-limit' | 'auth' | 'server'>;
-  // Retrying cannot repair a rejected credential.
   transient: boolean;
   retryAfterMs?: number;
   reason: string;
   evidence: string;
 }
 
-// Bare status-like numbers may be paths or token counts, so match specific provider error wording.
-
 const RATE_LIMIT_RE =
   /\b429\b|rate[\s_-]?limit|too\s+many\s+requests|rate_limit_error|insufficient_quota|resource_exhausted|quota\s+(?:exceeded|exhausted|reached)|usage[\s_-]?limit|(?:out\s+of|insufficient)\s+credits|requests?\s+per\s+(?:minute|second|day)\s+limit/i;
 
-// Spent allowances without a recovery time cannot recover through short backoff retries.
-const QUOTA_EXHAUSTED_RE =
-  /usage[\s_-]?limit|insufficient_quota|(?:out\s+of|insufficient)\s+credits/i;
+const QUOTA_EXHAUSTED_RE = /usage[\s_-]?limit|insufficient_quota|(?:out\s+of|insufficient)\s+credits/i;
 
 const AUTH_RE =
   /\b401\b|\b403\b|authentication_error|permission_error|invalid_api_key|invalid[\s_-]?x?-?api[\s_-]?key|\bunauthorized\b|\bforbidden\b|authentication\s+failed|not\s+authorized|invalid\s+(?:bearer\s+)?token|expired\s+token|missing\s+api\s+key/i;
@@ -37,7 +31,10 @@ function evidenceFor(text: string, re: RegExp): string {
   const m = re.exec(text);
   if (m) {
     const start = Math.max(0, m.index - 80);
-    return text.slice(start, m.index + 160).replace(/\s+/g, ' ').trim();
+    return text
+      .slice(start, m.index + 160)
+      .replace(/\s+/g, ' ')
+      .trim();
   }
   return '';
 }
@@ -54,7 +51,8 @@ export function classifyFailure(text: string): FailureVerdict | null {
       transient: !spent,
       retryAfterMs,
       reason: spent
-        ? "provider reports its usage allowance is spent and gave no recovery time; not retried — use another worker or wait"
+        ? 'provider reports its usage allowance is spent and gave no recovery time; ' +
+          'not retried — use another worker or wait'
         : 'provider returned a rate-limit (429)' +
           (retryAfterMs !== undefined ? `; retry after ${Math.round(retryAfterMs / 1000)}s` : ''),
       evidence: evidenceFor(text, RATE_LIMIT_RE),
@@ -84,7 +82,6 @@ export function classifyFailure(text: string): FailureVerdict | null {
   return null;
 }
 
-
 const RETRY_AFTER_CAP_MS = 60 * 60 * 1000;
 
 export function parseRetryAfter(text: string): number | undefined {
@@ -96,22 +93,21 @@ export function parseRetryAfter(text: string): number | undefined {
   const jsonMs = /retry[\s_-]?after[\s_-]?ms["'\s:]+(\d+)/i.exec(text);
   if (jsonMs) candidates.push(Number(jsonMs[1]));
 
-  const prose = /(?:try\s+again|retry|wait)\s+(?:in\s+)?(\d+(?:\.\d+)?)\s*(ms|milliseconds?|s|sec|secs|seconds?|m|min|mins|minutes?)\b/i.exec(text);
+  const prose =
+    /(?:try\s+again|retry|wait)\s+(?:in\s+)?(\d+(?:\.\d+)?)\s*(ms|milliseconds?|s|sec|secs|seconds?|m|min|mins|minutes?)\b/i.exec(
+      text,
+    );
   if (prose) {
     const n = Number(prose[1]);
     const unit = prose[2]!.toLowerCase();
-    const mult = unit.startsWith('ms') || unit.startsWith('mill') ? 1
-      : unit.startsWith('m') ? 60_000
-      : 1000;
+    const mult = unit.startsWith('ms') || unit.startsWith('mill') ? 1 : unit.startsWith('m') ? 60_000 : 1000;
     candidates.push(n * mult);
   }
 
   const valid = candidates.filter((n) => Number.isFinite(n) && n >= 0);
   if (!valid.length) return undefined;
-  // Bound implausible hints so malformed provider output cannot indefinitely stall a run.
   return Math.min(RETRY_AFTER_CAP_MS, Math.max(...valid));
 }
-
 
 export interface BackoffOpts {
   baseMs?: number;
@@ -128,14 +124,9 @@ export function backoffBase(attemptIndex: number, opts: BackoffOpts = {}): numbe
   return Math.min(capMs, Math.round(raw));
 }
 
-export function computeBackoff(
-  attemptIndex: number,
-  retryAfterMs?: number,
-  opts: BackoffOpts = {},
-): number {
+export function computeBackoff(attemptIndex: number, retryAfterMs?: number, opts: BackoffOpts = {}): number {
   const { capMs, jitter } = { ...BACKOFF_DEFAULTS, ...opts };
   if (retryAfterMs !== undefined && retryAfterMs > 0) {
-    // Add jitter to avoid synchronized retries without shortening the provider's requested delay.
     const ms = Math.min(RETRY_AFTER_CAP_MS, retryAfterMs) * (1 + Math.random() * 0.25);
     return Math.round(ms);
   }
@@ -145,7 +136,6 @@ export function computeBackoff(
   const ms = lo + Math.random() * (2 * delta);
   return Math.round(Math.max(0, Math.min(capMs, ms)));
 }
-
 
 export function retryPlan(
   providerFailure: FailureVerdict | null,
@@ -159,12 +149,10 @@ export function retryPlan(
   const cap = providerFailure.class === 'rate-limit' ? retries.rateLimit : retries.server;
   if (retriesSoFar >= cap) return { retry: false, delayMs: 0 };
   if (remainingMs <= 2000) return { retry: false, delayMs: 0 };
-  // Use the unjittered hint so an exactly-at-cap wait is not rejected after jitter.
   const { capMs } = { ...BACKOFF_DEFAULTS, ...opts };
   const stated = providerFailure.retryAfterMs;
   if (stated !== undefined && stated > capMs) return { retry: false, delayMs: 0 };
   const delayMs = computeBackoff(retriesSoFar, stated, opts);
-  // Retrying earlier than requested would hit the same limit; a shorter remaining budget cannot help.
   if (delayMs + 1000 > remainingMs) return { retry: false, delayMs: 0 };
   return { retry: true, delayMs };
 }

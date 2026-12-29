@@ -33,32 +33,23 @@ function runGitNoIndex(args: string[], cwd: string): string {
   return result.stdout ?? '';
 }
 
-// In-process Git admin calls are synchronous; cross-process coordination relies on Git's own worktree locks.
-
 export function assertGitRepo(cwd: string): void {
   try {
     runGit(['rev-parse', '--is-inside-work-tree'], cwd);
   } catch {
-    throw new Error(
-      'delegator requires a git repository (run git init)',
-    );
+    throw new Error('delegator requires a git repository (run git init)');
   }
 }
 
 export function currentCommit(cwd: string): string {
   try {
     return runGit(['rev-parse', 'HEAD'], cwd).trim();
-  } catch (e) {
-    throw new Error(
-      'repository has no commits yet; make an initial commit first',
-    );
+  } catch {
+    throw new Error('repository has no commits yet; make an initial commit first');
   }
 }
 
-export function createWorktree(
-  repo: string,
-  runId: string,
-): { dir: string; baseCommit: string } {
+export function createWorktree(repo: string, runId: string): { dir: string; baseCommit: string } {
   const dir = worktreeDir(repo, runId);
   ensureDir(path.dirname(dir));
   const baseCommit = currentCommit(repo);
@@ -100,7 +91,11 @@ export function createDirtySnapshot(
     const rel = path.relative(topLevel, source);
     if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || hasSymlinkInPath(topLevel, source)) continue;
     let stat: fs.Stats;
-    try { stat = fs.lstatSync(source); } catch { continue; }
+    try {
+      stat = fs.lstatSync(source);
+    } catch {
+      continue;
+    }
     if (!stat.isFile()) continue;
     const dest = path.join(dir, ...file.split('/'));
     fs.mkdirSync(path.dirname(dest), { recursive: true });
@@ -111,15 +106,24 @@ export function createDirtySnapshot(
 
 function removeLink(p: string): void {
   if (process.platform === 'win32') {
-    try { fs.rmdirSync(p); return; } catch {  }
-    try { fs.unlinkSync(p); } catch {  }
+    try {
+      fs.rmdirSync(p);
+      return;
+    } catch {}
+    try {
+      fs.unlinkSync(p);
+    } catch {}
   } else {
-    try { fs.unlinkSync(p); return; } catch {  }
-    try { fs.rmdirSync(p); } catch {  }
+    try {
+      fs.unlinkSync(p);
+      return;
+    } catch {}
+    try {
+      fs.rmdirSync(p);
+    } catch {}
   }
 }
 
-// Following a reparse point during teardown could delete real project files outside the worktree.
 function scrubReparsePoints(dir: string): void {
   let entries: fs.Dirent[];
   try {
@@ -146,16 +150,19 @@ export function diffHash(wt: string): string {
     const status = runGit(['status', '--porcelain', '--', '.', ...pathspec], wt);
     const unstaged = runGit(['diff', '--', '.', ...pathspec], wt);
     const staged = runGit(['diff', '--cached', '--', '.', ...pathspec], wt);
-    const h = createHash('sha1')
-      .update(status).update('\0')
-      .update(unstaged).update('\0')
-      .update(staged);
-    // Untracked names alone do not change with file contents, which would cause false idle detection.
-    const others = runGit(['ls-files', '--others', '--exclude-standard', '-z', '--', '.', ...pathspec], wt).split('\0').filter(Boolean);
+    const h = createHash('sha1').update(status).update('\0').update(unstaged).update('\0').update(staged);
+    const others = runGit(['ls-files', '--others', '--exclude-standard', '-z', '--', '.', ...pathspec], wt)
+      .split('\0')
+      .filter(Boolean);
     for (const f of others) {
       try {
         const st = fs.statSync(path.join(wt, f));
-        h.update('\0').update(f).update(':').update(String(st.size)).update(':').update(String(Math.round(st.mtimeMs)));
+        h.update('\0')
+          .update(f)
+          .update(':')
+          .update(String(st.size))
+          .update(':')
+          .update(String(Math.round(st.mtimeMs)));
       } catch {
         h.update('\0').update(f);
       }
@@ -172,7 +179,10 @@ export function captureTree(wt: string): string {
   return runGit(['write-tree'], wt).trim();
 }
 
-export function extractPatch(wt: string, base = 'HEAD'): {
+export function extractPatch(
+  wt: string,
+  base = 'HEAD',
+): {
   patch: string;
   diffStat: string;
   filesTouched: string[];
@@ -181,41 +191,28 @@ export function extractPatch(wt: string, base = 'HEAD'): {
   runGit(['add', '-A', '--', '.', ...pathspec], wt);
   const patch = runGit(['diff', '--cached', '--binary', base, '--', '.', ...pathspec], wt);
   const rawStat = runGit(['diff', '--cached', '--stat', base, '--', '.', ...pathspec], wt);
-  const statLines = rawStat
-    .split(/\r?\n/)
-    .filter((l) => l.trim().length > 0);
-  const diffStat = statLines.length > 0
-    ? statLines[statLines.length - 1]!.trim()
-    : '';
+  const statLines = rawStat.split(/\r?\n/).filter((l) => l.trim().length > 0);
+  const diffStat = statLines.length > 0 ? statLines[statLines.length - 1]!.trim() : '';
   const nameOnly = runGit(['diff', '--cached', '--name-only', base, '--', '.', ...pathspec], wt);
-  const filesTouched = nameOnly
-    .split(/\r?\n/)
-    .filter((l) => l.trim().length > 0);
+  const filesTouched = nameOnly.split(/\r?\n/).filter((l) => l.trim().length > 0);
   return { patch, diffStat, filesTouched };
 }
 
 export function removeWorktree(repo: string, dir: string): void {
-  // Reject unexpected paths before recursive removal can reach outside the run store.
   const resolved = path.resolve(dir);
   const runtimeRoot = path.resolve(configHome(), 'projects');
   const rel = path.relative(runtimeRoot, resolved);
   const insideRuntime = rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
   if (!insideRuntime || path.basename(resolved) !== 'worktree') {
-    throw new Error(
-      `removeWorktree refused: '${dir}' is not a delegator worktree under '${runtimeRoot}'`,
-    );
+    throw new Error(`removeWorktree refused: '${dir}' is not a delegator worktree under '${runtimeRoot}'`);
   }
-  // Git for Windows may follow junctions during removal, so detach reparse points first.
   scrubReparsePoints(dir);
   try {
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-  } catch {
-    // A transient filesystem lock must leave recovery possible after the patch has already been applied.
-  }
+  } catch {}
   try {
     runGit(['worktree', 'prune'], repo);
-  } catch {
-  }
+  } catch {}
 }
 
 export function removeDirtySnapshot(dir: string): void {
@@ -243,9 +240,7 @@ export function removeReclaimingTrash(trashDir: string, repo?: string): boolean 
   scrubReparsePoints(resolved);
   try {
     fs.rmSync(resolved, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-  } catch {
-    // Transient filesystem lock; caller checks existence and retries on a later pass.
-  }
+  } catch {}
   if (repo && fs.existsSync(repo)) {
     pruneWorktreeAdmin(repo);
   }
@@ -255,8 +250,7 @@ export function removeReclaimingTrash(trashDir: string, repo?: string): boolean 
 export function pruneWorktreeAdmin(repo: string): void {
   try {
     runGit(['worktree', 'prune'], repo);
-  } catch {
-  }
+  } catch {}
 }
 
 function shouldCopyEntry(src: string, root: string): boolean {
@@ -314,7 +308,6 @@ function rewriteWorkspacePatchPaths(patch: string, pristine: string, workspace: 
     }
     return rewritten;
   };
-  // Hunk bodies are file contents, so path normalization must not alter their backslashes or header-like text.
   let inHunk = false;
   return patch
     .split('\n')
@@ -324,7 +317,10 @@ function rewriteWorkspacePatchPaths(patch: string, pristine: string, workspace: 
         inHunk = false;
         return `diff --git ${rewriteToken(diff[1]!)} ${rewriteToken(diff[2]!)}`;
       }
-      if (line.startsWith('@@ ')) { inHunk = true; return line; }
+      if (line.startsWith('@@ ')) {
+        inHunk = true;
+        return line;
+      }
       if (inHunk) return line;
       const fileHeader = line.match(/^(---|\+\+\+) (.+)$/);
       if (fileHeader) return `${fileHeader[1]!} ${rewriteToken(fileHeader[2]!)}`;
@@ -350,10 +346,7 @@ function filesTouchedFromPatch(patch: string): string[] {
   return files;
 }
 
-export function createWorkspace(
-  srcDir: string,
-  runId: string,
-): { dir: string; baseCommit: string } {
+export function createWorkspace(srcDir: string, runId: string): { dir: string; baseCommit: string } {
   const workspace = workspaceDir(srcDir, runId);
   const pristine = pristineDir(srcDir, runId);
   ensureDir(path.dirname(workspace));
@@ -364,7 +357,10 @@ export function createWorkspace(
   return { dir: workspace, baseCommit: 'no-git' };
 }
 
-export function extractWorkspacePatch(pristine: string, workspace: string): {
+export function extractWorkspacePatch(
+  pristine: string,
+  workspace: string,
+): {
   patch: string;
   diffStat: string;
   filesTouched: string[];
@@ -378,12 +374,8 @@ export function extractWorkspacePatch(pristine: string, workspace: string): {
     workspace,
   );
   const rawStat = runGitNoIndex(['diff', '--no-index', '--stat', '--', pristineArg, workspaceArg], cwd);
-  const statLines = rawStat
-    .split(/\r?\n/)
-    .filter((l) => l.trim().length > 0);
-  const diffStat = statLines.length > 0
-    ? statLines[statLines.length - 1]!.trim()
-    : '';
+  const statLines = rawStat.split(/\r?\n/).filter((l) => l.trim().length > 0);
+  const diffStat = statLines.length > 0 ? statLines[statLines.length - 1]!.trim() : '';
   return { patch, diffStat, filesTouched: filesTouchedFromPatch(patch) };
 }
 
@@ -400,7 +392,6 @@ export function workspaceDiffHash(pristine: string, workspace: string): string {
   }
 }
 
-// Windows may retain file handles briefly after worker exit; retry those transient removal failures.
 export function removeWorkspace(pristine: string, workspace: string): void {
   fs.rmSync(workspace, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   fs.rmSync(pristine, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
@@ -415,7 +406,6 @@ export function applyWorkspacePatch(dir: string, patchFile: string): void {
 }
 
 export function reverseApplyPatch(repo: string, patchFile: string): void {
-  // Exact reverse application prevents partially undoing work after the user's tree has changed.
   runGit(['apply', '--reverse', patchFile], repo);
 }
 

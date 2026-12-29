@@ -12,7 +12,6 @@ export const PI_WORKTREE_BOUNDARY_PROMPT =
   "original repository - your work is collected from this worktree's git diff, so anything written " +
   'elsewhere is invisible to delegator and counts as nothing.';
 
-// Dirty snapshots are not Git worktrees, so their boundary prompt must not suggest git diff.
 export const DIRTY_SNAPSHOT_BOUNDARY_PROMPT =
   'You are a delegator worker running headless inside a plain FILESYSTEM SNAPSHOT for review at: {{worktree}}\n' +
   'This is NOT a git worktree. Treat THIS directory as the project root and review the files exactly as they are. ' +

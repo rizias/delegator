@@ -9,12 +9,7 @@ import type {
   RuntimeContext,
   RuntimeDescriptor,
 } from '../types.js';
-import {
-  placeholderValues,
-  renderTemplate,
-  hasEmptyPlaceholder,
-  validateDescriptorTokens,
-} from './factory.js';
+import { placeholderValues, renderTemplate, hasEmptyPlaceholder, validateDescriptorTokens } from './factory.js';
 
 export interface DirectApiRequest {
   url: string;
@@ -33,9 +28,7 @@ export function buildDirectApiRequest(
 
   const values = placeholderValues(id, ctx);
   const base = (ctx.resolved.provider.baseUrl ?? '').replace(/\/+$/, '');
-  const path = descriptor.request.path.startsWith('/')
-    ? descriptor.request.path
-    : `/${descriptor.request.path}`;
+  const path = descriptor.request.path.startsWith('/') ? descriptor.request.path : `/${descriptor.request.path}`;
   const headers: Record<string, string> = {};
 
   for (const [rawKey, rawValue] of Object.entries(descriptor.request.headers ?? {})) {
@@ -55,28 +48,22 @@ export function buildDirectApiRequest(
   };
 }
 
-export function directApiRuntimeFromDescriptor(
-  id: string,
-  descriptor: RuntimeDescriptor,
-): InProcessRuntime {
+export function directApiRuntimeFromDescriptor(id: string, descriptor: RuntimeDescriptor): InProcessRuntime {
   const parserName = descriptor.output?.parser ?? descriptor.request?.output?.parser ?? descriptor.parser;
   if (!parserName || parserName === 'none') {
     throw new ConfigError(`Runtime "${id}" is missing output.parser`);
   }
-  getResponseParser(parserName); // Validate the parser before a network request can spend the user's provider budget.
+  getResponseParser(parserName);
   validateDescriptorTokens(id, descriptor);
 
   return {
     id,
-
     async execute(ctx, opts): Promise<InProcessResult> {
       const req = buildDirectApiRequest(id, descriptor, ctx);
       const base = (ctx.resolved.provider.baseUrl ?? '').replace(/\/+$/, '') || req.url;
       const fetchImpl = opts.fetchImpl ?? fetch;
-
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), opts.timeoutMs);
-
       let resp: Response;
       try {
         resp = await fetchImpl(req.url, {
@@ -87,103 +74,127 @@ export function directApiRuntimeFromDescriptor(
         });
       } catch (e) {
         clearTimeout(timer);
-        const msg = String(e instanceof Error ? e.message : e);
-        if (e instanceof Error && e.name === 'AbortError') {
-          return {
-            status: 'failed',
-            summary: `could not reach ${base}: request timed out after ${Math.round(opts.timeoutMs / 1000)}s`,
-            stopReason: `${id}: request timed out after ${Math.round(opts.timeoutMs / 1000)}s (wall-clock budget)`,
-            errType: 'timeout',
-            failure: null,
-          };
-        }
-        const verdict = classifyFailure(msg);
-        const failure: InProcessFailure = verdict
-          ? failureFrom(verdict)
-          : { class: 'server', errType: 'server', reason: `could not reach ${base}: ${msg}` };
-        return {
-          status: 'failed',
-          summary: `could not reach ${base}: ${msg}`,
-          stopReason: `${id}: could not reach ${base} - ${msg}`,
-          errType: 'server',
-          failure,
-        };
+        return mapFetchError(id, base, e, opts.timeoutMs);
       }
-      // Keep the budget timer armed while reading a body that may stall after response headers arrive.
+      if (!resp.ok) return mapHttpErrorResponse(id, base, resp, timer);
+      return parseDirectApiResponse(id, base, parserName, resp, timer, opts.timeoutMs);
+    },
+  };
+}
 
-      if (!resp.ok) {
-        let bodyText = '';
-        try { bodyText = await resp.text(); } catch { bodyText = ''; }
-        clearTimeout(timer);
-        const failure = classifyHttp(resp.status, `HTTP ${resp.status}\n${bodyText}`);
-        if (failure) {
-          const ra = resp.headers?.get?.('retry-after');
-          if (ra && failure.retryAfterMs === undefined) {
-            const ms = parseRetryAfter(`retry-after: ${ra}`);
-            if (ms !== undefined) failure.retryAfterMs = ms;
-          }
-          return {
-            status: 'failed',
-            summary: `${base} rejected the request: ${failure.reason}`,
-            stopReason: `${id}: ${failure.reason}`,
-            errType: failure.errType,
-            failure,
-          };
-        }
-        const snippet = bodyText.trim();
-        return {
-          status: 'failed',
-          summary: `${base} returned HTTP ${resp.status}${snippet ? `: ${snippet}` : ''}`,
-          stopReason: `${id}: ${base} returned HTTP ${resp.status}`,
-          errType: 'server',
-          failure: null,
-        };
-      }
+function mapFetchError(id: string, base: string, e: unknown, timeoutMs: number): InProcessResult {
+  const msg = String(e instanceof Error ? e.message : e);
+  if (e instanceof Error && e.name === 'AbortError') {
+    const secs = Math.round(timeoutMs / 1000);
+    return {
+      status: 'failed',
+      summary: `could not reach ${base}: request timed out after ${secs}s`,
+      stopReason: `${id}: request timed out after ${secs}s (wall-clock budget)`,
+      errType: 'timeout',
+      failure: null,
+    };
+  }
+  const verdict = classifyFailure(msg);
+  const failure: InProcessFailure = verdict
+    ? failureFrom(verdict)
+    : { class: 'server', errType: 'server', reason: `could not reach ${base}: ${msg}` };
+  return {
+    status: 'failed',
+    summary: `could not reach ${base}: ${msg}`,
+    stopReason: `${id}: could not reach ${base} - ${msg}`,
+    errType: 'server',
+    failure,
+  };
+}
 
-      let json: unknown;
-      try {
-        json = await resp.json();
-        clearTimeout(timer);
-      } catch (e) {
-        clearTimeout(timer);
-        const msg = String(e instanceof Error ? e.message : e);
-        if (e instanceof Error && e.name === 'AbortError') {
-          return {
-            status: 'failed',
-            summary: `${base} stalled sending the response body: timed out after ${Math.round(opts.timeoutMs / 1000)}s`,
-            stopReason: `${id}: response body timed out after ${Math.round(opts.timeoutMs / 1000)}s (wall-clock budget)`,
-            errType: 'timeout',
-            failure: null,
-          };
-        }
-        return {
-          status: 'failed',
-          summary: `could not parse response from ${base}: ${msg}`,
-          stopReason: `${id}: response from ${base} was not valid JSON (${msg})`,
-          errType: 'server',
-          failure: null,
-        };
-      }
+async function mapHttpErrorResponse(
+  id: string,
+  base: string,
+  resp: Response,
+  timer: ReturnType<typeof setTimeout>,
+): Promise<InProcessResult> {
+  let bodyText = '';
+  try {
+    bodyText = await resp.text();
+  } catch {
+    bodyText = '';
+  }
+  clearTimeout(timer);
+  const failure = classifyHttp(resp.status, `HTTP ${resp.status}\n${bodyText}`);
+  if (failure) {
+    const ra = resp.headers?.get?.('retry-after');
+    if (ra && failure.retryAfterMs === undefined) {
+      const ms = parseRetryAfter(`retry-after: ${ra}`);
+      if (ms !== undefined) failure.retryAfterMs = ms;
+    }
+    return {
+      status: 'failed',
+      summary: `${base} rejected the request: ${failure.reason}`,
+      stopReason: `${id}: ${failure.reason}`,
+      errType: failure.errType,
+      failure,
+    };
+  }
+  const snippet = bodyText.trim();
+  return {
+    status: 'failed',
+    summary: `${base} returned HTTP ${resp.status}${snippet ? `: ${snippet}` : ''}`,
+    stopReason: `${id}: ${base} returned HTTP ${resp.status}`,
+    errType: 'server',
+    failure: null,
+  };
+}
 
-      const { summary, tokens } = parseResponseByName(parserName, json);
-      if (!summary) {
-        return {
-          status: 'failed',
-          summary: `${base} returned an empty reply (no parsed message content)`,
-          stopReason: `${id}: response had no message content`,
-          errType: 'server',
-          failure: null,
-        };
-      }
+async function parseDirectApiResponse(
+  id: string,
+  base: string,
+  parserName: string,
+  resp: Response,
+  timer: ReturnType<typeof setTimeout>,
+  timeoutMs: number,
+): Promise<InProcessResult> {
+  let json: unknown;
+  try {
+    json = await resp.json();
+    clearTimeout(timer);
+  } catch (e) {
+    clearTimeout(timer);
+    const msg = String(e instanceof Error ? e.message : e);
+    if (e instanceof Error && e.name === 'AbortError') {
+      const secs = Math.round(timeoutMs / 1000);
       return {
-        status: 'completed',
-        summary,
-        stopReason: `${id}: direct API call succeeded`,
-        errType: 'server',
-        ...(tokens ? { tokens } : {}),
+        status: 'failed',
+        summary: `${base} stalled sending the response body: timed out after ${secs}s`,
+        stopReason: `${id}: response body timed out after ${secs}s (wall-clock budget)`,
+        errType: 'timeout',
         failure: null,
       };
-    },
+    }
+    return {
+      status: 'failed',
+      summary: `could not parse response from ${base}: ${msg}`,
+      stopReason: `${id}: response from ${base} was not valid JSON (${msg})`,
+      errType: 'server',
+      failure: null,
+    };
+  }
+  const { summary, tokens } = parseResponseByName(parserName, json);
+  if (!summary) {
+    return {
+      status: 'failed',
+      summary: `${base} returned an empty reply (no parsed message content)`,
+      stopReason: `${id}: response had no message content`,
+      errType: 'server',
+      failure: null,
+    };
+  }
+  return {
+    status: 'completed',
+    summary,
+    stopReason: `${id}: direct API call succeeded`,
+    errType: 'server',
+    ...(tokens ? { tokens } : {}),
+    failure: null,
   };
 }
 

@@ -4,55 +4,53 @@ import type { ParserPreset } from './registry.js';
 
 const sessionEventSchema = z.object({ sessionID: z.string().min(1) });
 
+function parseOpencodeStderr(line: string): WorkerEvent {
+  const isNoise = line.includes('\uFFFD') || /^\s*$/.test(line) || line.includes('\x1b[');
+  return { ts: Date.now(), stream: 'stderr', kind: isNoise ? 'noise' : 'output', raw: line };
+}
+
+function parseOpencodeObject(obj: Record<string, unknown>, raw: string): WorkerEvent {
+  const type = obj['type'];
+  const part = (obj['part'] ?? null) as Record<string, unknown> | null;
+  const partType = part && typeof part['type'] === 'string' ? part['type'] : '';
+  if (type === 'error') return { ts: Date.now(), stream: 'stdout', kind: 'error', raw };
+  if (type === 'step_start' || partType === 'step-start') {
+    return { ts: Date.now(), stream: 'stdout', kind: 'turn', raw };
+  }
+  if (type === 'step_finish' || partType === 'step-finish') {
+    return { ts: Date.now(), stream: 'stdout', kind: 'usage', raw, tokens: tokensFromStepFinish(part) };
+  }
+  if (partType === 'text') {
+    const text = part && typeof part['text'] === 'string' ? part['text'] : undefined;
+    return { ts: Date.now(), stream: 'stdout', kind: 'output', raw, ...(text ? { text } : {}) };
+  }
+  return { ts: Date.now(), stream: 'stdout', kind: 'output', raw };
+}
+
 export const opencodeNdjsonParser: ParserPreset = {
   parseLine(line: string, stream: 'stdout' | 'stderr'): WorkerEvent {
-    const raw = line;
-
-    if (stream === 'stderr') {
-      const kind: WorkerEvent['kind'] =
-        raw.includes('�') || /^\s*$/.test(line) || line.includes('\x1b[')
-          ? 'noise'
-          : 'output';
-      return { ts: Date.now(), stream, kind, raw };
-    }
-
+    if (stream === 'stderr') return parseOpencodeStderr(line);
     let parsed: unknown;
     try {
       parsed = JSON.parse(line);
     } catch {
-      return { ts: Date.now(), stream, kind: 'output', raw };
+      return { ts: Date.now(), stream, kind: 'output', raw: line };
     }
     if (parsed === null || typeof parsed !== 'object') {
-      return { ts: Date.now(), stream, kind: 'output', raw };
+      return { ts: Date.now(), stream, kind: 'output', raw: line };
     }
-    const obj = parsed as Record<string, unknown>;
-    const type = obj['type'];
-    const part = (obj['part'] ?? null) as Record<string, unknown> | null;
-    const partType = part && typeof part['type'] === 'string' ? part['type'] : '';
-
-    if (type === 'error') {
-      return { ts: Date.now(), stream, kind: 'error', raw };
-    }
-
-    if (type === 'step_start' || partType === 'step-start') {
-      return { ts: Date.now(), stream, kind: 'turn', raw };
-    }
-    if (type === 'step_finish' || partType === 'step-finish') {
-      return { ts: Date.now(), stream, kind: 'usage', raw, tokens: tokensFromStepFinish(part) };
-    }
-    if (partType === 'text') {
-      const text = part && typeof part['text'] === 'string' ? part['text'] : undefined;
-      return { ts: Date.now(), stream, kind: 'output', raw, ...(text ? { text } : {}) };
-    }
-    return { ts: Date.now(), stream, kind: 'output', raw };
+    return parseOpencodeObject(parsed as Record<string, unknown>, line);
   },
 
   sessionId(events: WorkerEvent[]): string | undefined {
     for (const ev of events) {
       if (ev.stream !== 'stdout') continue;
       let parsed: unknown;
-      try { parsed = JSON.parse(ev.raw); }
-      catch { continue; }
+      try {
+        parsed = JSON.parse(ev.raw);
+      } catch {
+        continue;
+      }
       const session = sessionEventSchema.safeParse(parsed);
       if (session.success) return session.data.sessionID;
     }
@@ -122,27 +120,37 @@ function tokensFromStepFinish(part: Record<string, unknown> | null): TokenUsage 
   };
 }
 
+function formatToolPart(p: Record<string, unknown>): string {
+  const tool = typeof p['tool'] === 'string' ? p['tool'] : 'tool';
+  const state = (p['state'] ?? null) as Record<string, unknown> | null;
+  const status = state && typeof state['status'] === 'string' ? state['status'] : '';
+  const out = state && typeof state['output'] === 'string' ? state['output'] : '';
+  const statusPart = status ? ` (${status})` : '';
+  const outPart = out ? ` — ${out}` : '';
+  const msg = `worker emitted no final message; last action: ${tool}${statusPart}${outPart}`;
+  return msg.length > 500 ? msg.slice(0, 500) : msg;
+}
+
+function extractToolPartSummary(raw: string): string {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return '';
+  }
+  if (parsed === null || typeof parsed !== 'object') return '';
+  const part = (parsed as Record<string, unknown>)['part'];
+  if (part === null || typeof part !== 'object' || Array.isArray(part)) return '';
+  const p = part as Record<string, unknown>;
+  return p['type'] === 'tool' ? formatToolPart(p) : '';
+}
+
 function lastToolSummary(events: WorkerEvent[]): string {
   for (let i = events.length - 1; i >= 0; i--) {
     const ev = events[i]!;
     if (ev.stream !== 'stdout') continue;
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(ev.raw);
-    } catch {
-      continue;
-    }
-    if (parsed === null || typeof parsed !== 'object') continue;
-    const part = (parsed as Record<string, unknown>)['part'];
-    if (part === null || typeof part !== 'object' || Array.isArray(part)) continue;
-    const p = part as Record<string, unknown>;
-    if (p['type'] !== 'tool') continue;
-    const tool = typeof p['tool'] === 'string' ? p['tool'] : 'tool';
-    const state = (p['state'] ?? null) as Record<string, unknown> | null;
-    const status = state && typeof state['status'] === 'string' ? state['status'] : '';
-    const out = state && typeof state['output'] === 'string' ? state['output'] : '';
-    const msg = `worker emitted no final message; last action: ${tool}${status ? ` (${status})` : ''}${out ? ` — ${out}` : ''}`;
-    return msg.length > 500 ? msg.slice(0, 500) : msg;
+    const summary = extractToolPartSummary(ev.raw);
+    if (summary) return summary;
   }
   return '';
 }

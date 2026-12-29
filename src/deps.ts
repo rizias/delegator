@@ -49,6 +49,54 @@ async function copyFilesBounded(
   if (firstError !== undefined) throw firstError;
 }
 
+async function collectDependencyEntries(
+  source: string,
+  destination: string,
+  files: Array<{ from: string; to: string }>,
+  links: Array<{ source: string; dest: string }>,
+): Promise<void> {
+  await fs.promises.mkdir(destination);
+  for (const entry of await fs.promises.readdir(source, { withFileTypes: true })) {
+    const from = path.join(source, entry.name);
+    const to = path.join(destination, entry.name);
+    const stat = await fs.promises.lstat(from);
+    if (stat.isSymbolicLink()) links.push({ source: from, dest: to });
+    else if (stat.isDirectory()) await collectDependencyEntries(from, to, files, links);
+    else if (stat.isFile()) files.push({ from, to });
+    else throw new Error('unsupported dependency entry: ' + from);
+  }
+}
+
+function resolveCopiedSymlinkTarget(
+  link: { source: string; dest: string },
+  sourceRoot: string,
+  repoRoot: string,
+  worktree: string,
+  dest: string,
+  externalLinks: string[],
+): { newTarget: string; directory: boolean } {
+  const original = fs.readlinkSync(link.source);
+  let target = path.resolve(path.dirname(link.source), original);
+  if (process.platform === 'win32' && target.startsWith('\\\\?\\')) target = target.slice(4);
+  let newTarget: string;
+  if (contains(sourceRoot, target)) newTarget = path.join(dest, path.relative(sourceRoot, target));
+  else if (contains(repoRoot, target)) newTarget = path.resolve(worktree, path.relative(repoRoot, target));
+  else {
+    newTarget = original;
+    externalLinks.push(path.relative(dest, link.dest) + ' -> ' + target);
+  }
+  let directory = false;
+  try {
+    directory = fs.statSync(link.source).isDirectory();
+  } catch {}
+  if (process.platform === 'win32' && directory) {
+    newTarget = path.resolve(path.dirname(link.source), newTarget);
+  } else if (process.platform !== 'win32' && newTarget !== original && !path.isAbsolute(original)) {
+    newTarget = path.relative(path.dirname(link.dest), newTarget) || '.';
+  }
+  return { newTarget, directory };
+}
+
 async function copyNodeModulesInternal(
   repo: string,
   worktree: string,
@@ -58,47 +106,24 @@ async function copyNodeModulesInternal(
   const src = path.resolve(repo, 'node_modules');
   const dest = path.resolve(worktree, 'node_modules');
   const sourceStat = await lstatIfExists(src);
-  if (!sourceStat || await lstatIfExists(dest)) return { copied: false, externalLinks: [], fileCount: 0 };
+  if (!sourceStat || (await lstatIfExists(dest))) return { copied: false, externalLinks: [], fileCount: 0 };
   const sourceRoot = sourceStat.isSymbolicLink() ? fs.realpathSync(src) : src;
   const externalLinks: string[] = [];
   const files: Array<{ from: string; to: string }> = [];
   const links: Array<{ source: string; dest: string }> = [];
-
-  const walk = async (source: string, destination: string): Promise<void> => {
-    await fs.promises.mkdir(destination);
-    for (const entry of await fs.promises.readdir(source, { withFileTypes: true })) {
-      const from = path.join(source, entry.name);
-      const to = path.join(destination, entry.name);
-      const stat = await fs.promises.lstat(from);
-      if (stat.isSymbolicLink()) links.push({ source: from, dest: to });
-      else if (stat.isDirectory()) await walk(from, to);
-      else if (stat.isFile()) files.push({ from, to });
-      else throw new Error('unsupported dependency entry: ' + from);
-    }
-  };
-
-  await walk(sourceRoot, dest);
+  await collectDependencyEntries(sourceRoot, dest, files, links);
   await copyFilesBounded(files, options?.concurrency ?? DEFAULT_COPY_CONCURRENCY);
-
   for (const link of links) {
-    const original = fs.readlinkSync(link.source);
-    let target = path.resolve(path.dirname(link.source), original);
-    if (process.platform === 'win32' && target.startsWith('\\\\?\\')) target = target.slice(4);
-    let newTarget: string;
-    if (contains(sourceRoot, target)) newTarget = path.join(dest, path.relative(sourceRoot, target));
-    else if (contains(repoRoot, target)) newTarget = path.resolve(worktree, path.relative(repoRoot, target));
-    else {
-      newTarget = original;
-      externalLinks.push(path.relative(dest, link.dest) + ' -> ' + target);
-    }
-    let directory = false;
-    try { directory = fs.statSync(link.source).isDirectory(); } catch {}
-    if (process.platform === 'win32' && directory) {
-      newTarget = path.resolve(path.dirname(link.source), newTarget);
-    } else if (process.platform !== 'win32' && newTarget !== original && !path.isAbsolute(original)) {
-      newTarget = path.relative(path.dirname(link.dest), newTarget) || '.';
-    }
-    await fs.promises.symlink(newTarget, link.dest, directory ? process.platform === 'win32' ? 'junction' : 'dir' : 'file');
+    const { newTarget, directory } = resolveCopiedSymlinkTarget(
+      link,
+      sourceRoot,
+      repoRoot,
+      worktree,
+      dest,
+      externalLinks,
+    );
+    const kind = directory ? (process.platform === 'win32' ? 'junction' : 'dir') : 'file';
+    await fs.promises.symlink(newTarget, link.dest, kind);
   }
   await fs.promises.writeFile(path.resolve(worktree, '..', 'deps-copied'), '');
   return { copied: true, externalLinks, fileCount: files.length };

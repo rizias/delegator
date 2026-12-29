@@ -1,4 +1,3 @@
-
 import type { DelegatorConfig } from './types.js';
 import type { FailureClass } from './classify.js';
 import { mutateState, readState, type BreakerEntry, type DelegatorState } from './state.js';
@@ -31,7 +30,6 @@ export function recordWorkerOutcome(
   mutateState((s) => {
     const map = (s.breaker ??= {});
     if (outcome.kind === 'success') {
-      // Keep the last failure reason visible for one discovery cycle after recovery.
       map[workerId] = { state: 'closed', failures: 0 };
       return;
     }
@@ -51,13 +49,34 @@ export function recordWorkerOutcome(
     if (openImmediately || quotaWindow || failures >= threshold) {
       entry.state = 'open';
       entry.openedAt = now;
-      // A longer default cooldown would retain stale failure advice beyond the provider's recovery estimate.
       const fromProvider = outcome.retryAfterMs !== undefined && outcome.retryAfterMs > 0;
       entry.cooldownMs = fromProvider ? outcome.retryAfterMs! : cooldownMs;
       entry.cooldownFromProvider = fromProvider;
     }
     map[workerId] = entry;
   });
+}
+
+function openBreakerView(entry: BreakerEntry, cfg: DelegatorConfig, now: number): BreakerView {
+  const cd = entry.cooldownMs ?? breakerCfg(cfg).cooldownMs;
+  const elapsed = now - (entry.openedAt ?? now);
+  if (elapsed >= cd) {
+    return {
+      status: 'degraded',
+      state: 'half-open',
+      reason: `circuit half-open: probing after cooldown (last: ${entry.lastErrType ?? 'failure'})`,
+    };
+  }
+  const remainingSec = Math.ceil((cd - elapsed) / 1000);
+  const recovery = entry.cooldownFromProvider
+    ? `the provider suggested about ${remainingSec}s before it recovers`
+    : `estimated recovery in ${remainingSec}s`;
+  return {
+    status: 'degraded',
+    state: 'open',
+    reason: `${entry.failures} recent failure(s) (${entry.lastErrType ?? 'provider error'}); ${recovery}`,
+    retryHintMs: cd - elapsed,
+  };
 }
 
 export function workerBreakerView(
@@ -70,34 +89,10 @@ export function workerBreakerView(
   if (!entry || (entry.state === 'closed' && entry.failures === 0)) {
     return { status: 'available', state: 'closed' };
   }
-
-  if (entry.state === 'open') {
-    const cd = entry.cooldownMs ?? breakerCfg(cfg).cooldownMs;
-    const elapsed = now - (entry.openedAt ?? now);
-    if (elapsed >= cd) {
-      return {
-        status: 'degraded',
-        state: 'half-open',
-        reason: `circuit half-open: probing after cooldown (last: ${entry.lastErrType ?? 'failure'})`,
-      };
-    }
-    // Failure history is advice; an operator may already have repaired the provider.
-    const remainingSec = Math.ceil((cd - elapsed) / 1000);
-    const recovery = entry.cooldownFromProvider
-      ? `the provider suggested about ${remainingSec}s before it recovers`
-      : `estimated recovery in ${remainingSec}s`;
-    return {
-      status: 'degraded',
-      state: 'open',
-      reason: `${entry.failures} recent failure(s) (${entry.lastErrType ?? 'provider error'}); ${recovery}`,
-      retryHintMs: cd - elapsed,
-    };
-  }
-
+  if (entry.state === 'open') return openBreakerView(entry, cfg, now);
   if (entry.state === 'half-open') {
     return { status: 'degraded', state: 'half-open', reason: 'circuit half-open: probe in flight' };
   }
-
   return {
     status: 'degraded',
     state: 'closed',

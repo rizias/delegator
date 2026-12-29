@@ -74,10 +74,12 @@ export const piNdjsonParser: ParserPreset = {
 
 function assistantRole(obj: Record<string, unknown>): boolean {
   const message = obj.message;
-  return message !== null &&
+  return (
+    message !== null &&
     typeof message === 'object' &&
     !Array.isArray(message) &&
-    (message as Record<string, unknown>).role === 'assistant';
+    (message as Record<string, unknown>).role === 'assistant'
+  );
 }
 
 function assistantText(obj: Record<string, unknown>): string {
@@ -86,21 +88,24 @@ function assistantText(obj: Record<string, unknown>): string {
   const content = (message as Record<string, unknown>).content;
   if (!Array.isArray(content)) return '';
   return content
-    .filter((part): part is { type: string; text: string } =>
-      part !== null &&
-      typeof part === 'object' &&
-      !Array.isArray(part) &&
-      (part as Record<string, unknown>).type === 'text' &&
-      typeof (part as Record<string, unknown>).text === 'string')
+    .filter(
+      (part): part is { type: string; text: string } =>
+        part !== null &&
+        typeof part === 'object' &&
+        !Array.isArray(part) &&
+        (part as Record<string, unknown>).type === 'text' &&
+        typeof (part as Record<string, unknown>).text === 'string',
+    )
     .map((part) => part.text)
     .join('');
 }
 
 function usageFromObject(obj: Record<string, unknown>): TokenUsage | undefined {
   const message = obj.message;
-  const messageUsage = message !== null && typeof message === 'object' && !Array.isArray(message)
-    ? (message as Record<string, unknown>).usage
-    : undefined;
+  const messageUsage =
+    message !== null && typeof message === 'object' && !Array.isArray(message)
+      ? (message as Record<string, unknown>).usage
+      : undefined;
   const usage = messageUsage ?? obj.usage;
   if (usage === null || typeof usage !== 'object' || Array.isArray(usage)) return undefined;
   const u = usage as Record<string, unknown>;

@@ -11,7 +11,11 @@ const POLL_MS = 500;
 function windowsDescendants(root: number): number[] {
   const listing = spawnSync(
     'powershell',
-    ['-NoProfile', '-Command', 'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId)" }'],
+    [
+      '-NoProfile',
+      '-Command',
+      'Get-CimInstance Win32_Process | ' + 'ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId)" }',
+    ],
     { encoding: 'utf8', windowsHide: true },
   );
   const children = new Map<number, number[]>();
@@ -52,11 +56,12 @@ function killOrphanedTree(workerPid: number): number[] {
 }
 
 export function startGuardian(ownerPid: number, workerPid: number, runDir: string): void {
-  const child = spawn(
-    process.execPath,
-    [fileURLToPath(import.meta.url), String(ownerPid), String(workerPid), runDir],
-    { cwd: os.tmpdir(), detached: true, stdio: 'ignore', windowsHide: true },
-  );
+  const child = spawn(process.execPath, [fileURLToPath(import.meta.url), String(ownerPid), String(workerPid), runDir], {
+    cwd: os.tmpdir(),
+    detached: true,
+    stdio: 'ignore',
+    windowsHide: true,
+  });
   child.unref();
 }
 

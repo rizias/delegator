@@ -1,5 +1,3 @@
-// One exhausted key does not imply that other keys in the same provider pool are unusable.
-
 import crypto from 'node:crypto';
 import { mutateState, type DelegatorState } from './state.js';
 
@@ -7,7 +5,6 @@ export function hashKey(key: string): string {
   return crypto.createHash('sha256').update(key).digest('hex');
 }
 
-// Overlapping failures must not shorten an existing key cooldown.
 export function parkKey(providerId: string, key: string, untilMs: number, reason?: string): void {
   const hash = hashKey(key);
   mutateState((s) => {
@@ -23,11 +20,7 @@ export function parkKey(providerId: string, key: string, untilMs: number, reason
   });
 }
 
-export function activeParkedHashes(
-  state: DelegatorState,
-  providerId: string,
-  now: number,
-): Set<string> {
+export function activeParkedHashes(state: DelegatorState, providerId: string, now: number): Set<string> {
   const map = state.keyCooldown;
   const list = map?.[providerId];
   if (!map || !list) return new Set();

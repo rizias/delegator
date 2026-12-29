@@ -7,14 +7,11 @@ import type { VerifySpec, VerifyCommand, VerificationResult, CmdResult } from '.
 
 const PREVIEW_CHARS = 2000;
 
-// A skipped check without a reason is indistinguishable from omitted verification.
 export function skippedBecause(reason: string): CmdResult {
   return { status: 'skipped', outputTail: reason };
 }
 
-function resolveCommand(
-  spec: string | VerifyCommand | undefined,
-): string | undefined {
+function resolveCommand(spec: string | VerifyCommand | undefined): string | undefined {
   if (spec === undefined) return undefined;
   if (typeof spec === 'string') return spec;
   if (os.platform() === 'win32') {
@@ -30,13 +27,7 @@ function shellInvocation(cmd: string, shell?: string): { file: string; args: str
   return { file: sh, args: usePosix ? ['-c', cmd] : ['-NoProfile', '-Command', cmd] };
 }
 
-function runCmd(
-  cmd: string,
-  wt: string,
-  timeoutMs: number,
-  logFile: string,
-  shell?: string,
-): CmdResult {
+function runCmd(cmd: string, wt: string, timeoutMs: number, logFile: string, shell?: string): CmdResult {
   const start = Date.now();
   const { file, args } = shellInvocation(cmd, shell);
   const fd = fs.openSync(logFile, 'w');
@@ -60,11 +51,7 @@ function runCmd(
   };
 }
 
-export function runVerification(
-  spec: VerifySpec | undefined,
-  wt: string,
-  logDir: string,
-): VerificationResult {
+export function runVerification(spec: VerifySpec | undefined, wt: string, logDir: string): VerificationResult {
   const timeoutMs = spec?.timeoutMs ?? 300_000;
   const noConfig = skippedBecause(
     'no verify.* commands configured — add build/test/lint to .delegator.yaml to verify patches',
