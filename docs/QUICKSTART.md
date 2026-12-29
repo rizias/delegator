@@ -31,22 +31,22 @@ to receive future defaults without keeping full local copies.
 
 ## 3. Add a worker
 
-A *worker* is a `provider/model`. Each provider declares a `protocol` and an `auth` mode; together
+A _worker_ is a `provider/model`. Each provider declares a `protocol` and an `auth` mode; together
 they fix the **runtime** (the launcher) and how it logs in:
 
-| `protocol` | `auth` | runtime | typical providers |
-| --- | --- | --- | --- |
-| `anthropic` | `subscription` | `claude` | native Claude Code |
-| `anthropic` | `api-key` | `claude` | z.ai/GLM, MiMo |
-| `openai` | `api-key` | `api` | OpenAI, DeepSeek, NVIDIA, local |
-| `openai` | `subscription` | `codex` | Codex — pin `defaultRuntime: codex` |
-| `opencode` | `subscription` | `opencode` | OpenCode |
+| `protocol`  | `auth`         | runtime    | typical providers                   |
+| ----------- | -------------- | ---------- | ----------------------------------- |
+| `anthropic` | `subscription` | `claude`   | native Claude Code                  |
+| `anthropic` | `api-key`      | `claude`   | z.ai/GLM, MiMo                      |
+| `openai`    | `api-key`      | `api`      | OpenAI, DeepSeek, NVIDIA, local     |
+| `openai`    | `subscription` | `codex`    | Codex — pin `defaultRuntime: codex` |
+| `opencode`  | `subscription` | `opencode` | OpenCode                            |
 
 The **`claude`** runtime appears twice on purpose: the same `claude` CLI runs native Claude on your
 subscription **and** z.ai/GLM with an API key — that is exactly how Claude Code talks to z.ai.
 
-> Runtimes are inferred automatically, except when one `protocol` is served by more than one: `openai`
-> is shared by the `codex` CLI and the direct `api` runtime, so a Codex worker must add
+> Runtimes are inferred automatically, except when `protocol` + `auth` matches more than one:
+> `openai` + `subscription` is shared by the `codex` and `pi` runtimes, so a Codex worker must add
 > `defaultRuntime: codex`.
 >
 > **Codex speaks only the OpenAI Responses API.** A Chat-Completions-only provider (z.ai/GLM, MiMo
@@ -62,7 +62,7 @@ providers:
     protocol: openai
     auth: subscription
     defaultRuntime: codex
-    models: { gpt-6.1-sol: {} }
+    models: { gpt-6.2-sol: {} }
 ```
 
 **API-key worker** — declare it and put the key in `secrets.yaml`:
@@ -71,15 +71,15 @@ providers:
 # ~/.delegator/providers.yaml
 providers:
   zai:
-    protocol: anthropic        # + auth: api-key → the claude runtime
+    protocol: anthropic # + auth: api-key → the claude runtime
     auth: api-key
-    baseUrl: https://api.z.ai/api/anthropic   # exact URLs in examples/providers.example.yaml
-    models: { glm-5.2: {} }
+    baseUrl: https://api.z.ai/api/anthropic # exact URLs in examples/providers.example.yaml
+    models: { glm-5.3: {} }
 ```
 
 ```yaml
 # ~/.delegator/secrets.yaml   — NEVER commit this; agents never read it
-zai: "your-real-key"
+zai: 'your-real-key'
 ```
 
 A fuller, annotated recipe lives in [examples/providers.example.yaml](../examples/providers.example.yaml).
@@ -97,23 +97,23 @@ A CLI login is confirmed only by an actual worker run.
 
 ## 5. Your first run
 
-A *handle* picks **which runtime, provider, and model** runs the task: `[runtime/]provider/model`.
+A _handle_ picks **which runtime, provider, and model** runs the task: `[runtime/]provider/model`.
 The **runtime** is the launcher — a CLI (`claude`, `codex`, `opencode`) or a direct HTTP call (`api`).
 The **provider** carries the credentials: an API key in `secrets.yaml`, or a CLI's own login for a
 subscription. **The key belongs to the provider, not the runtime.**
 
-- `zai/glm-5.2` → the **claude** runtime, hitting z.ai's anthropic-compatible endpoint with your zai key.
-- `openai-codex/gpt-6.1-sol` → the **codex** CLI on your ChatGPT plan (its own login, no key).
+- `zai/glm-5.3` → the **claude** runtime, hitting z.ai's anthropic-compatible endpoint with your zai key.
+- `openai-codex/gpt-6.2-sol` → the **codex** CLI on your ChatGPT plan (its own login, no key).
 
 Because the key is per-provider, one upstream service can be wired through **several** runtimes — e.g.
 z.ai also exposes an OpenAI-compatible endpoint, so you can add a second provider that reuses the same key:
 
 ```yaml
 providers:
-  zai:                          # → claude runtime (z.ai's anthropic endpoint)
+  zai: # → claude runtime (z.ai's anthropic endpoint)
     protocol: anthropic
     auth: api-key
-  zai-openai:                   # → api runtime (a direct OpenAI-Chat HTTP POST — no CLI)
+  zai-openai: # → api runtime (a direct OpenAI-Chat HTTP POST — no CLI)
     protocol: openai
     auth: api-key
 ```
@@ -122,11 +122,11 @@ Give a task, a time budget (`--budget`, the only limit you set), and a reasoning
 (`--effort`, model-specific — `low | medium | high | …`; see the model/runtime config for supported levels):
 
 ```bash
-dlg run -w zai/glm-5.2 --task "Add a --version flag to src/cli.ts" --budget 10m --effort medium
+dlg run -w zai/glm-5.3 --task "Add a --version flag to src/cli.ts" --budget 10m --effort medium
 # …or from a brief file:
-dlg run -w openai-codex/gpt-6.1-sol -f brief.md --budget 15m --effort high
+dlg run -w openai-codex/gpt-6.2-sol -f brief.md --budget 15m --effort high
 # …or review your UNCOMMITTED working tree instead of HEAD (review-only, no patch):
-dlg run -w openai-codex/gpt-6.1-sol --dirty -f brief.md
+dlg run -w openai-codex/gpt-6.2-sol --dirty -f brief.md
 ```
 
 For a CLI/agentic worker, Delegator isolates the work in a fresh git worktree, runs it bounded, verifies
@@ -150,11 +150,11 @@ For another task in the same saved worker session:
 dlg continue <runId> --task "Add the missing validation" --budget 10m
 ```
 
-The command returns a child run id; inspect and apply that result. Codex, grok, claude, and opencode
-support this in Git worktrees. Pi, direct-api, no-git, and dirty snapshots return
-`continue-unsupported`. Custom runtimes need a session descriptor. `continue-locked` means the
-chain is active or another continuation owns its slot. Undo applied descendants before their
-parent; the error names them. Unapplied descendants do not block undo.
+The command returns a child run id; inspect and apply that result. Packaged codex, grok, claude,
+and opencode support continuation in Git worktrees and `--dirty` review snapshots. Pi, direct-api,
+and no-git runs return `continue-unsupported`. Custom runtimes need a session descriptor.
+`continue-locked` means the chain is active or another continuation owns its slot. Undo applied
+descendants before their parent; the error names them. Unapplied descendants do not block undo.
 See [Usage](USAGE.md#continue-a-worker-session) for session requirements and errors.
 
 ## Ask several models at once (council)
@@ -163,7 +163,7 @@ For an open-ended question with no single right answer — a design decision, a 
 few DIFFERENT models in parallel and let them cross-check:
 
 ```bash
-dlg council -w openai-codex/gpt-6.1-sol,zai/glm-5.2,opencode/opencode/big-pickle -m "Which retry strategy fits an unattended CLI?" --budget 10m
+dlg council -w openai-codex/gpt-6.2-sol,zai/glm-5.3,opencode/opencode/big-pickle -m "Which retry strategy fits an unattended CLI?" --budget 10m
 ```
 
 You get every model's full answer plus a synthesis `bundle` to combine them yourself (a headless caller
@@ -173,7 +173,7 @@ writing. See [USAGE.md](USAGE.md) for the full envelope.
 ## Let a host agent delegate (or drive `dlg` yourself)
 
 Everything above you can run by hand in a terminal. To let a host **agent** (Claude Code, Codex)
-*decide to delegate on its own*, install its skill — it teaches the agent when and how to
+_decide to delegate on its own_, install its skill — it teaches the agent when and how to
 call `dlg`, with nothing added to your project:
 
 ```bash

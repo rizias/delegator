@@ -1,3 +1,5 @@
+import type { ClockPort, FsPort, SpawnSpec, VerificationResult } from './ports.js';
+export type { SpawnSpec, CmdStatus, CmdResult, VerificationResult } from './ports.js';
 import type { z } from 'zod';
 import type {
   BudgetSpecSchema,
@@ -227,47 +229,34 @@ export interface CouncilEnvelope {
   warnings: string[];
 }
 
-export type CmdStatus = 'passed' | 'failed' | 'skipped';
-
-export interface CmdResult {
-  status: CmdStatus;
-  exitCode?: number;
-  outputTail?: string;
-  outputFile?: string;
-  durationMs?: number;
-}
-
-export interface VerificationResult {
-  build: CmdResult;
-  test: CmdResult;
-  lint: CmdResult;
-}
+export const ERROR_TYPES = [
+  'unconfigured',
+  'auth',
+  'rate-limit',
+  'server',
+  'cli-missing',
+  'worker-crash',
+  'timeout',
+  'no-progress',
+  'manual-kill',
+  'verification-failed',
+  'patch-conflict',
+  'brief-invalid',
+  'continue-worktree-gone',
+  'continue-no-session',
+  'continue-unsupported',
+  'continue-session-not-found',
+  'continue-worker-unavailable',
+  'continue-locked',
+  'continue-not-chain-head',
+  'apply-chain-conflict',
+  'isolation-unverified',
+  'judge-tampered',
+  'internal',
+] as const;
 
 export interface ErrorEntry {
-  type:
-    | 'unconfigured'
-    | 'auth'
-    | 'rate-limit'
-    | 'server'
-    | 'cli-missing'
-    | 'worker-crash'
-    | 'timeout'
-    | 'no-progress'
-    | 'manual-kill'
-    | 'verification-failed'
-    | 'patch-conflict'
-    | 'brief-invalid'
-    | 'continue-worktree-gone'
-    | 'continue-no-session'
-    | 'continue-unsupported'
-    | 'continue-session-not-found'
-    | 'continue-worker-unavailable'
-    | 'continue-locked'
-    | 'continue-not-chain-head'
-    | 'apply-chain-conflict'
-    | 'isolation-unverified'
-    | 'judge-tampered'
-    | 'internal';
+  type: (typeof ERROR_TYPES)[number];
   message: string;
   detail?: string;
 }
@@ -325,18 +314,11 @@ export interface Envelope {
   attempts?: AttemptRecord[];
 }
 
-export interface SpawnSpec {
-  session?: RunMeta['session'];
-  command: string;
-  args: string[];
-  env: Record<string, string>;
-  cwd: string;
-  stdinData?: string;
-  preserveEnv?: string[];
-  clearEnv?: string[];
-}
-
 export interface RuntimeContext {
+  fs?: FsPort;
+  env?: NodeJS.ProcessEnv;
+  clock?: ClockPort;
+  fetchImpl?: typeof fetch;
   session?: NonNullable<RunMeta['session']> & { mode: 'new' | 'resume' };
   brief: string;
   worktree: string;
@@ -387,7 +369,10 @@ export interface InProcessResult {
 
 export interface InProcessRuntime {
   id: RuntimeId;
-  execute(ctx: RuntimeContext, opts: { timeoutMs: number; fetchImpl?: typeof fetch }): Promise<InProcessResult>;
+  execute(
+    ctx: RuntimeContext,
+    opts: { timeoutMs: number; fetchImpl?: typeof fetch; clock?: ClockPort },
+  ): Promise<InProcessResult>;
 }
 
 export type AnyRuntime = WorkerRuntimeAdapter | InProcessRuntime;

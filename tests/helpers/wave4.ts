@@ -1,40 +1,26 @@
-import fs from 'node:fs';
 import { defaultFs, type FsPort, type RuntimePorts } from '../../src/ports.ts';
-import { createFaultFs, createFsError, createRuntimePorts } from './ports.ts';
+import { createFaultFs, createFsError } from './ports.ts';
 
-export function countJsonlLines(filePath: string): number {
-  if (!fs.existsSync(filePath)) return 0;
-  return fs
-    .readFileSync(filePath, 'utf8')
-    .trim()
-    .split('\n')
-    .filter((line) => line.length > 0).length;
-}
-
-export function createLockedRenameFs(lockedSource: string): FsPort {
-  return createFaultFs({
-    renameSync: (src, dst) => {
-      if (String(src) === lockedSource) {
-        throw createFsError('EBUSY', 'EBUSY: resource busy or locked');
-      }
-      defaultFs.renameSync(src, dst);
+export function createLockedRenameFs(lockedSource: string, fs: FsPort): FsPort {
+  return {
+    ...fs,
+    renameSync(src, dst) {
+      if (String(src) === lockedSource) throw createFsError('EBUSY', 'EBUSY: resource busy or locked');
+      fs.renameSync(src, dst);
     },
-  });
-}
-
-export function createLockedRenamePorts(lockedSource: string): RuntimePorts {
-  return createRuntimePorts({ fs: createLockedRenameFs(lockedSource) });
+  };
 }
 
 export function setPresentCheckoutTtl(
-  store: { readMeta: (id: string) => { checkout?: { kind: string } }; updateMeta: (id: string, p: object) => void },
+  store: Pick<typeof import('../../src/runstore.ts'), 'readMeta' | 'updateMeta'>,
+  ports: RuntimePorts,
   rootId: string,
   retention: 'keep-unfinished' | 'on-finish' | 'keep',
   continueTtlMs: number,
 ): void {
-  const checkout = store.readMeta(rootId).checkout;
+  const checkout = store.readMeta(rootId, ports).checkout;
   if (checkout?.kind === 'present') {
-    store.updateMeta(rootId, { checkout: { ...checkout, retention, continueTtlMs } });
+    store.updateMeta(rootId, { checkout: { ...checkout, retention, continueTtlMs } }, ports);
   }
 }
 

@@ -1,12 +1,6 @@
-import {
-  applyPatch,
-  applyWorkspacePatch,
-  removeWorktree,
-  reverseApplyPatch,
-  reverseApplyWorkspacePatch,
-} from './worktree.js';
 import { pidAlive, tryAcquireSlot } from './semaphore.js';
-import { getRuntimePorts, type RuntimePorts } from './ports.js';
+import { getRuntimePorts } from './default-ports.js';
+import { type RuntimePorts } from './ports.js';
 import * as store from './runstore.js';
 import type { DelegatorConfig, Envelope, ErrorEntry, RunMeta } from './types.js';
 
@@ -61,9 +55,38 @@ export interface PendingOpInfo {
   patchFile?: string;
 }
 
+export class ChainEnvelopeError extends Error {}
+
+export function readChainEnvelope(member: RunMeta, ports: RuntimePorts): Envelope | null {
+  const res = store.readEnvelopeStrict(member.id, ports);
+  switch (res.kind) {
+    case 'ok':
+      return res.envelope;
+    case 'missing':
+      if (member.state !== 'done') return null;
+      throw new ChainEnvelopeError(`missing envelope for completed run ${member.id}`);
+    case 'corrupt':
+      throw new ChainEnvelopeError(`unreadable envelope for run ${res.runId}: ${res.reason}`);
+    default: {
+      const _exhaustive: never = res;
+      throw new Error(`unexpected envelope result: ${String(_exhaustive)}`);
+    }
+  }
+}
+
+export function readChainReceipts(chain: RunMeta[], ports: RuntimePorts) {
+  return new Map(chain.map((member) => [member.id, readChainEnvelope(member, ports)]));
+}
+
+export function appliedChainMembers(chain: RunMeta[], currentId: string, ports: RuntimePorts): RunMeta[] {
+  const receipts = readChainReceipts(chain, ports);
+  return chain.filter((member) => member.id !== currentId && receipts.get(member.id)?.changes.applied);
+}
+
 export function findPendingOpInChain(chain: RunMeta[], ports: RuntimePorts = getRuntimePorts()): PendingOpInfo | null {
+  const receipts = readChainReceipts(chain, ports);
   for (const member of chain) {
-    const env = store.readEnvelope(member.id, ports);
+    const env = receipts.get(member.id);
     if (!env) continue;
     const state = readPatchApplyState(env.changes);
     switch (state.kind) {
@@ -96,7 +119,9 @@ export function assertChainIdleAndConsistent(
   rootId: string,
   ports: RuntimePorts = getRuntimePorts(),
 ): void {
-  const active = chain.find((m) => m.state !== 'done' && (m.ownerPid === undefined || pidAlive(m.ownerPid)));
+  const active = chain.find(
+    (m) => m.state !== 'done' && (m.ownerPid === undefined || pidAlive(m.ownerPid, ports.proc, ports.pid)),
+  );
   if (active) {
     throw new ContinueError('continue-locked', `chain ${rootId} has an active run (${active.id})`);
   }
@@ -110,9 +135,10 @@ export function isContiguousAppliedPrefix(
   parentRunId: string | undefined,
   ports: RuntimePorts = getRuntimePorts(),
 ): boolean {
+  const receipts = readChainReceipts(chain, ports);
   if (!parentRunId || applied.length === 0) return false;
   if (applied[applied.length - 1]!.id !== parentRunId) return false;
-  if (store.readEnvelope(applied[0]!.id, ports)?.changes.appliedPatchKind === 'incremental') return false;
+  if (receipts.get(applied[0]!.id)?.changes.appliedPatchKind === 'incremental') return false;
   const appliedIds = new Set(applied.map((m) => m.id));
   const byId = new Map(chain.map((m) => [m.id, m]));
   let cur: string | undefined = parentRunId;
@@ -133,7 +159,7 @@ export function selectChainPatch(
   ports: RuntimePorts = getRuntimePorts(),
 ): { file: string; kind: PatchKind } {
   const chain = store.runChain(meta.id, ports);
-  const applied = chain.filter((m) => m.id !== meta.id && store.readEnvelope(m.id, ports)?.changes.applied);
+  const applied = appliedChainMembers(chain, meta.id, ports);
   if (applied.length > 0) {
     if (!isContiguousAppliedPrefix(chain, applied, meta.parentRunId, ports)) {
       const order = formatReverseUndoOrder(applied.map((m) => m.id));
@@ -162,8 +188,8 @@ function applyPatchFileWithPendingOp(
   store.writeEnvelope(id, env, ports);
   try {
     if (ports.fs.readFileSync(chosen.file, 'utf8').trim()) {
-      if (meta.baseCommit === 'no-git') applyWorkspacePatch(meta.request.cwd, chosen.file);
-      else applyPatch(meta.request.cwd, chosen.file);
+      if (meta.baseCommit === 'no-git') ports.workspace.applyWorkspacePatch(meta.request.cwd, chosen.file);
+      else ports.workspace.applyPatch(meta.request.cwd, chosen.file);
     }
   } catch (e) {
     delete env.changes.pendingOp;
@@ -184,7 +210,7 @@ function reclaimWorktreeAfterApply(
   ports: RuntimePorts,
 ): void {
   if (!meta.worktree || meta.baseCommit === 'no-git' || store.keepContinuationWorktree(meta, config, ports)) return;
-  removeWorktree(meta.request.cwd, meta.worktree);
+  ports.workspace.removeWorktree(meta.request.cwd, meta.worktree);
   store.removeSessionConfig(meta, ports);
   try {
     store.updateMeta(
@@ -202,17 +228,22 @@ function reclaimWorktreeAfterApply(
     );
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    console.error(`warning: failed to update checkout state for ${rootId} after apply (${msg})`);
+    (ports.warn ?? console.error)(`warning: failed to update checkout state for ${rootId} after apply (${msg})`);
   }
 }
 
 export function applyRun(id: string, config?: DelegatorConfig, ports: RuntimePorts = getRuntimePorts()): Envelope {
   const meta = store.readMeta(id, ports);
   const rootId = meta.rootRunId ?? meta.id;
-  const slot = tryAcquireSlot(store.chainLockScope(store.currentProjectKey(), rootId), {
-    limit: 1,
-    runId: `apply-${id}`,
-  });
+  readChainReceipts(store.runChain(id, ports), ports);
+  const slot = tryAcquireSlot(
+    store.chainLockScope(store.currentProjectKey(ports), rootId),
+    {
+      limit: 1,
+      runId: `apply-${id}`,
+    },
+    ports,
+  );
   if (!slot) {
     throw new ContinueError(
       'continue-locked',
@@ -222,7 +253,7 @@ export function applyRun(id: string, config?: DelegatorConfig, ports: RuntimePor
   let env: Envelope;
   try {
     assertChainIdleAndConsistent(store.runChain(id, ports), rootId, ports);
-    const loaded = store.readEnvelope(id, ports);
+    const loaded = readChainEnvelope(meta, ports);
     if (!loaded) throw new Error('run ' + id + ' has no envelope yet');
     env = loaded;
     const chosen = selectChainPatch(meta, env.changes.patchFile, env.changes.incrementalPatchFile, ports);
@@ -241,12 +272,13 @@ export function findAppliedDescendants(
   id: string,
   ports: RuntimePorts = getRuntimePorts(),
 ): string[] {
+  const receipts = readChainReceipts(chain, ports);
   const descendantIds = new Set([id]);
   const appliedDescendants: string[] = [];
   for (const member of chain) {
     if (!member.parentRunId || !descendantIds.has(member.parentRunId)) continue;
     descendantIds.add(member.id);
-    if (store.readEnvelope(member.id, ports)?.changes.applied) appliedDescendants.push(member.id);
+    if (receipts.get(member.id)?.changes.applied) appliedDescendants.push(member.id);
   }
   return appliedDescendants;
 }
@@ -270,8 +302,8 @@ function reversePatchFileWithPendingOp(
   env.changes.pendingOp = 'undoing';
   store.writeEnvelope(id, env, ports);
   try {
-    if (meta.baseCommit === 'no-git') reverseApplyWorkspacePatch(meta.request.cwd, patchFile);
-    else reverseApplyPatch(meta.request.cwd, patchFile);
+    if (meta.baseCommit === 'no-git') ports.workspace.reverseApplyWorkspacePatch(meta.request.cwd, patchFile);
+    else ports.workspace.reverseApplyPatch(meta.request.cwd, patchFile);
   } catch (e) {
     delete env.changes.pendingOp;
     store.writeEnvelope(id, env, ports);
@@ -291,10 +323,15 @@ function reversePatchFileWithPendingOp(
 export function undoRun(id: string, ports: RuntimePorts = getRuntimePorts()): Envelope {
   const meta = store.readMeta(id, ports);
   const rootId = meta.rootRunId ?? meta.id;
-  const slot = tryAcquireSlot(store.chainLockScope(store.currentProjectKey(), rootId), {
-    limit: 1,
-    runId: `undo-${id}`,
-  });
+  readChainReceipts(store.runChain(id, ports), ports);
+  const slot = tryAcquireSlot(
+    store.chainLockScope(store.currentProjectKey(ports), rootId),
+    {
+      limit: 1,
+      runId: `undo-${id}`,
+    },
+    ports,
+  );
   if (!slot) {
     throw new ContinueError(
       'continue-locked',
@@ -304,7 +341,7 @@ export function undoRun(id: string, ports: RuntimePorts = getRuntimePorts()): En
   try {
     const chain = store.runChain(id, ports);
     assertChainIdleAndConsistent(chain, rootId, ports);
-    const env = store.readEnvelope(id, ports);
+    const env = readChainEnvelope(meta, ports);
     if (!env) throw new Error('run ' + id + ' has no envelope yet');
     if (!env.changes.applied) throw new Error('run ' + id + ' was not applied — nothing to undo');
     const appliedDescendants = findAppliedDescendants(chain, id, ports);

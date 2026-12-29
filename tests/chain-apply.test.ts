@@ -14,7 +14,7 @@ import {
   selectChainPatch,
 } from '../src/chain-apply.ts';
 import { makeEnvelope, makeRunMeta } from './helpers/batch-c.ts';
-import { makeTempDir } from './helpers/git.ts';
+import { makeTempDir } from './helpers/temp.ts';
 
 process.env.DELEGATOR_HOME = makeTempDir('dlg-chain-apply-home-');
 const store = await import('../src/runstore.ts');

@@ -107,7 +107,7 @@ export const codexExecJsonParser: ParserPreset = {
     for (const ev of events) {
       for (const p of ev.filePaths ?? []) {
         const rel = path.relative(worktree, path.resolve(worktree, p));
-        const outside = rel.startsWith('..') || path.isAbsolute(rel);
+        const outside = rel === '..' || rel.startsWith('../') || rel.startsWith('..\\') || path.isAbsolute(rel);
         if (outside) {
           return { confined: false, detail: `codex wrote outside the worktree: ${p}` };
         }

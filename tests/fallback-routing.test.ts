@@ -1,20 +1,21 @@
+import { makeTempDir } from './helpers/temp.ts';
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import os from 'node:os';
 import type { DelegatorConfig, RuntimeContext } from '../src/types.ts';
 import type { RunPlan } from '../src/registry.ts';
-import { buildModelChainLines, requireDefined } from './helpers/batch-b.ts';
+import { buildModelChainLines, makeBaseConfig, requireDefined } from './helpers/batch-b.ts';
+import { memoryRunFs } from './helpers/integration.ts';
 
-process.env.DELEGATOR_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-fallback-routing-'));
+process.env.DELEGATOR_HOME = makeTempDir('dlg-fallback-routing-');
 
 const { loadConfig, mergedRuntimeDescriptors, parseHandle } = await import('../src/config.ts');
 const { resolveRunPlan, resolveWorkerHandle } = await import('../src/registry.ts');
 const { descriptorToAdapter } = await import('../src/runtimes/factory.ts');
 
 function writeGlobal(yaml: string): string {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-fallback-routing-case-'));
+  const home = makeTempDir('dlg-fallback-routing-case-');
   process.env.DELEGATOR_HOME = home;
   fs.writeFileSync(path.join(home, 'providers.yaml'), yaml, 'utf8');
   return home;
@@ -63,6 +64,26 @@ test('model fallback builds a direct worker fallback chain', () => {
 
   assert.deepEqual(candidateIds(plan), ['zai/glm-5.2', 'deepseek/x']);
   assert.equal(plan.fallback, 'auto');
+});
+
+test('fallback keeps distinct runtimes for one model and deduplicates aliases and cycles', () => {
+  const model = { provider: 'p', model: 'm' };
+  const cfg = makeBaseConfig({
+    providers: { p: { kind: 'openai-compatible', auth: 'none' } },
+    workers: {
+      head: { ...model, runtime: 'api', fallback: ['alias', 'alternate', 'duplicate'] },
+      alias: { ...model, runtime: 'api-oneshot' },
+      alternate: { ...model, runtime: 'codex', fallback: 'head' },
+      duplicate: { ...model, runtime: 'codex' },
+    },
+    runtimes: { codex: { mode: 'command', command: 'codex', args: [], parser: 'builtin:generic-lines' } },
+  });
+  const plan = resolveRunPlan(cfg, { workerId: 'head' }, { fs: memoryRunFs(), resolveBinary: (name) => name });
+  assert.deepEqual(candidateIds(plan), ['head', 'alternate']);
+  assert.deepEqual(
+    plan.candidates.map((candidate) => candidate.available),
+    [true, true],
+  );
 });
 
 test('fallback chains are transitive and cycle-safe', () => {

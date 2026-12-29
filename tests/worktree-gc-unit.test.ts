@@ -2,7 +2,7 @@ import { expect, test } from 'vitest';
 import type { CheckoutDecision, CheckoutRetentionInput } from '../src/worktree-gc.ts';
 import { decideCheckoutRetention, pruneRuns } from '../src/worktree-gc.ts';
 import { makeBatchConfig, makeEnvelope, makeRunMeta } from './helpers/batch-c.ts';
-import { makeTempDir } from './helpers/git.ts';
+import { makeTempDir } from './helpers/temp.ts';
 
 process.env.DELEGATOR_HOME = makeTempDir('dlg-gc-unit-home-');
 const store = await import('../src/runstore.ts');

@@ -1,15 +1,13 @@
+import { makeTempDir } from './helpers/temp.ts';
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
 import type { RuntimeContext, WorkerConfig } from '../src/types.ts';
 import { requireDefined } from './helpers/batch-b.ts';
 
 const { descriptorToAdapter } = await import('../src/runtimes/factory.ts');
 const { mergedRuntimeDescriptors } = await import('../src/config.ts');
 
-process.env.DELEGATOR_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-pi-runtime-'));
+process.env.DELEGATOR_HOME = makeTempDir('dlg-pi-runtime-');
 const piDescriptor = requireDefined(mergedRuntimeDescriptors({}).pi, 'pi runtime descriptor');
 const piRuntime = descriptorToAdapter('pi', piDescriptor);
 
@@ -65,6 +63,71 @@ test('buildSpawn maps explicit empty tools to --no-tools', () => {
   const spec = piRuntime.buildSpawn(ctx({ equip: { tools: [] } }));
   assert.ok(spec.args.includes('--no-tools'));
   assert.ok(!spec.args.includes('--tools'));
+});
+
+test.each([
+  [{ type: 'error', error: 'network issue' }, 'network issue'],
+  [{ type: 'error', error: { message: 'nested' }, errorMessage: 'preferred' }, 'preferred'],
+  [{ type: 'error', detail: 'bad request' }, 'bad request'],
+  [{ type: 'error' }, 'Pi reported an error'],
+  [
+    { type: 'agent_end', messages: [{ role: 'assistant', errorMessage: 'overloaded' }, { role: 'tool' }] },
+    'overloaded',
+  ],
+  [{ type: 'turn_end', stopReason: 'error', detail: 'timeout' }, 'timeout'],
+  [{ message: { role: 'assistant', stopReason: 'error', error: 'bad token' } }, 'bad token'],
+  [{ stopReason: 'error' }, 'Pi assistant stopped with an error'],
+] as const)('Pi surfaces the failure in %j as the final summary', (input, message) => {
+  const event = piRuntime.parseLine(JSON.stringify(input), 'stdout');
+  assert.equal(event.kind, 'error');
+  assert.equal(event.isError, true);
+  assert.equal(piRuntime.finalSummary('fallback', [event]), message);
+});
+
+test('Pi skips malformed usage and user turns and keeps the last reported cumulative counts', () => {
+  const lines = [
+    { type: 'turn_start' },
+    { type: 'error', message: 'failed', usage: { input: 2, output: 1 } },
+    { type: 'turn_start' },
+    { type: 'turn_end', usage: { input: 11, output: 4, totalTokens: 15 } },
+    { type: 'message_end', message: { role: 'user', errorMessage: 'quoted', usage: { input: 80 } } },
+    { type: 'agent_end', usage: { output: 'invalid' } },
+    null,
+  ];
+  const events = lines.map((line) => piRuntime.parseLine(JSON.stringify(line), 'stdout'));
+  const malformed = piRuntime.parseLine('{truncated', 'stdout');
+  assert.equal(malformed.kind, 'output');
+  assert.equal(events[4]?.kind, 'output');
+  assert.equal(events[1]?.tokens?.input, 2);
+  assert.deepEqual(piRuntime.finalUsage([...events, malformed]), {
+    tokens: { input: 11, output: 4, total: 15 },
+    iterations: 2,
+  });
+  assert.equal(piRuntime.finalSummary('', events), 'failed');
+});
+
+test('Pi falls back to terminal assistant text and ignores non-text parts and malformed trailing lines', () => {
+  const message = { role: 'assistant', content: [null, { type: 'thinking' }, { type: 'text', text: 'answer' }] };
+  const last = piRuntime.parseLine(JSON.stringify({ type: 'agent_end', message, sessionId: 'foreign' }), 'stdout');
+  const noise = piRuntime.parseLine('   ', 'stderr');
+  const warning = piRuntime.parseLine('warning', 'stderr');
+  const invalid = piRuntime.parseLine('[]', 'stdout');
+  assert.equal(noise.kind, 'noise');
+  assert.equal(warning.kind, 'output');
+  assert.equal(piRuntime.finalSummary('tail', [last, noise, warning, invalid]), 'answer');
+  assert.equal(piRuntime.finalSummary('first\n\nlast\n', [noise, invalid]), 'first\nlast');
+  assert.equal(piRuntime.sessionId, undefined);
+});
+
+test('Pi recovers result text and usage from raw events without cached fields', () => {
+  const message = { role: 'assistant', content: [{ type: 'text', text: 'saved' }], usage: { totalTokens: 30 } };
+  const raw = JSON.stringify({ type: 'message_end', message });
+  const result = { ts: 0, stream: 'stdout', kind: 'result', raw } as const;
+  const broken = { ...result, kind: 'turn', raw: '{' } as const;
+  assert.equal(piRuntime.finalSummary('', [result]), 'saved');
+  assert.deepEqual(piRuntime.finalUsage([result, broken]), {
+    tokens: { input: undefined, output: undefined, total: 30 },
+  });
 });
 
 test('parseLine maps turn_start to turn', () => {

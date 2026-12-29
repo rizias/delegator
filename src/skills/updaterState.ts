@@ -1,8 +1,19 @@
 import crypto from 'node:crypto';
 import path from 'node:path';
-import { getRuntimePorts, isFsErrorCode, type RuntimePorts } from '../ports.js';
+import { defaultClock, defaultFs, isFsErrorCode, type ClockPort, type FsPort, type ProcessPort } from '../ports.js';
 import { tryAcquireSlot } from '../semaphore.js';
 
+export interface SkillFsPorts {
+  configHome?: string;
+  homeDir?: string;
+  stdout?: (chunk: string) => void;
+  fs: FsPort;
+  clock: ClockPort;
+  proc?: ProcessPort;
+  pid?: number;
+  warn?: (message: string) => void;
+}
+export const defaultSkillPorts: SkillFsPorts = { fs: defaultFs, clock: defaultClock };
 export type AgentKind = 'claude' | 'codex' | 'agents';
 
 export type Templates = string | { common: string; claude?: string; codex?: string; agents?: string };
@@ -81,7 +92,7 @@ export interface InstallOptions {
   stateDir: string;
   ask: Ask;
   projectDir?: string;
-  ports?: RuntimePorts;
+  ports?: SkillFsPorts;
 }
 
 export interface RefreshOptions {
@@ -90,7 +101,7 @@ export interface RefreshOptions {
   templates: Templates;
   stateDir: string;
   quiet?: boolean;
-  ports?: RuntimePorts;
+  ports?: SkillFsPorts;
 }
 
 export const DAY_MS = 24 * 60 * 60 * 1000;
@@ -112,16 +123,16 @@ export const samePath = (a: string, b: string): boolean =>
 export const findPathKey = (paths: Record<string, number>, target: string): string | undefined =>
   Object.keys(paths).find((key) => samePath(key, target));
 
-export const note = (quiet: boolean | undefined, message: string): void => {
+export const note = (ports: SkillFsPorts, quiet: boolean | undefined, message: string): void => {
   if (quiet === true) return;
-  process.stderr.write(`\x1b[2m${message}\x1b[0m\n`);
+  (ports.warn ?? console.error)(message);
 };
 
 const RETRY_DELAYS_MS = [20, 40, 80, 160, 320] as const;
 
 const isTransientFsError = (err: unknown): boolean => isFsErrorCode(err, 'EBUSY', 'EPERM', 'EACCES');
 
-export const withTransientFsRetry = <T>(fn: () => T, ports: RuntimePorts = getRuntimePorts()): T => {
+export const withTransientFsRetry = <T>(fn: () => T, ports: SkillFsPorts = defaultSkillPorts): T => {
   for (let i = 0; ; i += 1) {
     try {
       return fn();
@@ -132,9 +143,9 @@ export const withTransientFsRetry = <T>(fn: () => T, ports: RuntimePorts = getRu
   }
 };
 
-export const withSkillsRegistryLock = <T>(runId: string, fn: () => T, ports: RuntimePorts = getRuntimePorts()): T => {
+export const withSkillsRegistryLock = <T>(runId: string, fn: () => T, ports: SkillFsPorts = defaultSkillPorts): T => {
   for (let i = 0; ; i += 1) {
-    const slot = tryAcquireSlot('skills-registry', { limit: 1, runId });
+    const slot = tryAcquireSlot('skills-registry', { limit: 1, runId }, ports);
     if (slot) {
       try {
         return fn();
@@ -154,18 +165,18 @@ const isPlainObject = (value: unknown): value is Record<string, unknown> =>
 
 const registryPath = (stateDir: string): string => path.join(path.resolve(stateDir), 'skills-registry.json');
 
-const unlinkStagingQuiet = (file: string, ports: RuntimePorts): void => {
+const unlinkStagingQuiet = (file: string, ports: SkillFsPorts): void => {
   try {
     ports.fs.unlinkSync(file);
   } catch (err) {
     if (!isFsErrorCode(err, 'ENOENT')) {
       const msg = err instanceof Error ? err.message : String(err);
-      process.stderr.write(`warning: could not remove staging file ${file}: ${msg}\n`);
+      (ports.warn ?? console.error)(`warning: could not remove staging file ${file}: ${msg}`);
     }
   }
 };
 
-export const readRegistry = (stateDir: string, ports: RuntimePorts = getRuntimePorts()): Registry => {
+export const readRegistry = (stateDir: string, ports: SkillFsPorts = defaultSkillPorts): Registry => {
   const file = registryPath(stateDir);
   let raw: string;
   try {
@@ -188,10 +199,10 @@ export const readRegistry = (stateDir: string, ports: RuntimePorts = getRuntimeP
   return parsed as Registry;
 };
 
-export const writeRegistry = (stateDir: string, registry: Registry, ports: RuntimePorts = getRuntimePorts()): void => {
+export const writeRegistry = (stateDir: string, registry: Registry, ports: SkillFsPorts = defaultSkillPorts): void => {
   const file = registryPath(stateDir);
   ports.fs.mkdirSync(path.dirname(file), { recursive: true });
-  const staging = `${file}.${process.pid}.${crypto.randomUUID()}.tmp`;
+  const staging = `${file}.${ports.pid ?? process.pid}.${crypto.randomUUID()}.tmp`;
   const payload = JSON.stringify(registry, null, 2);
   try {
     withTransientFsRetry(() => ports.fs.writeFileSync(staging, payload, 'utf8'), ports);

@@ -39,6 +39,14 @@
   },
   "overrides": [
     {
+      "files": ["src/**/*.ts"],
+      "rules": {
+        "local/no-node-child-process": "error",
+        "local/no-direct-spawn": "error",
+        "local/no-global-timers": "error"
+      }
+    },
+    {
       "files": ["tests/**/*.test.ts", "tests/**/*.test.mjs"],
       "plugins": ["vitest"],
       "rules": {
@@ -49,9 +57,13 @@
       }
     },
     {
-      "files": ["tests/helpers/**/*.ts"],
+      "files": ["tests/**/*.ts", "tests/**/*.mjs"],
       "rules": {
-        "local/no-builtin-patch": "error"
+        "local/no-builtin-patch": "error",
+        "local/no-cli-spawn": "error",
+        "local/no-subprocess-in-fast-tests": "error",
+        "local/no-global-timers": "error",
+        "local/no-tight-test-timeout": "error"
       }
     }
   ]

@@ -1,6 +1,6 @@
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
-import type childProcess from 'node:child_process';
+import type { SpawnSyncOptions } from '../src/node-spawn.ts';
 import { processAlive, type ProcessPort } from '../src/proc.ts';
 import { requireDefined } from './helpers/batch-b.ts';
 
@@ -9,7 +9,7 @@ const pid = 4242;
 interface PsCall {
   command: string;
   args: readonly string[] | undefined;
-  options: childProcess.SpawnSyncOptions | undefined;
+  options: SpawnSyncOptions | undefined;
 }
 
 function successfulKill(calls: Array<[number, NodeJS.Signals | number | undefined]>) {

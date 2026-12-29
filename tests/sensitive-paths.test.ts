@@ -1,10 +1,8 @@
+import { makeTempDir } from './helpers/temp.ts';
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import path from 'node:path';
-import os from 'node:os';
 
-process.env.DELEGATOR_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-test-'));
+process.env.DELEGATOR_HOME = makeTempDir('dlg-test-');
 const { touchesSensitive } = await import('../src/runner.ts');
 
 test('**/<file> matches the file at the repo ROOT, not only nested', () => {

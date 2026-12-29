@@ -1,49 +1,92 @@
-import fs from 'node:fs';
-import { randomUUID } from 'node:crypto';
-import { configHome, ensureDir, stateFilePath } from './paths.js';
+import { z } from 'zod';
+import { defaultClock, defaultFs, isFsErrorCode, type ClockPort, type FsPort, type ProcessPort } from './ports.js';
+import { withFileLock, writeAtomic } from './persistence.js';
+import { configHome, stateFilePath } from './paths.js';
 
-export interface BreakerEntry {
-  state: 'closed' | 'open' | 'half-open';
-  failures: number;
-  openedAt?: number;
-  cooldownMs?: number;
-  cooldownFromProvider?: boolean;
-  lastErrType?: string;
-  lastError?: string;
-  lastFailureAt?: number;
-}
+const BreakerSchema = z
+  .object({
+    state: z.enum(['closed', 'open', 'half-open']),
+    failures: z.number().int().nonnegative(),
+    openedAt: z.number().optional(),
+    cooldownMs: z.number().optional(),
+    cooldownFromProvider: z.boolean().optional(),
+    lastErrType: z.string().optional(),
+    lastError: z.string().optional(),
+    lastFailureAt: z.number().optional(),
+  })
+  .strict();
 
-export interface KeyCooldownEntry {
-  hash: string;
-  until: number;
-  reason?: string;
-}
+const KeyCooldownSchema = z
+  .object({
+    hash: z.string(),
+    until: z.number(),
+    reason: z.string().optional(),
+  })
+  .strict();
 
+const StateSchema = z
+  .object({
+    keyCursor: z.record(z.number().int().nonnegative()).optional(),
+    breaker: z.record(BreakerSchema).optional(),
+    keyCooldown: z.record(z.array(KeyCooldownSchema)).optional(),
+  })
+  .strict() satisfies z.ZodType<DelegatorState>;
+
+export type KeyCooldownEntry = z.infer<typeof KeyCooldownSchema>;
+export type BreakerEntry = z.infer<typeof BreakerSchema>;
 export interface DelegatorState {
   keyCursor?: Record<string, number>;
   breaker?: Record<string, BreakerEntry>;
   keyCooldown?: Record<string, KeyCooldownEntry[]>;
 }
 
-export function readState(): DelegatorState {
+export function readStateStrict(fs: FsPort = defaultFs, home = configHome()): DelegatorState {
+  let raw: string;
   try {
-    return JSON.parse(fs.readFileSync(stateFilePath(), 'utf8')) as DelegatorState;
+    raw = fs.readFileSync(stateFilePath(home), 'utf8');
+  } catch (error) {
+    if (isFsErrorCode(error, 'ENOENT')) return {};
+    throw error;
+  }
+  return StateSchema.parse(JSON.parse(raw));
+}
+
+export function readState(fs: FsPort = defaultFs, home = configHome()): DelegatorState {
+  try {
+    return readStateStrict(fs, home);
   } catch {
     return {};
   }
 }
 
-export function writeState(s: DelegatorState): void {
-  ensureDir(configHome());
-  const p = stateFilePath();
-  const tmp = `${p}.${process.pid}.${randomUUID()}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(s, null, 2), 'utf8');
-  fs.renameSync(tmp, p);
+export function writeState(
+  s: DelegatorState,
+  fs: FsPort = defaultFs,
+  clock: ClockPort = defaultClock,
+  home = configHome(),
+): void {
+  fs.mkdirSync(home, { recursive: true });
+  writeAtomic(stateFilePath(home), JSON.stringify(s, null, 2), fs, clock);
 }
 
-export function mutateState<T>(fn: (s: DelegatorState) => T): T {
-  const s = readState();
-  const r = fn(s);
-  writeState(s);
-  return r;
+export function mutateState<T>(
+  fn: (s: DelegatorState) => T,
+  fs: FsPort = defaultFs,
+  clock: ClockPort = defaultClock,
+  proc?: ProcessPort,
+  home = configHome(),
+): T {
+  fs.mkdirSync(home, { recursive: true });
+  return withFileLock(
+    stateFilePath(home),
+    fs,
+    clock,
+    () => {
+      const state = readStateStrict(fs, home);
+      const result = fn(state);
+      writeState(state, fs, clock, home);
+      return result;
+    },
+    proc,
+  );
 }

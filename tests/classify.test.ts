@@ -173,6 +173,26 @@ const RATE_LIMIT_VERDICT: FailureVerdict = {
 
 const RETRIES = { rateLimit: 3, server: 2 };
 
+test.each([0, 1, 2])('retryPlan uses the nominal budget boundary for retry %i', (attempt) => {
+  const failure = classifyFailure('429');
+  const nominal = backoffBase(attempt);
+  repeatCheck(50, () => {
+    const below = retryPlan(failure, true, attempt, RETRIES, nominal + 999);
+    assert.deepEqual(below, { retry: false, delayMs: 0 });
+    const exact = retryPlan(failure, true, attempt, RETRIES, nominal + 1000);
+    assert.equal(exact.retry, true);
+    assert.ok(exact.delayMs <= nominal);
+  });
+});
+
+test('retryPlan clamps provider jitter to leave exactly one second when the stated delay just fits', () => {
+  const failure = classifyFailure('429 Retry-After: 4');
+  assert.deepEqual(retryPlan(failure, true, 0, RETRIES, 4999), { retry: false, delayMs: 0 });
+  repeatCheck(50, () => {
+    assert.deepEqual(retryPlan(failure, true, 0, RETRIES, 5000), { retry: true, delayMs: 4000 });
+  });
+});
+
 test('retryPlan refuses when provider delay cannot fit remaining wall-clock', () => {
   const plan = retryPlan(RATE_LIMIT_VERDICT, true, 0, RETRIES, 60_000);
   assert.equal(plan.retry, false);

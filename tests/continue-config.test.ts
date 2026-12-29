@@ -1,16 +1,16 @@
+import { makeTempDir } from './helpers/temp.ts';
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import type { DelegatorConfig, RuntimeDescriptor } from '../src/types.ts';
 import { assertAll, mustExist, writeOptionalFile } from './helpers/batch-a.ts';
 
-process.env.DELEGATOR_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-continue-config-'));
+process.env.DELEGATOR_HOME = makeTempDir('dlg-continue-config-');
 const { loadConfig, mergedRuntimeDescriptors, ConfigError } = await import('../src/config.ts');
 
 function writeConfig(globalYaml = '', projectYaml?: string): { home: string; project: string } {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-continue-config-'));
+  const home = makeTempDir('dlg-continue-config-');
   process.env.DELEGATOR_HOME = home;
   fs.writeFileSync(
     path.join(home, 'providers.yaml'),
@@ -68,6 +68,13 @@ test('deps and worktrees config accept byte sizes, durations, null maxBytes and 
     abandonedUnfinishedMs: 48 * 3_600_000,
     autoGc: false,
   });
+  const gNullCfg = loadYaml('defaults:\n  worktrees: { maxBytes: null }');
+  assert.equal(gNullCfg.defaults.worktrees.maxBytes, null);
+  const gNullOverridden = loadYaml(
+    'defaults:\n  worktrees: { maxBytes: null }',
+    'defaults:\n  worktrees: { maxBytes: 10GB }',
+  );
+  assert.equal(gNullOverridden.defaults.worktrees.maxBytes, 10 * 1024 ** 3);
   assertAll(
     [
       'defaults:\n  deps: { mode: invalid }',

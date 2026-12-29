@@ -47,7 +47,7 @@ providers:
     auth: subscription
     models:
       claude-opus-5-5:
-        fallback: openai/gpt-6.1-sol
+        fallback: openai/gpt-6.2-sol
 ```
 
 Models live under providers and are addressed as `[runtime/]provider/model`. Routing fallback is a
@@ -60,10 +60,10 @@ providers:
     auth: api-key
     keyEnv: OPENAI_API_KEY
     models:
-      gpt-6.1-sol:
+      gpt-6.2-sol:
         fallback:
           - opencode/opencode/big-pickle
-          - local/gpt-6.1-sol
+          - local/gpt-6.2-sol
 ```
 
 Provider/model handles plus `defaults.model` are the primary routing form. Optional named `workers:`
@@ -84,10 +84,10 @@ providers:
   zai:
     disabled: true # whole provider parked
     models:
-      glm-5.2: {}
+      glm-5.3: {}
   openai-codex:
     models:
-      gpt-6-astra:
+      gpt-6.3-astra:
         disabled: true # one model parked, siblings stay live
 ```
 
@@ -186,7 +186,7 @@ Handle resolution is provider-greedy so slash-bearing model ids address directly
 ```text
 opencode/opencode/big-pickle
 lmstudio/liquid/lfm2.5-1.2b
-pi/openai-codex/gpt-6.1-sol
+pi/openai-codex/gpt-6.2-sol
 grok/grok-4.7
 ```
 

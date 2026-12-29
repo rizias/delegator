@@ -1,35 +1,24 @@
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import path from 'node:path';
-import os from 'node:os';
 import type { DelegatorConfig } from '../src/types.ts';
 import { makeDefaultConfig, mustExist } from './helpers/batch-a.ts';
-import { makeTempGitRepo } from './helpers/git.ts';
-
-process.env.DELEGATOR_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-delta-'));
-
-const { executeRun } = await import('../src/runner.ts');
-const { _assumeBinariesForTest } = await import('../src/registry.ts');
-
-_assumeBinariesForTest(['node']);
+import { integration, jsonLine, memoryRunFs } from './helpers/integration.ts';
+import { executeRun } from '../src/runner.ts';
 
 const THOUGHTS = 3000;
 const DELTAS = 4000;
 const EXPECTED = Array.from({ length: DELTAS }, (_, i) => String(i % 10)).join('');
 
-const script = `
-const out = [];
-for (let i = 0; i < ${THOUGHTS}; i++) out.push(JSON.stringify({ type: 'thought', data: 'thinking ' + i }));
-for (let i = 0; i < ${DELTAS}; i++) out.push(JSON.stringify({ type: 'text', data: String(i % 10) }));
-out.push(JSON.stringify({
-  type: 'end', stopReason: 'EndTurn',
-  usage: { input_tokens: 10, cache_read_input_tokens: 5, output_tokens: ${DELTAS}, total_tokens: ${DELTAS + 15} },
-  num_turns: 1,
-}));
-require('node:fs').writeFileSync('grok-sim.txt', 'ok\\n');
-process.stdout.write(out.join('\\n') + '\\n');
-`;
+const events = [
+  ...Array.from({ length: THOUGHTS }, (_, i) => jsonLine({ type: 'thought', data: 'thinking ' + i })),
+  ...Array.from({ length: DELTAS }, (_, i) => jsonLine({ type: 'text', data: String(i % 10) })),
+  jsonLine({
+    type: 'end',
+    stopReason: 'EndTurn',
+    usage: { input_tokens: 10, cache_read_input_tokens: 5, output_tokens: DELTAS, total_tokens: DELTAS + 15 },
+    num_turns: 1,
+  }),
+];
 
 function config(): DelegatorConfig {
   const defaults = makeDefaultConfig().defaults;
@@ -41,8 +30,7 @@ function config(): DelegatorConfig {
     runtimes: {
       'grok-sim': {
         mode: 'command',
-        command: 'node',
-        args: ['-e', script],
+        command: 'grok-sim',
         prompt: { mode: 'stdin' },
         parser: 'builtin:grok-streaming-json-events',
       },
@@ -53,9 +41,15 @@ function config(): DelegatorConfig {
 }
 
 test('a token-per-line stream longer than the event cap keeps its WHOLE answer', async () => {
-  const repo = makeTempGitRepo('dlg-delta-repo-');
+  const { request } = integration({
+    fs: memoryRunFs(),
+    worker: ({ cwd }, workspace) => {
+      workspace.writeFile(cwd, 'grok-sim.txt', 'ok\n');
+      return events;
+    },
+  });
   const env = await executeRun(
-    { workerId: 'simmer', brief: 'stream a long answer', cwd: repo, policy: 'review' },
+    { ...request, workerId: 'simmer', brief: 'stream a long answer', skipPrune: true },
     config(),
   );
 

@@ -2,8 +2,9 @@ import { expect, test } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Envelope, RunMeta } from '../src/types.ts';
-import { makeTempDir } from './helpers/git.ts';
-import { createFakeClock, createRuntimePorts } from './helpers/ports.ts';
+import { makeTempDir } from './helpers/temp.ts';
+import { createRuntimePorts } from '../src/default-ports.ts';
+import { createFakeClock } from './helpers/ports.ts';
 import { createAppendFault, createRenameFault } from './helpers/wave4.ts';
 
 process.env.DELEGATOR_HOME = makeTempDir('dlg-jres-unit-');

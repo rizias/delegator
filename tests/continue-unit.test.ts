@@ -10,7 +10,7 @@ import {
 import { ContinueError } from '../src/chain-apply.ts';
 import { makeBatchConfig, makeEnvelope, makeRunMeta } from './helpers/batch-c.ts';
 import { errorField } from './helpers/errors.ts';
-import { makeTempDir } from './helpers/git.ts';
+import { makeTempDir } from './helpers/temp.ts';
 
 process.env.DELEGATOR_HOME = makeTempDir('dlg-continue-unit-home-');
 const store = await import('../src/runstore.ts');

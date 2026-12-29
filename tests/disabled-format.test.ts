@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { updateProviderDisabled } from '../src/config.ts';
-import { makeTempDir } from './helpers/git.ts';
+import { makeTempDir } from './helpers/temp.ts';
 
 function writeHome(yaml: string): string {
   const home = makeTempDir('dlg-fmt-');

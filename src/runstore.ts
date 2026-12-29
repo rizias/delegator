@@ -14,8 +14,17 @@ import {
   runsJournalPath,
 } from './paths.js';
 import { pidAlive } from './semaphore.js';
-import { getRuntimePorts, isFsErrorCode, type RuntimePorts } from './ports.js';
-import type { RunMeta, WorkerEvent, Envelope, RunId, ProjectKey } from './types.js';
+import { getRuntimePorts } from './default-ports.js';
+import { isFsErrorCode, type RuntimePorts } from './ports.js';
+import {
+  ERROR_TYPES,
+  type CmdStatus,
+  type RunMeta,
+  type WorkerEvent,
+  type Envelope,
+  type RunId,
+  type ProjectKey,
+} from './types.js';
 
 export {
   decideCheckoutRetention,
@@ -37,12 +46,18 @@ export {
 
 let activeProjectKey: ProjectKey = parseProjectKey('default');
 
-export function setRunsProject(cwd: string): void {
-  activeProjectKey = projectKey(cwd);
+const projectKeys = new WeakMap<RuntimePorts, ProjectKey>();
+
+export function setRunsProject(cwd: string, ports: RuntimePorts = getRuntimePorts()): RuntimePorts {
+  const key = ports.projectKey === undefined ? projectKey(cwd) : parseProjectKey(ports.projectKey);
+  if (ports.configHome === undefined && ports.projectKey === undefined) activeProjectKey = key;
+  if (ports !== getRuntimePorts()) projectKeys.set(ports, key);
+  return ports.projectKey === key ? ports : { ...ports, projectKey: key };
 }
 
-export function currentProjectKey(): ProjectKey {
-  return activeProjectKey;
+export function currentProjectKey(ports: RuntimePorts = getRuntimePorts()): ProjectKey {
+  if (ports.projectKey !== undefined) return parseProjectKey(ports.projectKey);
+  return projectKeys.get(ports) ?? activeProjectKey;
 }
 
 export function chainLockScope(projKey: string, rootId: string): string {
@@ -51,11 +66,11 @@ export function chainLockScope(projKey: string, rootId: string): string {
 
 function resolveRunDirInternal(id: RunId, ports: RuntimePorts): string {
   const f = ports.fs;
-  const proj = path.join(projectsRoot(), activeProjectKey, id);
+  const proj = path.join(projectsRoot(ports.configHome), currentProjectKey(ports), id);
   if (f.existsSync(proj)) return proj;
-  const legacyGrouped = path.join(runsRoot(), activeProjectKey, id);
+  const legacyGrouped = path.join(runsRoot(ports.configHome), currentProjectKey(ports), id);
   if (f.existsSync(legacyGrouped)) return legacyGrouped;
-  const legacy = path.join(runsRoot(), id);
+  const legacy = path.join(runsRoot(ports.configHome), id);
   if (f.existsSync(legacy)) return legacy;
   return proj;
 }
@@ -64,8 +79,8 @@ export function resolveRunDir(id: string, ports: RuntimePorts = getRuntimePorts(
   return resolveRunDirInternal(parseRunId(id), ports);
 }
 
-export function projectRunDir(projKey: ProjectKey, id: RunId): string {
-  return path.join(projectsRoot(), projKey, id);
+export function projectRunDir(projKey: ProjectKey, id: RunId, ports: RuntimePorts = getRuntimePorts()): string {
+  return path.join(projectsRoot(ports.configHome), projKey, id);
 }
 
 export const eventsPath = (id: string, ports: RuntimePorts = getRuntimePorts()): string =>
@@ -107,14 +122,14 @@ function unlinkQuiet(file: string, ports: RuntimePorts): void {
   } catch (err) {
     if (!isFsErrorCode(err, 'ENOENT')) {
       const msg = err instanceof Error ? err.message : String(err);
-      console.error(`warning: failed to remove temporary file ${file} (${msg})`);
+      (ports.warn ?? console.error)(`warning: failed to remove temporary file ${file} (${msg})`);
     }
   }
 }
 
 function writeRunRecord(file: string, record: RunMeta | Envelope, ports: RuntimePorts): void {
   const f = ports.fs;
-  const tmp = `${file}.${process.pid}.${crypto.randomUUID()}.tmp`;
+  const tmp = `${file}.${ports.pid ?? process.pid}.${crypto.randomUUID()}.tmp`;
   const payload = JSON.stringify(record, null, 2);
   try {
     withTransientRetry(() => f.writeFileSync(tmp, payload, 'utf8'), RECORD_RETRY_MS, ports);
@@ -131,7 +146,7 @@ function removeDirQuiet(dir: string, ports: RuntimePorts): void {
   } catch (err) {
     if (!isFsErrorCode(err, 'ENOENT')) {
       const msg = err instanceof Error ? err.message : String(err);
-      console.error(`warning: failed to remove directory ${dir} (${msg})`);
+      (ports.warn ?? console.error)(`warning: failed to remove directory ${dir} (${msg})`);
     }
   }
 }
@@ -145,7 +160,7 @@ export function createRun(
   const f = ports.fs;
   for (let attempt = 0; attempt < 5; attempt++) {
     const id = parseRunId(attempt === 0 ? meta.id : gen());
-    const runMeta: RunMeta = { ...meta, id, ownerPid: meta.ownerPid ?? process.pid };
+    const runMeta: RunMeta = { ...meta, id, ownerPid: meta.ownerPid ?? ports.pid ?? process.pid };
     const dir = resolveRunDirInternal(id, ports);
     let created = false;
     try {
@@ -207,7 +222,7 @@ const RunMetaSchema = z
 
 const CmdResultSchema = z
   .object({
-    status: z.enum(['passed', 'failed', 'skipped']),
+    status: z.enum(['passed', 'failed', 'skipped']) satisfies z.ZodType<CmdStatus>,
   })
   .passthrough();
 
@@ -224,6 +239,12 @@ const EnvelopeSchema = z
         diffStat: z.string(),
         filesTouched: z.array(z.string()),
         applied: z.boolean(),
+        pendingOp: z.enum(['applying', 'undoing']).optional(),
+        appliedPatchKind: z.enum(['cumulative', 'incremental']).optional(),
+        patchFile: z.string().min(1).optional(),
+        incrementalPatchFile: z.string().min(1).optional(),
+        baseCommit: z.string().optional(),
+        patchSha256: z.string().optional(),
       })
       .passthrough(),
     verification: z
@@ -239,7 +260,9 @@ const EnvelopeSchema = z
       })
       .passthrough(),
     stopReason: z.string(),
-    errors: z.array(z.object({ type: z.string(), message: z.string() }).passthrough()),
+    errors: z.array(
+      z.object({ type: z.enum(ERROR_TYPES), message: z.string(), detail: z.string().optional() }).passthrough(),
+    ),
     logsPath: z.string(),
   })
   .passthrough();
@@ -256,16 +279,34 @@ function parseRunMetaJson(raw: string): RunMeta | null {
   return result.success ? (result.data as unknown as RunMeta) : null;
 }
 
-function parseEnvelopeJson(raw: string): Envelope | null {
+export type EnvelopeReadResult =
+  | { readonly kind: 'ok'; readonly envelope: Envelope }
+  | { readonly kind: 'missing' }
+  | { readonly kind: 'corrupt'; readonly runId: string; readonly reason: string };
+
+function readEnvelopeFile(runId: RunId, read: () => string): EnvelopeReadResult {
+  let raw: string;
+  try {
+    raw = read();
+  } catch (error) {
+    if (isFsErrorCode(error, 'ENOENT')) return { kind: 'missing' };
+    const code = error instanceof Error && 'code' in error ? String(error.code) : 'read failed';
+    const message = error instanceof Error ? error.message : String(error);
+    return { kind: 'corrupt', runId, reason: `${code}: ${message}` };
+  }
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
-  } catch (err) {
-    if (err instanceof SyntaxError) return null;
-    throw err;
+  } catch {
+    return { kind: 'corrupt', runId, reason: 'invalid JSON' };
   }
   const result = EnvelopeSchema.safeParse(parsed);
-  return result.success ? (result.data as unknown as Envelope) : null;
+  if (!result.success) {
+    const field = result.error.issues[0]?.path.join('.') || 'envelope';
+    return { kind: 'corrupt', runId, reason: `invalid ${field}` };
+  }
+  if (result.data.runId !== runId) return { kind: 'corrupt', runId, reason: 'mismatched runId' };
+  return { kind: 'ok', envelope: result.data };
 }
 
 export function readMeta(id: string, ports: RuntimePorts = getRuntimePorts()): RunMeta {
@@ -319,7 +360,9 @@ function recordEventLogFailure(id: string, now: number, err: unknown, ports: Run
   if (!state.warned) {
     state.warned = true;
     const msg = err instanceof Error ? err.message : String(err);
-    console.error(`warning: failed to append event log for ${id} (${msg}); continuing without blocking`);
+    (ports.warn ?? console.error)(
+      `warning: failed to append event log for ${id} (${msg}); continuing without blocking`,
+    );
   }
 }
 
@@ -370,13 +413,24 @@ export function writeEnvelope(id: string, env: Envelope, ports: RuntimePorts = g
   writeRunRecord(envelopePath(parseRunId(id), ports), env, ports);
 }
 
+export function readEnvelopeStrict(id: string, ports: RuntimePorts = getRuntimePorts()): EnvelopeReadResult {
+  const runId = parseRunId(id);
+  return readEnvelopeFile(runId, () => ports.fs.readFileSync(envelopePath(runId, ports), 'utf8'));
+}
+
+export function readEnvelopeInProjectStrict(
+  projKey: ProjectKey,
+  id: RunId,
+  ports: RuntimePorts = getRuntimePorts(),
+): EnvelopeReadResult {
+  return readEnvelopeFile(id, () =>
+    ports.fs.readFileSync(path.join(projectRunDir(projKey, id, ports), 'envelope.json'), 'utf8'),
+  );
+}
+
 export function readEnvelope(id: string, ports: RuntimePorts = getRuntimePorts()): Envelope | null {
-  try {
-    return parseEnvelopeJson(ports.fs.readFileSync(envelopePath(parseRunId(id), ports), 'utf8'));
-  } catch (err) {
-    if (isFsErrorCode(err, 'ENOENT', 'ENOTDIR', 'EACCES', 'EPERM')) return null;
-    throw err;
-  }
+  const result = readEnvelopeStrict(id, ports);
+  return result.kind === 'ok' ? result.envelope : null;
 }
 
 export function readEnvelopeInProject(
@@ -384,13 +438,8 @@ export function readEnvelopeInProject(
   id: RunId,
   ports: RuntimePorts = getRuntimePorts(),
 ): Envelope | null {
-  try {
-    const raw = ports.fs.readFileSync(path.join(projectRunDir(projKey, id), 'envelope.json'), 'utf8');
-    return parseEnvelopeJson(raw);
-  } catch (err) {
-    if (isFsErrorCode(err, 'ENOENT', 'ENOTDIR', 'EACCES', 'EPERM')) return null;
-    throw err;
-  }
+  const result = readEnvelopeInProjectStrict(projKey, id, ports);
+  return result.kind === 'ok' ? result.envelope : null;
 }
 
 export function readMetaInProject(
@@ -399,7 +448,7 @@ export function readMetaInProject(
   ports: RuntimePorts = getRuntimePorts(),
 ): RunMeta | null {
   try {
-    const raw = ports.fs.readFileSync(path.join(projectRunDir(projKey, id), 'meta.json'), 'utf8');
+    const raw = ports.fs.readFileSync(path.join(projectRunDir(projKey, id, ports), 'meta.json'), 'utf8');
     return parseRunMetaJson(raw);
   } catch (err) {
     if (isFsErrorCode(err, 'ENOENT', 'ENOTDIR', 'EACCES', 'EPERM')) return null;
@@ -408,7 +457,7 @@ export function readMetaInProject(
 }
 
 export function writeMetaInProject(projKey: ProjectKey, meta: RunMeta, ports: RuntimePorts = getRuntimePorts()): void {
-  writeRunRecord(path.join(projectRunDir(projKey, parseRunId(meta.id)), 'meta.json'), meta, ports);
+  writeRunRecord(path.join(projectRunDir(projKey, parseRunId(meta.id), ports), 'meta.json'), meta, ports);
 }
 
 export function writePatch(id: string, patch: string, ports: RuntimePorts = getRuntimePorts()): string {
@@ -424,11 +473,11 @@ export function writeIncrementalPatch(id: string, patch: string, ports: RuntimeP
 }
 
 function reapIfOrphanedInProject(projKey: ProjectKey, m: RunMeta, ports: RuntimePorts): void {
-  if (m.state === 'done' || m.ownerPid === undefined || pidAlive(m.ownerPid)) return;
+  if (m.state === 'done' || m.ownerPid === undefined || pidAlive(m.ownerPid, ports.proc, ports.pid)) return;
   const runId = parseRunId(m.id);
   const skip = { status: 'skipped' as const, outputTail: 'run orphaned before verification' };
   const endedAt = new Date(ports.clock.now()).toISOString();
-  const dir = projectRunDir(projKey, runId);
+  const dir = projectRunDir(projKey, runId, ports);
   const env: Envelope = {
     envelopeVersion: 1,
     runId,
@@ -453,7 +502,10 @@ function reapIfOrphanedInProject(projKey: ProjectKey, m: RunMeta, ports: Runtime
       m.endedAt = fresh.endedAt;
       return;
     }
-    if (readEnvelopeInProject(projKey, runId, ports)) {
+    if (fresh.ownerPid !== m.ownerPid) return;
+    const receipt = readEnvelopeInProjectStrict(projKey, runId, ports);
+    if (receipt.kind === 'corrupt') return;
+    if (receipt.kind === 'ok') {
       writeMetaInProject(projKey, { ...fresh, state: 'done' }, ports);
       m.state = 'done';
       return;
@@ -466,7 +518,7 @@ function reapIfOrphanedInProject(projKey: ProjectKey, m: RunMeta, ports: Runtime
   } catch (err) {
     if (!isFsErrorCode(err, 'ENOENT', 'EBUSY', 'EPERM', 'EACCES')) {
       const msg = err instanceof Error ? err.message : String(err);
-      console.error(`warning: failed to reap orphaned run ${m.id} (${msg})`);
+      (ports.warn ?? console.error)(`warning: failed to reap orphaned run ${m.id} (${msg})`);
     }
   }
 }
@@ -480,7 +532,7 @@ export function listRunsInProject(
   const metas: RunMeta[] = [];
   const unreadableIds: string[] = [];
   const seen = new Set<string>();
-  const base = path.join(projectsRoot(), key);
+  const base = path.join(projectsRoot(ports.configHome), key);
   let entries: string[] = [];
   try {
     entries = ports.fs.readdirSync(base);
@@ -505,11 +557,11 @@ export function listRunsInProject(
 }
 
 export function listRuns(ports: RuntimePorts = getRuntimePorts()): RunMeta[] {
-  return listRunsInProject(activeProjectKey, { ports }).metas;
+  return listRunsInProject(currentProjectKey(ports), { ports }).metas;
 }
 
 export function listProjectKeys(ports: RuntimePorts = getRuntimePorts()): ProjectKey[] {
-  const root = projectsRoot();
+  const root = projectsRoot(ports.configHome);
   let entries: Dirent[];
   try {
     entries = ports.fs.readdirSync(root, { withFileTypes: true });
@@ -584,7 +636,7 @@ export function removeSessionConfigInProject(
   ports: RuntimePorts = getRuntimePorts(),
 ): void {
   const dir = root.session?.configDir;
-  const base = projectRunDir(projKey, parseRunId(root.id));
+  const base = projectRunDir(projKey, parseRunId(root.id), ports);
   if (
     dir &&
     path.dirname(path.resolve(dir)) === path.resolve(base) &&
@@ -614,13 +666,13 @@ export function removeRun(id: string, ports: RuntimePorts = getRuntimePorts()): 
 
 export function journalAppend(
   env: Envelope,
-  projKey: string = activeProjectKey,
+  projKey: string | undefined = undefined,
   ports: RuntimePorts = getRuntimePorts(),
 ): boolean {
   const line = JSON.stringify({
     ts: new Date(ports.clock.now()).toISOString(),
     runId: env.runId,
-    project: projKey,
+    project: projKey ?? currentProjectKey(ports),
     workerId: env.workerId,
     status: env.status,
     wallClockMs: env.usage.wallClockMs,
@@ -628,11 +680,17 @@ export function journalAppend(
     tokensReasoning: env.usage.tokens?.reasoning ?? null,
   });
   try {
-    withTransientRetry(() => ports.fs.appendFileSync(runsJournalPath(), line + '\n'), RECORD_RETRY_MS, ports);
+    withTransientRetry(
+      () => ports.fs.appendFileSync(runsJournalPath(ports.configHome), line + '\n'),
+      RECORD_RETRY_MS,
+      ports,
+    );
     return true;
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    console.error(`warning: failed to append runs journal for ${env.runId} (${msg}); saved envelope is intact`);
+    (ports.warn ?? console.error)(
+      `warning: failed to append runs journal for ${env.runId} (${msg}); saved envelope is intact`,
+    );
     return false;
   }
 }

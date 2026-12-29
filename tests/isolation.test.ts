@@ -2,16 +2,11 @@ import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import os from 'node:os';
 import type { DelegatorConfig, TierConfig } from '../src/types.ts';
-import { makeBaseConfig, makeRepo, makeScriptRuntime } from './helpers/batch-b.ts';
-
-const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-home-'));
-process.env.DELEGATOR_HOME = home;
-const { executeRun } = await import('../src/runner.ts');
-const { _assumeBinariesForTest } = await import('../src/registry.ts');
-const { projectKey } = await import('../src/paths.ts');
-_assumeBinariesForTest(['claude']);
+import { makeBaseConfig } from './helpers/batch-b.ts';
+import { integration, plainRuntime, type Worker } from './helpers/integration.ts';
+import { executeRun } from '../src/runner.ts';
+import { projectKey } from '../src/paths.ts';
 
 const BRIEF = '## Goal\nwrite specs\n## Definition of done\nfiles exist\n';
 
@@ -22,17 +17,26 @@ function baseConfig(
   return makeBaseConfig({ tiers, worktreeRetention });
 }
 
+function setup(worker: Worker) {
+  const { request, cwd: repo, home } = integration({ realDirs: true, worker });
+  const run = (cfg: DelegatorConfig) =>
+    executeRun({ ...request, tier: 't', brief: BRIEF }, cfg, { claude: plainRuntime('claude') });
+  return { run, repo, home };
+}
+
+function writingWorker() {
+  return setup(({ cwd }, workspace) => {
+    workspace.writeFile(cwd, 'out.txt', 'ok');
+    return [{ type: 'stdout', line: 'done' }];
+  });
+}
+
 test('run state and worktree live under ~/.delegator/projects/<project-key>/<runId>', async () => {
-  const repo = makeRepo();
+  const { run, repo, home } = writingWorker();
   const oldInRepoRuntime = path.join(repo, '.delegator', 'worktrees', 'old');
   fs.mkdirSync(oldInRepoRuntime, { recursive: true });
   const cfg = baseConfig({ t: { chain: ['w1'], fallback: 'report' } }, 'keep');
-  const script = `require('node:fs').writeFileSync('out.txt','ok');process.stdout.write('done\\n');process.exit(0);`;
-
-  const env = await executeRun({ tier: 't', brief: BRIEF, cwd: repo, policy: 'review' }, cfg, {
-    claude: makeScriptRuntime('w1', script),
-  });
-
+  const env = await run(cfg);
   const runRoot = path.join(home, 'projects', projectKey(repo), env.runId);
   assert.equal(env.status, 'completed', env.stopReason);
   assert.equal(env.worktree, path.join(runRoot, 'worktree'));
@@ -46,14 +50,9 @@ test('run state and worktree live under ~/.delegator/projects/<project-key>/<run
 });
 
 test('worktreeRetention keep-unfinished (default): completed run drops checkout and keeps patch.diff', async () => {
-  const repo = makeRepo();
+  const { run, repo, home } = writingWorker();
   const cfg = baseConfig({ t: { chain: ['w1'], fallback: 'report' } });
-  const script = `require('node:fs').writeFileSync('out.txt','ok');process.stdout.write('done\\n');process.exit(0);`;
-
-  const env = await executeRun({ tier: 't', brief: BRIEF, cwd: repo, policy: 'review' }, cfg, {
-    claude: makeScriptRuntime('w1', script),
-  });
-
+  const env = await run(cfg);
   const runRoot = path.join(home, 'projects', projectKey(repo), env.runId);
   assert.equal(env.status, 'completed', env.stopReason);
   assert.equal(env.worktree, undefined, 'completed run must not retain its heavy checkout by default');
@@ -63,14 +62,12 @@ test('worktreeRetention keep-unfinished (default): completed run drops checkout 
 });
 
 test('worktreeRetention keep-unfinished: a failed run KEEPS its checkout (recoverable)', async () => {
-  const repo = makeRepo();
+  const { run, repo, home } = setup(() => [
+    { type: 'stderr', line: 'boom' },
+    { type: 'close', exitCode: 1 },
+  ]);
   const cfg = baseConfig({ t: { chain: ['w1'], fallback: 'report' } });
-  const script = `process.stderr.write('boom\\n');process.exit(1);`;
-
-  const env = await executeRun({ tier: 't', brief: BRIEF, cwd: repo, policy: 'review' }, cfg, {
-    claude: makeScriptRuntime('w1', script),
-  });
-
+  const env = await run(cfg);
   const runRoot = path.join(home, 'projects', projectKey(repo), env.runId);
   assert.notEqual(env.status, 'completed', `expected a non-completed status, got ${env.status}`);
   assert.equal(
@@ -82,17 +79,11 @@ test('worktreeRetention keep-unfinished: a failed run KEEPS its checkout (recove
 });
 
 test('main repo dirt during a run is not treated as an isolation-escape failure', async () => {
-  const repo = makeRepo();
-  const cfg = baseConfig({ t: { chain: ['w1'], fallback: 'report' } });
-  const escaped = path.join(repo, 'main-tree-write.txt');
-  const script =
-    `require('node:fs').writeFileSync(${JSON.stringify(escaped)},'outside');` +
-    `process.stdout.write('done\\n');process.exit(0);`;
-
-  const env = await executeRun({ tier: 't', brief: BRIEF, cwd: repo, policy: 'review' }, cfg, {
-    claude: makeScriptRuntime('w1', script),
+  const { run, repo } = setup((_spec, workspace) => {
+    workspace.writeFile(repo, 'main-tree-write.txt', 'outside');
+    return [{ type: 'stdout', line: 'done' }];
   });
-
+  const env = await run(baseConfig({ t: { chain: ['w1'], fallback: 'report' } }));
   assert.equal(env.status, 'completed', env.stopReason);
   assert.ok(!env.errors.some((e) => String(e.type) === 'isolation-escape'));
   assert.equal(env.changes.filesTouched.length, 0);

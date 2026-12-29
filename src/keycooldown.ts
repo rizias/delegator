@@ -1,3 +1,4 @@
+import type { DiscoveryPorts } from './ports.js';
 import crypto from 'node:crypto';
 import { mutateState, type DelegatorState } from './state.js';
 
@@ -5,19 +6,31 @@ export function hashKey(key: string): string {
   return crypto.createHash('sha256').update(key).digest('hex');
 }
 
-export function parkKey(providerId: string, key: string, untilMs: number, reason?: string): void {
+export function parkKey(
+  providerId: string,
+  key: string,
+  untilMs: number,
+  reason?: string,
+  ports: DiscoveryPorts = {},
+): void {
   const hash = hashKey(key);
-  mutateState((s) => {
-    const map = (s.keyCooldown ??= {});
-    const list = (map[providerId] ??= []);
-    const existing = list.find((e) => e.hash === hash);
-    if (existing) {
-      existing.until = Math.max(existing.until, untilMs);
-      if (reason) existing.reason = reason;
-    } else {
-      list.push({ hash, until: untilMs, ...(reason ? { reason } : {}) });
-    }
-  });
+  mutateState(
+    (s) => {
+      const map = (s.keyCooldown ??= {});
+      const list = (map[providerId] ??= []);
+      const existing = list.find((e) => e.hash === hash);
+      if (existing) {
+        existing.until = Math.max(existing.until, untilMs);
+        if (reason) existing.reason = reason;
+      } else {
+        list.push({ hash, until: untilMs, ...(reason ? { reason } : {}) });
+      }
+    },
+    ports.fs,
+    ports.clock,
+    ports.proc,
+    ports.configHome,
+  );
 }
 
 export function activeParkedHashes(state: DelegatorState, providerId: string, now: number): Set<string> {

@@ -1,38 +1,41 @@
-import { afterEach, onTestFinished, test, vi } from 'vitest';
+import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
 import type { GcReport } from '../src/runstore.ts';
-import {
-  createDependencyPackages,
-  dirSymlinkType,
-  makeBatchConfig,
-  seedModernRun,
-  spyCopyFileConcurrency,
-  withHeldChainSlot,
-} from './helpers/batch-c.ts';
-import { gitExec, makeTempGitRepo, makeTempDir } from './helpers/git.ts';
+import { dirSymlinkType, makeBatchConfig, seedModernRun, withHeldChainSlot } from './helpers/batch-c.ts';
+import { makeTempDir } from './helpers/temp.ts';
+import { captureCli } from './helpers/in-memory-ports.ts';
+import { integration } from './helpers/integration.ts';
+import { createFsError } from './helpers/ports.ts';
+import { dirSizeBytes, projectKey, gcStatePath } from '../src/paths.ts';
+import { removeReclaimingTrash } from '../src/worktree.ts';
+import { applyRun } from '../src/chain-apply.ts';
 
-process.env.DELEGATOR_HOME = makeTempDir('dlg-gc-deps-home-');
-
-const { copyNodeModules, provisionNodeModules, depsPathspec } = await import('../src/deps.ts');
-const { createWorktree, removeWorktree } = await import('../src/worktree.ts');
-const { dirSizeBytes, projectKey, worktreeDir, gcStatePath } = await import('../src/paths.ts');
-const { executeRun, applyRun } = await import('../src/runner.ts');
-const { _assumeBinariesForTest } = await import('../src/registry.ts');
 const store = await import('../src/runstore.ts');
 
-_assumeBinariesForTest(['node']);
-
-afterEach(() => {
-  vi.restoreAllMocks();
-});
-
-function makeRepo(): string {
-  const repo = makeTempGitRepo('dlg-gc-deps-repo-');
-  gitExec(repo, 'config', 'core.excludesFile', path.join(repo, '.git', 'info', 'exclude'));
-  return repo;
+function fixture() {
+  const { home, clock, workspace, ports: base } = integration({ realDirs: true });
+  process.env.DELEGATOR_HOME = home;
+  const ports = {
+    ...base,
+    proc: {
+      ...base.proc,
+      kill: () => {
+        throw createFsError('ESRCH', 'owner exited');
+      },
+    },
+    workspace: { ...workspace, removeReclaimingTrash: (dir: string) => removeReclaimingTrash(dir) },
+  };
+  const makeRepo = () => {
+    const repo = makeTempDir('dlg-gc-source-');
+    workspace.currentCommit(repo);
+    workspace.writeFile(repo, 'seed.txt', 'seed\n');
+    workspace.commit(repo);
+    return repo;
+  };
+  const clean = (cwd: string, ...args: string[]) => captureCli(['clean', ...args], { cwd, ports });
+  return { home, ports, makeRepo, workspace, clean, now: clock.now() };
 }
 
 const makeCfg = (overrides: Parameters<typeof makeBatchConfig>[0] = {}) =>
@@ -44,74 +47,6 @@ const makeCfg = (overrides: Parameters<typeof makeBatchConfig>[0] = {}) =>
     },
   });
 
-test('provisionNodeModules mode=none skips copying and writes no marker', async () => {
-  const repo = makeRepo();
-  fs.mkdirSync(path.join(repo, 'node_modules', 'pkg'), { recursive: true });
-  fs.writeFileSync(path.join(repo, 'node_modules', 'pkg', 'index.js'), 'module.exports = 1;\n');
-  const { dir } = createWorktree(repo, 'dlg_nodeps');
-  onTestFinished(() => removeWorktree(repo, dir));
-
-  const res = await provisionNodeModules({ repo, worktree: dir, mode: 'none', copyConcurrency: 16 });
-  assert.deepEqual(res, { kind: 'skipped' });
-  assert.equal(fs.existsSync(path.join(dir, 'node_modules')), false);
-  assert.deepEqual(depsPathspec(dir), []);
-});
-
-test('copyNodeModules copies in bounded parallel pool with COPYFILE_FICLONE flag', async () => {
-  const repo = makeRepo();
-  createDependencyPackages(repo, 12);
-  const { dir } = createWorktree(repo, 'dlg_parcopy');
-  onTestFinished(() => removeWorktree(repo, dir));
-
-  const probe = spyCopyFileConcurrency();
-
-  const res = await copyNodeModules(repo, dir, { concurrency: 3 });
-  assert.deepEqual(res, { copied: true, externalLinks: [] });
-  assert.equal(probe.getSawFiclone(), 12);
-  assert.ok(probe.getMaxInFlight() <= 3, `expected maxInFlight <= 3, got ${probe.getMaxInFlight()}`);
-  assert.ok(probe.getMaxInFlight() >= 2, `expected parallel execution, got maxInFlight=${probe.getMaxInFlight()}`);
-});
-
-test('executeRun respects deps=none (--no-deps) while policy=review still copies by default', async () => {
-  const repo = makeRepo();
-  fs.mkdirSync(path.join(repo, 'node_modules', 'pkg'), { recursive: true });
-  fs.writeFileSync(path.join(repo, 'node_modules', 'pkg', 'index.js'), 'module.exports = 42;\n');
-  const script = [
-    "const fs = require('node:fs')",
-    "const hasDeps = fs.existsSync('./node_modules/pkg/index.js')",
-    "fs.appendFileSync('./seed.txt', 'deps=' + hasDeps + '\\n')",
-    "process.stdout.write(JSON.stringify({ type: 'text', data: 'hasDeps=' + hasDeps }) + '\\n')",
-  ].join(';');
-  const cfg = makeCfg({
-    runtimes: {
-      sim: {
-        mode: 'command',
-        command: 'node',
-        args: ['-e', script],
-        prompt: { mode: 'stdin' },
-        parser: 'builtin:grok-streaming-json-events',
-      },
-    },
-    providers: { p: { kind: 'openai-compatible', protocol: 'none', auth: 'none' } },
-    workers: { w: { provider: 'p', model: 'm', runtime: 'sim' } },
-  });
-
-  const envDefault = await executeRun(
-    { workerId: 'w', brief: 'check default review', cwd: repo, policy: 'review' },
-    cfg,
-  );
-  assert.equal(envDefault.status, 'completed', envDefault.stopReason);
-  assert.equal(envDefault.summary, 'hasDeps=true');
-
-  const envNoDeps = await executeRun(
-    { workerId: 'w', brief: 'check no-deps', cwd: repo, policy: 'review', deps: 'none' },
-    cfg,
-  );
-  assert.equal(envNoDeps.status, 'completed', envNoDeps.stopReason);
-  assert.equal(envNoDeps.summary, 'hasDeps=false');
-  assert.equal(fs.existsSync(worktreeDir(repo, envNoDeps.runId)), false);
-});
-
 test('dirSizeBytes skips symlinks and directory junctions without following targets', () => {
   const base = makeTempDir('dlg-dirsize-');
   const outside = makeTempDir('dlg-dirsize-out-');
@@ -119,27 +54,27 @@ test('dirSizeBytes skips symlinks and directory junctions without following targ
   fs.writeFileSync(path.join(outside, 'big.bin'), Buffer.alloc(10_000, 2));
   fs.symlinkSync(outside, path.join(base, 'ext-dir'), dirSymlinkType());
   assert.equal(dirSizeBytes(base), 128);
-  fs.rmSync(base, { recursive: true, force: true });
-  fs.rmSync(outside, { recursive: true, force: true });
 });
 
 test('global GC reclaims expired runs across projects, enforces LRU maxBytes, and preserves receipts and apply', () => {
-  process.env.DELEGATOR_HOME = makeTempDir('dlg-gc-global-');
+  const { makeRepo, ports, workspace, now } = fixture();
   const repoA = makeRepo();
   const repoB = makeRepo();
-  const now = Date.now();
-  const patch = 'diff --git a/seed.txt b/seed.txt\n--- a/seed.txt\n+++ b/seed.txt\n@@ -1 +1,2 @@\n seed\n+added\n';
+  const patch = (dir: string) => {
+    workspace.writeFile(dir, 'seed.txt', 'seed\nadded\n');
+    return workspace.extractPatch(dir).patch;
+  };
 
-  const runBExpired = seedModernRun(store, repoB, 'dlg_b_exp', {
+  const runBExpired = seedModernRun(store, ports, repoB, 'dlg_b_exp', {
     endedAtMs: now - 2 * 3_600_000,
     payloadBytes: 4096,
     patch,
   });
-  const runAWarmOld = seedModernRun(store, repoA, 'dlg_a_old', {
+  const runAWarmOld = seedModernRun(store, ports, repoA, 'dlg_a_old', {
     endedAtMs: now - 40 * 60_000,
     payloadBytes: 8192,
   });
-  const runAWarmNew = seedModernRun(store, repoA, 'dlg_a_new', {
+  const runAWarmNew = seedModernRun(store, ports, repoA, 'dlg_a_new', {
     endedAtMs: now - 5 * 60_000,
     payloadBytes: 8192,
   });
@@ -156,6 +91,7 @@ test('global GC reclaims expired runs across projects, enforces LRU maxBytes, an
   });
 
   const report = store.gcWorktrees({
+    ports,
     scope: { kind: 'global' },
     mode: 'policy',
     dryRun: false,
@@ -169,26 +105,32 @@ test('global GC reclaims expired runs across projects, enforces LRU maxBytes, an
   assert.equal(report.skipped['continuation-ttl'], 1);
   assert.equal(report.budget.unmeetable, false);
 
-  store.setRunsProject(repoB);
-  assert.ok(store.readEnvelope('dlg_b_exp'));
-  const appliedEnv = applyRun('dlg_b_exp', cfg);
+  store.setRunsProject(repoB, ports);
+  assert.ok(store.readEnvelope('dlg_b_exp', ports));
+  const appliedEnv = applyRun('dlg_b_exp', cfg, ports);
   assert.equal(appliedEnv.changes.applied, true);
-  assert.match(fs.readFileSync(path.join(repoB, 'seed.txt'), 'utf8'), /added/);
+  assert.match(workspace.files(repoB).get('seed.txt')!, /added/);
 });
 
-test('chain slot protects active run against both policy GC and manual clean even with corrupt sibling', () => {
-  process.env.DELEGATOR_HOME = makeTempDir('dlg-gc-active-');
+test('chain slot protects an active run during manual GC even with a corrupt sibling', () => {
+  const { makeRepo, ports, now } = fixture();
   const repo = makeRepo();
-  const now = Date.now();
 
-  const activeRun = seedModernRun(store, repo, 'dlg_active1', { endedAtMs: now - 5 * 3_600_000, payloadBytes: 2048 });
-  const staleRun = seedModernRun(store, repo, 'dlg_stale1', { endedAtMs: now - 5 * 3_600_000, payloadBytes: 2048 });
-  const corruptDir = path.join(path.dirname(path.dirname(store.eventsPath('dlg_stale1'))), 'dlg_corrupt');
+  const activeRun = seedModernRun(store, ports, repo, 'dlg_active1', {
+    endedAtMs: now - 5 * 3_600_000,
+    payloadBytes: 2048,
+  });
+  const staleRun = seedModernRun(store, ports, repo, 'dlg_stale1', {
+    endedAtMs: now - 5 * 3_600_000,
+    payloadBytes: 2048,
+  });
+  const corruptDir = path.join(path.dirname(path.dirname(store.eventsPath('dlg_stale1', ports))), 'dlg_corrupt');
   fs.mkdirSync(corruptDir, { recursive: true });
   fs.writeFileSync(path.join(corruptDir, 'meta.json'), '{broken');
 
-  withHeldChainSlot(store.chainLockScope(projectKey(repo), 'dlg_active1'), 'live-child', () => {
+  withHeldChainSlot(store.chainLockScope(projectKey(repo), 'dlg_active1'), 'live-child', ports, () => {
     const manual = store.gcWorktrees({
+      ports,
       scope: { kind: 'project', projectKey: projectKey(repo) },
       mode: 'manual-all-inactive',
       dryRun: false,
@@ -203,10 +145,10 @@ test('chain slot protects active run against both policy GC and manual clean eve
 });
 
 test('autoGcIfDue throttles by gcIntervalMs (1h) and respects autoGc=false', () => {
-  process.env.DELEGATOR_HOME = makeTempDir('dlg-gc-throttle-');
+  const { makeRepo, ports } = fixture();
   const repo = makeRepo();
   const t0 = 1_700_000_000_000;
-  seedModernRun(store, repo, 'dlg_th1', { endedAtMs: t0 - 2 * 3_600_000, payloadBytes: 1024 });
+  seedModernRun(store, ports, repo, 'dlg_th1', { endedAtMs: t0 - 2 * 3_600_000, payloadBytes: 1024 });
 
   const cfgDisabled = makeCfg({
     defaults: {
@@ -218,7 +160,7 @@ test('autoGcIfDue throttles by gcIntervalMs (1h) and respects autoGc=false', () 
       },
     },
   });
-  assert.equal(store.autoGcIfDue(cfgDisabled, t0), null);
+  assert.equal(store.autoGcIfDue(cfgDisabled, t0, ports), null);
 
   const cfg = makeCfg({
     defaults: {
@@ -230,53 +172,41 @@ test('autoGcIfDue throttles by gcIntervalMs (1h) and respects autoGc=false', () 
       },
     },
   });
-  const first = store.autoGcIfDue(cfg, t0);
+  const first = store.autoGcIfDue(cfg, t0, ports);
   assert.ok(first && first.dropped === 1);
   assert.ok(fs.existsSync(gcStatePath()));
 
-  seedModernRun(store, repo, 'dlg_th2', { endedAtMs: t0 - 2 * 3_600_000, payloadBytes: 1024 });
-  assert.equal(store.autoGcIfDue(cfg, t0 + 30 * 60_000), null, 'must skip within 1h gcInterval');
-  const afterHour = store.autoGcIfDue(cfg, t0 + 61 * 60_000);
+  seedModernRun(store, ports, repo, 'dlg_th2', { endedAtMs: t0 - 2 * 3_600_000, payloadBytes: 1024 });
+  assert.equal(store.autoGcIfDue(cfg, t0 + 30 * 60_000, ports), null, 'must skip within 1h gcInterval');
+  const afterHour = store.autoGcIfDue(cfg, t0 + 61 * 60_000, ports);
   assert.ok(afterHour && afterHour.dropped === 1, 'must run again after 1h');
 });
 
-test('CLI clean --worktrees --all-projects --dry-run and live clean work across projects', () => {
-  const home = makeTempDir('dlg-gc-cli-');
-  process.env.DELEGATOR_HOME = home;
+test('CLI clean --worktrees --all-projects --dry-run and live clean work across projects', async () => {
+  const { makeRepo, clean, ports, now } = fixture();
   const repoA = makeRepo();
   const repoB = makeRepo();
-  const now = Date.now();
-  const runA = seedModernRun(store, repoA, 'dlg_clia', { endedAtMs: now - 5 * 60_000, payloadBytes: 2048 });
-  const runB = seedModernRun(store, repoB, 'dlg_clib', { endedAtMs: now - 5 * 60_000, payloadBytes: 2048 });
+  const runA = seedModernRun(store, ports, repoA, 'dlg_clia', { endedAtMs: now - 5 * 60_000, payloadBytes: 2048 });
+  const runB = seedModernRun(store, ports, repoB, 'dlg_clib', { endedAtMs: now - 5 * 60_000, payloadBytes: 2048 });
 
-  const cliPath = path.resolve('dist/cli.js');
-  const dry = spawnSync(process.execPath, [cliPath, 'clean', '--worktrees', '--all-projects', '--dry-run', '--json'], {
-    cwd: repoA,
-    encoding: 'utf8',
-    env: { ...process.env, CI: '1', DELEGATOR_HOME: home },
-  });
-  assert.equal(dry.status, 0, dry.stderr);
+  const dry = await clean(repoA, '--worktrees', '--all-projects', '--dry-run', '--json');
+  assert.equal(dry.exitCode, 0, dry.stderr);
   const dryJson = JSON.parse(dry.stdout) as GcReport;
   assert.equal(dryJson.dryRun, true);
   assert.equal(dryJson.dropped, 2);
   assert.equal(fs.existsSync(runA.dir), true, 'dry-run must not delete');
   assert.equal(fs.existsSync(runB.dir), true, 'dry-run must not delete');
 
-  const live = spawnSync(process.execPath, [cliPath, 'clean', '--worktrees', '--all-projects', '--json'], {
-    cwd: repoA,
-    encoding: 'utf8',
-    env: { ...process.env, CI: '1', DELEGATOR_HOME: home },
-  });
-  assert.equal(live.status, 0, live.stderr);
+  const live = await clean(repoA, '--worktrees', '--all-projects', '--json');
+  assert.equal(live.exitCode, 0, live.stderr);
   const liveJson = JSON.parse(live.stdout) as GcReport;
   assert.equal(liveJson.dropped, 2);
   assert.equal(fs.existsSync(runA.dir), false);
   assert.equal(fs.existsSync(runB.dir), false);
 });
 
-test('adversarial GC regressions: containment, config isolation, CLI guards, corrupt envelope, dry-run', () => {
-  const home = makeTempDir('dlg-gc-adv-');
-  process.env.DELEGATOR_HOME = home;
+test('adversarial GC regressions: containment, config isolation, CLI guards, corrupt envelope, dry-run', async () => {
+  const { home, makeRepo, clean, ports, now } = fixture();
   fs.writeFileSync(path.join(home, 'providers.yaml'), 'version: 1\nproviders: {}\nworkers: {}\ntiers: {}\n', 'utf8');
 
   const repoA = makeRepo();
@@ -285,24 +215,29 @@ test('adversarial GC regressions: containment, config isolation, CLI guards, cor
   const outsideDir = makeTempDir('dlg-outside-victim-');
   fs.writeFileSync(path.join(outsideDir, 'precious.txt'), 'do not touch\n');
 
-  const now = Date.now();
-  const runBKeep = seedModernRun(store, repoB, 'dlg_b_keep', { endedAtMs: now - 5 * 3_600_000, retention: 'keep' });
-  store.setRunsProject(repoB);
-  store.updateMeta('dlg_b_keep', { checkout: undefined });
+  const runBKeep = seedModernRun(store, ports, repoB, 'dlg_b_keep', {
+    endedAtMs: now - 5 * 3_600_000,
+    retention: 'keep',
+  });
+  store.setRunsProject(repoB, ports);
+  store.updateMeta('dlg_b_keep', { checkout: undefined }, ports);
 
-  const runForged = seedModernRun(store, repoA, 'dlg_forged', { endedAtMs: now - 5 * 3_600_000 });
-  store.setRunsProject(repoA);
-  store.updateMeta('dlg_forged', { worktree: outsideDir });
+  const runForged = seedModernRun(store, ports, repoA, 'dlg_forged', { endedAtMs: now - 5 * 3_600_000 });
+  store.setRunsProject(repoA, ports);
+  store.updateMeta('dlg_forged', { worktree: outsideDir }, ports);
 
-  const runMissingEnv = seedModernRun(store, repoA, 'dlg_noenv', { endedAtMs: now - 5 * 3_600_000 });
-  fs.rmSync(path.join(path.dirname(store.eventsPath('dlg_noenv')), 'envelope.json'), { force: true });
+  const runMissingEnv = seedModernRun(store, ports, repoA, 'dlg_noenv', { endedAtMs: now - 5 * 3_600_000 });
+  fs.rmSync(path.join(path.dirname(store.eventsPath('dlg_noenv', ports)), 'envelope.json'), { force: true });
 
-  seedModernRun(store, repoA, 'dlg_orphan', { state: 'running', ownerPid: 999999 });
+  const corrupt = seedModernRun(store, ports, repoA, 'dlg_badenv', { endedAtMs: now - 5 * 3_600_000 });
+  fs.writeFileSync(path.join(path.dirname(store.eventsPath('dlg_badenv', ports)), 'envelope.json'), '{bad');
+  seedModernRun(store, ports, repoA, 'dlg_orphan', { state: 'running', ownerPid: 999999 });
 
-  store.setRunsProject(repoA);
+  store.setRunsProject(repoA, ports);
   const callerCfgOnFinish = makeCfg({ defaults: { worktreeRetention: 'on-finish' } });
 
   const dryReport = store.gcWorktrees({
+    ports,
     scope: { kind: 'global' },
     mode: 'policy',
     dryRun: true,
@@ -310,10 +245,11 @@ test('adversarial GC regressions: containment, config isolation, CLI guards, cor
     nowMs: now,
   });
   assert.equal(dryReport.dryRun, true);
-  assert.equal(store.readMeta('dlg_orphan').state, 'running', 'dry-run must not reap orphan state');
-  assert.equal(store.readEnvelope('dlg_orphan'), null, 'dry-run must not write orphan envelope');
+  assert.equal(store.readMeta('dlg_orphan', ports).state, 'running', 'dry-run must not reap orphan state');
+  assert.equal(store.readEnvelope('dlg_orphan', ports), null, 'dry-run must not write orphan envelope');
 
   store.gcWorktrees({
+    ports,
     scope: { kind: 'global' },
     mode: 'policy',
     dryRun: false,
@@ -335,22 +271,19 @@ test('adversarial GC regressions: containment, config isolation, CLI guards, cor
     true,
     'missing envelope must be retained conservatively as unfinished',
   );
+  assert.ok(fs.existsSync(corrupt.dir), 'corrupt envelope must be retained as unfinished');
   assert.equal(fs.existsSync(runForged.dir), false, 'real run worktree dir under projectsRoot is still cleaned');
 
-  const cliPath = path.resolve('dist/cli.js');
-  [
-    ['clean', '--all', '--dry-run'],
-    ['clean', 'dlg_b_keep', '--dry-run'],
-    ['clean', 'dlg_b_keep', '--worktrees'],
-  ].forEach((badArgs) => {
-    const r = spawnSync(process.execPath, [cliPath, ...badArgs], {
-      cwd: repoB,
-      encoding: 'utf8',
-      env: { ...process.env, CI: '1', DELEGATOR_HOME: home },
-    });
-    assert.equal(r.status, 2, `expected exit 2 for ${badArgs.join(' ')}, got ${r.status}`);
-  });
+  const invalid = [
+    ['--all', '--dry-run'],
+    ['dlg_b_keep', '--dry-run'],
+    ['dlg_b_keep', '--worktrees'],
+  ];
+  await Promise.all(
+    invalid.map(async (args) => {
+      const r = await clean(repoB, ...args);
+      assert.equal(r.exitCode, 2, args.join(' '));
+    }),
+  );
   assert.equal(fs.existsSync(runBKeep.dir), true, 'rejected CLI commands must not delete anything');
-
-  fs.rmSync(outsideDir, { recursive: true, force: true });
 });

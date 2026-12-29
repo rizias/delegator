@@ -1,6 +1,7 @@
 # build output & dependencies
 node_modules/
 dist/
+coverage/
 *.tgz
 *.log
 

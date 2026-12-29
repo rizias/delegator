@@ -1,18 +1,18 @@
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import type { DelegatorConfig } from '../src/types.ts';
 import { mustExist } from './helpers/batch-a.ts';
+import { makeTempDir } from './helpers/temp.ts';
 
-process.env.DELEGATOR_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-breaker-sel-'));
+process.env.DELEGATOR_HOME = makeTempDir('dlg-breaker-sel-');
 
 const { loadConfig, ConfigError } = await import('../src/config.ts');
 const { resolveRunPlan } = await import('../src/registry.ts');
 const { writeState } = await import('../src/state.ts');
 
-function configLines(body: string[]): string[] {
+function configLines(home: string, body: string[]): string[] {
   return [
     'version: 1',
     'defaults:',
@@ -30,7 +30,7 @@ function configLines(body: string[]): string[] {
     '    mode: command',
     '    protocol: anthropic',
     '    auth: none',
-    '    command: dlg-definitely-not-on-path-zzzz',
+    `    command: ${JSON.stringify(path.join(home, 'missing-executable'))}`,
     '    args: []',
     '    output: { parser: builtin:generic-lines }',
     ...body,
@@ -39,9 +39,9 @@ function configLines(body: string[]): string[] {
 }
 
 function loadYaml(body: string[]): DelegatorConfig {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-breaker-sel-case-'));
+  const home = makeTempDir('dlg-breaker-sel-case-');
   process.env.DELEGATOR_HOME = home;
-  fs.writeFileSync(path.join(home, 'providers.yaml'), configLines(body).join('\n'), 'utf8');
+  fs.writeFileSync(path.join(home, 'providers.yaml'), configLines(home, body).join('\n'), 'utf8');
   return loadConfig(home);
 }
 

@@ -1,12 +1,10 @@
+import { makeTempDir } from './helpers/temp.ts';
 import { test, vi } from 'vitest';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import path from 'node:path';
-import os from 'node:os';
 import type { FailureClass } from '../src/classify.ts';
 import { assertAll, makeDefaultConfig, mustExist, repeatCheck } from './helpers/batch-a.ts';
 
-process.env.DELEGATOR_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-test-'));
+process.env.DELEGATOR_HOME = makeTempDir('dlg-test-');
 const { recordWorkerOutcome, workerBreakerView } = await import('../src/breaker.ts');
 
 const defaults = makeDefaultConfig().defaults;

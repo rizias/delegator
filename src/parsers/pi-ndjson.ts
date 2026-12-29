@@ -14,10 +14,21 @@ export const piNdjsonParser: ParserPreset = {
     } catch {
       return { ts: Date.now(), stream, kind: 'output', raw };
     }
-    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return { ts: Date.now(), stream, kind: 'output', raw };
+    if (!isRecord(parsed)) return { ts: Date.now(), stream, kind: 'output', raw };
+    const obj = parsed;
+    const failure = piFailure(obj);
+    if (failure) {
+      const tokens = usageFromObject(obj);
+      return {
+        ts: Date.now(),
+        stream,
+        kind: 'error',
+        text: failure,
+        isError: true,
+        raw,
+        ...(tokens ? { tokens } : {}),
+      };
     }
-    const obj = parsed as Record<string, unknown>;
     if (obj.type === 'turn_start') return { ts: Date.now(), stream, kind: 'turn', raw };
     if (obj.type === 'message_end' && assistantRole(obj)) {
       const text = assistantText(obj);
@@ -37,7 +48,7 @@ export const piNdjsonParser: ParserPreset = {
   finalSummary(stdoutTail: string, events: WorkerEvent[]): string {
     for (let i = events.length - 1; i >= 0; i--) {
       const ev = events[i]!;
-      if (ev.kind === 'result' && ev.text) return ev.text;
+      if ((ev.kind === 'result' || ev.kind === 'error') && ev.text) return ev.text;
       if (ev.kind !== 'result') continue;
       const text = textFromRaw(ev.raw);
       if (text) return text;
@@ -72,14 +83,41 @@ export const piNdjsonParser: ParserPreset = {
   },
 };
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
 function assistantRole(obj: Record<string, unknown>): boolean {
-  const message = obj.message;
-  return (
-    message !== null &&
-    typeof message === 'object' &&
-    !Array.isArray(message) &&
-    (message as Record<string, unknown>).role === 'assistant'
-  );
+  return isRecord(obj.message) && obj.message.role === 'assistant';
+}
+
+function firstText(...values: unknown[]): string | undefined {
+  return values.find((v): v is string => typeof v === 'string' && v.trim().length > 0);
+}
+
+function finalMessage(obj: Record<string, unknown>): Record<string, unknown> {
+  if (obj.type === 'agent_end' && Array.isArray(obj.messages)) {
+    const messages: unknown[] = obj.messages;
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const entry = messages[i];
+      if (isRecord(entry) && entry.role === 'assistant') return entry;
+    }
+  }
+  return isRecord(obj.message) ? obj.message : obj;
+}
+
+function piFailure(obj: Record<string, unknown>): string | undefined {
+  if (obj.type === 'error') {
+    const error = isRecord(obj.error) ? obj.error.message : obj.error;
+    return firstText(obj.errorMessage, error, obj.message, obj.detail) ?? 'Pi reported an error';
+  }
+  const source = finalMessage(obj);
+  if (source.role !== undefined && source.role !== 'assistant') return;
+  const detail = firstText(source.errorMessage, obj.errorMessage);
+  if (detail) return detail;
+  if (source.stopReason === 'error' || obj.stopReason === 'error') {
+    return firstText(source.error, obj.error, obj.detail, obj.message) ?? 'Pi assistant stopped with an error';
+  }
 }
 
 function assistantText(obj: Record<string, unknown>): string {

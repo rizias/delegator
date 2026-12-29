@@ -9,7 +9,7 @@ import { failureText } from '../src/runner.ts';
 import { classifyFailure } from '../src/classify.ts';
 import { workerEnv } from '../src/proc.ts';
 import { assertAll, isWin32, mustExist, withEnv } from './helpers/batch-a.ts';
-import { makeTempDir } from './helpers/git.ts';
+import { makeTempDir } from './helpers/temp.ts';
 
 process.env.DELEGATOR_HOME = makeTempDir('dlg-claude-runtime-');
 const claudeDescriptor = mustExist(mergedRuntimeDescriptors({}).claude, 'claude descriptor');

@@ -1,16 +1,18 @@
+import { parseDocument } from 'yaml';
+import { memoryRunFs } from './helpers/integration.ts';
+import { createFakeClock } from './helpers/ports.ts';
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import type { DelegatorConfig } from '../src/types.ts';
 import type { DelegatorState } from '../src/state.ts';
-import { disabledTargetLines, makeJsonResponse, requireDefined, withPatchedFetch } from './helpers/batch-b.ts';
-import { makeTempDir } from './helpers/git.ts';
+import { disabledTargetLines, makeJsonResponse, requireDefined } from './helpers/batch-b.ts';
+import { canonicalTmpDir, makeTempDir } from './helpers/temp.ts';
 
 process.env.DELEGATOR_HOME = makeTempDir('dlg-disabled-unit-import-');
 
-const { ConfigError, loadConfig, parseHandle } = await import('../src/config.ts');
+const { ConfigError, loadConfig, parseHandle, updateProviderDisabled } = await import('../src/config.ts');
 const {
   isWorkerDisabled,
   listWorkers,
@@ -49,6 +51,36 @@ function loadYaml(body: string[], defaultModelLines: string[] = []): DelegatorCo
   process.env.DELEGATOR_HOME = home;
   return loadConfig(home);
 }
+
+test.each([
+  ['null', ''],
+  ['~', ''],
+  ['null', ' # keep me'],
+  ['~', ' # keep me'],
+  ['Null', ' # keep me'],
+  ['NULL', ''],
+])('disabling a null model preserves the rest of the line: %s%s', (token, comment) => {
+  const ports = { fs: memoryRunFs(), clock: createFakeClock(), configHome: 'config' };
+  const file = path.join(ports.configHome, 'providers.yaml');
+  const prefix = 'providers:\n  p:\n    models:\n      a:';
+  ports.fs.writeFileSync(file, prefix + ' ' + token + comment + '\n      b: {}\n');
+  updateProviderDisabled('p', 'a', true, ports);
+  const updated = ports.fs.readFileSync(file, 'utf8');
+  assert.equal(updated, prefix + comment + '\n        disabled: true\n      b: {}\n');
+  const doc = parseDocument(updated, { uniqueKeys: true });
+  assert.deepEqual(doc.errors, []);
+  assert.equal(doc.getIn(['providers', 'p', 'models', 'a', 'disabled']), true);
+});
+
+test('disabling a null model inside a flow mapping keeps its sibling and comment', () => {
+  const ports = { fs: memoryRunFs(), clock: createFakeClock(), configHome: 'config' };
+  const file = path.join(ports.configHome, 'providers.yaml');
+  const prefix = 'providers:\n  p:\n    models: { a: ';
+  const suffix = ', b: {} } # keep me';
+  ports.fs.writeFileSync(file, prefix + '~' + suffix);
+  updateProviderDisabled('p', 'a', true, ports);
+  assert.equal(ports.fs.readFileSync(file, 'utf8'), prefix + '{ disabled: true }' + suffix);
+});
 
 test('schema accepts only literal true and preserves absent disabled fields', () => {
   const enabled = loadYaml([
@@ -202,7 +234,7 @@ test('council rejects disabled proposers and aggregators during preflight', asyn
     maxRetriesPerWorker: 0,
   };
   await assert.rejects(
-    () => runCouncil({ task: 'x', cwd: os.tmpdir(), options }, cfg),
+    () => runCouncil({ task: 'x', cwd: canonicalTmpDir(), options }, cfg),
     /provider "parked" is disabled/,
   );
   await assert.rejects(
@@ -210,7 +242,7 @@ test('council rejects disabled proposers and aggregators during preflight', asyn
       runCouncil(
         {
           task: 'x',
-          cwd: os.tmpdir(),
+          cwd: canonicalTmpDir(),
           options: { ...options, models: [{ handle: 'live/a' }, { handle: 'live/b' }] },
           aggregateWith: 'parked/judge',
         },
@@ -228,16 +260,15 @@ test('model discovery refuses disabled providers and filters disabled declared m
     'tiers: {}',
   ]);
   let called = false;
-  await withPatchedFetch(
-    async () => {
-      called = true;
-      throw new Error('must not call');
-    },
-    async () => {
-      await assert.rejects(() => fetchProviderModels('p', disabled), /provider "p" is disabled/);
-      assert.equal(called, false);
-    },
+  const forbiddenFetch: typeof fetch = async () => {
+    called = true;
+    throw new Error('must not call');
+  };
+  await assert.rejects(
+    () => fetchProviderModels('p', disabled, { fetchImpl: forbiddenFetch }),
+    /provider "p" is disabled/,
   );
+  assert.equal(called, false);
 
   const mixed = loadYaml([
     'providers:',
@@ -251,10 +282,7 @@ test('model discovery refuses disabled providers and filters disabled declared m
     'workers: {}',
     'tiers: {}',
   ]);
-  await withPatchedFetch(
-    async () => makeJsonResponse({ data: [{ id: 'hidden' }, { id: 'visible' }, { id: 'undeclared' }] }),
-    async () => {
-      assert.deepEqual((await fetchProviderModels('p', mixed)).models, ['undeclared', 'visible']);
-    },
-  );
+  const fetchImpl: typeof fetch = async () =>
+    makeJsonResponse({ data: [{ id: 'hidden' }, { id: 'visible' }, { id: 'undeclared' }] });
+  assert.deepEqual((await fetchProviderModels('p', mixed, { fetchImpl })).models, ['undeclared', 'visible']);
 });

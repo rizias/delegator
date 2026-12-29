@@ -1,17 +1,16 @@
-import { afterEach, expect, test, vi } from 'vitest';
+import { expect, test, vi } from 'vitest';
 import type { DelegatorConfig, InProcessRuntime } from '../src/types.ts';
 import { makeBatchConfig } from './helpers/batch-c.ts';
-import { createFastSleepClock, createFsError, createRuntimePorts } from './helpers/ports.ts';
+import { createRuntimePorts, defaultWorkspace } from '../src/default-ports.ts';
+import { createFastSleepClock, createFsError } from './helpers/ports.ts';
 import { createMetaDoneRenameFault } from './helpers/wave4.ts';
-import { makeTempDir } from './helpers/git.ts';
+import { makeTempDir } from './helpers/temp.ts';
 
 process.env.DELEGATOR_HOME = makeTempDir('dlg-post-finalize-');
 const store = await import('../src/runstore.ts');
 const { executeRun } = await import('../src/runner.ts');
 
-afterEach(() => {
-  vi.restoreAllMocks();
-});
+const workspace = { ...defaultWorkspace, classifyRepo: () => 'none' as const };
 
 function makeConfig(): DelegatorConfig {
   return makeBatchConfig({
@@ -38,7 +37,7 @@ test('transient meta.json failure after finalize still closes meta as done', asy
   const repo = makeTempDir('dlg-post-meta-once-');
   store.setRunsProject(repo);
   const fault = createMetaDoneRenameFault(1, () => new Error('simulated meta done failure'));
-  const ports = createRuntimePorts({ clock: createFastSleepClock(), fs: fault.fs });
+  const ports = createRuntimePorts({ workspace, clock: createFastSleepClock(), fs: fault.fs });
 
   const env = await executeRun({ workerId: 'w', brief: 'ok', cwd: repo, policy: 'review', ports }, makeConfig(), {
     api: makeOkRuntime(),
@@ -54,9 +53,9 @@ test('transient meta.json failure after finalize still closes meta as done', asy
 test('persistent meta.json failure after finalize warns and returns saved envelope', async () => {
   const repo = makeTempDir('dlg-post-meta-persist-');
   store.setRunsProject(repo);
-  const stderrSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const stderrSpy = vi.fn<(msg: string) => void>();
   const fault = createMetaDoneRenameFault(Infinity, () => createFsError('EACCES', 'EACCES persistent meta'));
-  const ports = createRuntimePorts({ clock: createFastSleepClock(), fs: fault.fs });
+  const ports = createRuntimePorts({ workspace, clock: createFastSleepClock(), fs: fault.fs, warn: stderrSpy });
 
   const env = await executeRun({ workerId: 'w', brief: 'ok', cwd: repo, policy: 'review', ports }, makeConfig(), {
     api: makeOkRuntime(),

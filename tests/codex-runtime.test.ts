@@ -1,15 +1,13 @@
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import path from 'node:path';
-import os from 'node:os';
-import type { DelegatorConfig, RuntimeContext, TierConfig, WorkerConfig, WorkerRuntimeAdapter } from '../src/types.ts';
+import { canonicalTmpDir } from './helpers/temp.ts';
+import type { DelegatorConfig, RuntimeContext, TierConfig, WorkerConfig } from '../src/types.ts';
 import { makeDefaultConfig, mustExist } from './helpers/batch-a.ts';
-import { makeTempGitRepo } from './helpers/git.ts';
-
-const { descriptorToAdapter } = await import('../src/runtimes/factory.ts');
-const { mergedRuntimeDescriptors } = await import('../src/config.ts');
-process.env.DELEGATOR_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-codex-runtime-'));
+import { integration, jsonLine, memoryRunFs } from './helpers/integration.ts';
+import { descriptorToAdapter } from '../src/runtimes/factory.ts';
+import { mergedRuntimeDescriptors } from '../src/config.ts';
+import { executeRun } from '../src/runner.ts';
 const codexRuntime = descriptorToAdapter('codex', mustExist(mergedRuntimeDescriptors({}).codex, 'codex descriptor'));
 
 function cxCtx(workerOver: Partial<WorkerConfig>): RuntimeContext {
@@ -59,11 +57,6 @@ test('extraArgs reasoning effort wins — never a duplicate -c (migration safety
   assert.equal(efforts[0], 'model_reasoning_effort="low"', 'the explicit extraArgs value wins');
 });
 
-process.env.DELEGATOR_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-cx-'));
-const { executeRun } = await import('../src/runner.ts');
-const { _assumeBinariesForTest } = await import('../src/registry.ts');
-_assumeBinariesForTest(['codex']);
-
 const BRIEF = '## Goal\nwrite specs\n## Definition of done\nfiles exist\n';
 
 function baseConfig(tiers: Record<string, TierConfig>): DelegatorConfig {
@@ -74,7 +67,7 @@ function baseConfig(tiers: Record<string, TierConfig>): DelegatorConfig {
   });
 }
 
-function codexStub(fileChangePath: string): WorkerRuntimeAdapter {
+function codexRun(fileChangePath: string) {
   const events = [
     { type: 'thread.started', thread_id: 'test-thread' },
     {
@@ -89,28 +82,21 @@ function codexStub(fileChangePath: string): WorkerRuntimeAdapter {
     { type: 'item.completed', item: { id: 'item_2', type: 'agent_message', text: 'done' } },
     { type: 'turn.completed', usage: { input_tokens: 1, output_tokens: 2, reasoning_output_tokens: 0 } },
   ];
-  const script = [
-    "require('node:fs').writeFileSync('out.txt','ok')",
-    `for(const event of ${JSON.stringify(events)})process.stdout.write(JSON.stringify(event)+'\\n')`,
-    'process.exit(0)',
-  ].join(';');
-  return {
-    ...codexRuntime,
-    id: 'cx',
-    binary: 'node',
-    preflight: undefined,
-    buildSpawn: (ctx) => ({ command: 'node', args: ['-e', script], env: {}, cwd: ctx.worktree, stdinData: ctx.brief }),
-  };
+  const { request } = integration({
+    home: path.resolve('mem-codex'),
+    fs: memoryRunFs(false),
+    worker: ({ cwd }, workspace) => {
+      workspace.writeFile(cwd, 'out.txt', 'ok');
+      return events.map(jsonLine);
+    },
+  });
+  return executeRun({ ...request, tier: 't', brief: BRIEF }, cfg, { codex: codexRuntime });
 }
 
 const cfg = baseConfig({ t: { chain: ['cx'], fallback: 'report' } });
 
 test('E2E: outside file_change path → status failed, isolation-unverified error', async () => {
-  const repo = makeTempGitRepo('dlg-cx-repo-');
-  const outside = path.join(os.tmpdir(), 'dlg-cx-outside.txt');
-  const env = await executeRun({ tier: 't', brief: BRIEF, cwd: repo, policy: 'review' }, cfg, {
-    codex: codexStub(outside),
-  });
+  const env = await codexRun(path.join(canonicalTmpDir(), 'dlg-cx-outside.txt'));
   assert.equal(env.status, 'failed', `expected failed but got ${env.status}: ${env.stopReason}`);
   assert.ok(
     env.errors.some((e) => e.type === 'isolation-unverified'),
@@ -119,10 +105,7 @@ test('E2E: outside file_change path → status failed, isolation-unverified erro
 });
 
 test('E2E: inside file_change path → status completed, no isolation-unverified error, out.txt touched', async () => {
-  const repo = makeTempGitRepo('dlg-cx-repo-');
-  const env = await executeRun({ tier: 't', brief: BRIEF, cwd: repo, policy: 'review' }, cfg, {
-    codex: codexStub('out.txt'),
-  });
+  const env = await codexRun('out.txt');
   assert.equal(env.status, 'completed', `expected completed but got ${env.status}: ${env.stopReason}`);
   assert.ok(
     !env.errors.some((e) => e.type === 'isolation-unverified'),
@@ -140,31 +123,23 @@ function effortCfg(): DelegatorConfig {
   return c;
 }
 
-function captureStub(sink: { effort?: string }): WorkerRuntimeAdapter {
-  return {
-    ...codexRuntime,
-    id: 'cx',
-    binary: 'node',
-    preflight: undefined,
-    buildSpawn: (ctx) => {
-      sink.effort = ctx.resolved.worker.reasoningEffort;
-      return { command: 'node', args: ['-e', 'process.exit(0)'], env: {}, cwd: ctx.worktree, stdinData: ctx.brief };
-    },
-  };
+async function effortArgs(effortOverride?: string) {
+  const { request, spawn } = integration({
+    home: path.resolve('mem-codex-effort'),
+    fs: memoryRunFs(false),
+    worker: () => [],
+  });
+  const env = await executeRun({ ...request, tier: 't', brief: BRIEF, effortOverride }, effortCfg(), {
+    codex: codexRuntime,
+  });
+  assert.equal(env.status, 'completed', env.stopReason);
+  return mustExist(spawn.spawnStreaming.mock.calls[0])[0].args;
 }
 
 test('effortOverride replaces the worker default at run time', async () => {
-  const repo = makeTempGitRepo('dlg-cx-repo-');
-  const sink: { effort?: string } = {};
-  await executeRun({ tier: 't', brief: BRIEF, cwd: repo, policy: 'review', effortOverride: 'xhigh' }, effortCfg(), {
-    codex: captureStub(sink),
-  });
-  assert.equal(sink.effort, 'xhigh', 'override wins over the worker default (low)');
+  assert.ok((await effortArgs('xhigh')).includes('model_reasoning_effort="xhigh"'));
 });
 
 test('no override → the worker default reasoningEffort is used', async () => {
-  const repo = makeTempGitRepo('dlg-cx-repo-');
-  const sink: { effort?: string } = {};
-  await executeRun({ tier: 't', brief: BRIEF, cwd: repo, policy: 'review' }, effortCfg(), { codex: captureStub(sink) });
-  assert.equal(sink.effort, 'low', 'falls back to the configured default');
+  assert.ok((await effortArgs()).includes('model_reasoning_effort="low"'));
 });

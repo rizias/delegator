@@ -2,8 +2,8 @@
 
 These are **priors, not measurements** — informed starting assumptions you calibrate with
 `dlg gain --history` and your own outcomes. Model lineups shift fast; recheck quarterly. delegator
-ships **no built-in model assignments**: every worker is a handle or named profile *you* declared in
-`~/.delegator/providers.yaml`, so read the names below as *examples* — yours depend on your config —
+ships **no built-in model assignments**: every worker is a handle or named profile _you_ declared in
+`~/.delegator/providers.yaml`, so read the names below as _examples_ — yours depend on your config —
 and map them to your own handles.
 
 ---
@@ -14,7 +14,7 @@ delegator has **no router model**: the orchestrator (you) chooses a worker; the 
 dispatches, bounds, isolates, and verifies. Two ways to choose:
 
 - **A handle** — `dlg run -w <handle>`, where a handle is `[runtime/]provider/model`
-  (e.g. `zai/glm-5.2`, `openai-codex/gpt-6.1-sol`, `pi/openai-codex/gpt-6.1-sol`, `anthropic/claude-sonnet-5-5`). This is
+  (e.g. `zai/glm-5.3`, `openai-codex/gpt-6.2-sol`, `pi/openai-codex/gpt-6.2-sol`, `anthropic/claude-sonnet-5-5`). This is
   the primary path.
 - **Per-model `fallback:`** — a model can declare `fallback: <handle>` (or a list). If the primary
   fails with a provider-class error, the core can advance to another available candidate.
@@ -33,18 +33,18 @@ It supports saved codex, grok, claude, and opencode sessions in Git worktrees. U
 return `continue-unsupported`; an active chain returns `continue-locked`. Undo applied descendants
 before their parent. Unapplied descendants do not block undo.
 
-You still choose by **task shape**. The classes below are guidance for *which kind of worker fits* —
+You still choose by **task shape**. The classes below are guidance for _which kind of worker fits_ —
 not config you must create:
 
-| Task shape | Examples | Reach for |
-|---|---|---|
-| Mechanical, fully specified | scaffolding, DTOs, renames across files, tests from a written spec, format migrations | a fast mechanical worker (a GLM / MiMo-style handle, or `openai-codex/gpt-6-luna`) |
-| Standard implementation from a clean brief | a function/class to spec, CRUD endpoints, doc edits, a bugfix with a repro | a solid mid worker (e.g. `zai/glm-5.2`, `openai-codex/gpt-6.1-sol`) at `policy: review` |
-| The same, but the mid worker struggled | a larger multi-step change, a refactor that spans more than it looked | one rung up (e.g. from `zai/glm-5.2` to `openai-codex/gpt-6.1-sol`, and only from sol to `openai-codex/gpt-6-astra`) |
-| Hard but delegable reasoning | cross-file refactor, bounded debugging with a repro, perf work with a profile | a strong worker at higher `--effort` (e.g. `openai-codex/gpt-6.1-sol` high) |
-| Cross-vendor second opinion | review my diff, critique this design | a worker from a *different vendor* than the orchestrator — different blind spots |
-| Long-context digestion | analyze a giant log, summarize a whole module, repo-wide inventory | a large-context handle; output a summary, never a diff |
-| Context-free one-shot | boilerplate config, regex, SQL from a schema, sample data | a `mode: direct-api` handle (one HTTP call, no agent loop) |
+| Task shape                                 | Examples                                                                              | Reach for                                                                                                              |
+| ------------------------------------------ | ------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| Mechanical, fully specified                | scaffolding, DTOs, renames across files, tests from a written spec, format migrations | a fast mechanical worker (a GLM / MiMo-style handle, or `openai-codex/gpt-6-luna`)                                     |
+| Standard implementation from a clean brief | a function/class to spec, CRUD endpoints, doc edits, a bugfix with a repro            | a solid mid worker (e.g. `zai/glm-5.3`, `openai-codex/gpt-6.2-sol`) at `policy: review`                                |
+| The same, but the mid worker struggled     | a larger multi-step change, a refactor that spans more than it looked                 | one rung up (e.g. from `zai/glm-5.3` to `openai-codex/gpt-6.2-sol`, and only from sol to `openai-codex/gpt-6.3-astra`) |
+| Hard but delegable reasoning               | cross-file refactor, bounded debugging with a repro, perf work with a profile         | a strong worker at higher `--effort` (e.g. `openai-codex/gpt-6.2-sol` high)                                            |
+| Cross-vendor second opinion                | review my diff, critique this design                                                  | a worker from a _different vendor_ than the orchestrator — different blind spots                                       |
+| Long-context digestion                     | analyze a giant log, summarize a whole module, repo-wide inventory                    | a large-context handle; output a summary, never a diff                                                                 |
+| Context-free one-shot                      | boilerplate config, regex, SQL from a schema, sample data                             | a `mode: direct-api` handle (one HTTP call, no agent loop)                                                             |
 
 **Never delegated** — stays with the orchestrator or its native top-tier subagents: architecture
 decisions, security-sensitive changes, novel algorithms, anything where the brief would be longer than
@@ -56,7 +56,7 @@ Apply in order; first match wins.
 
 1. **Sensitive scope** (touches secrets/auth/payments)? → do it yourself, or use only a worker on a
    provider you control; keep it off external clouds. delegator never copies your keys, and a worker
-   only ever receives its own provider's credential — but the *judgment* is still yours.
+   only ever receives its own provider's credential — but the _judgment_ is still yours.
 2. **Trivial one-off** (one read, a one-line edit, a single command)? → do it yourself; delegation
    overhead exceeds the task.
 3. **Needs your session context** (depends on the conversation, on decisions written nowhere)? → do it
@@ -68,7 +68,7 @@ Apply in order; first match wins.
    commands set. The bread-and-butter case.
 6. **Hard but delegable reasoning** (a repro exists, scope is bounded)? → a strong handle at higher
    `--effort`, budget ~20m, `policy: review` or `plan-first`.
-7. **Want vendor diversity on a judgment call?** → a handle from a *different* vendor. This is where
+7. **Want vendor diversity on a judgment call?** → a handle from a _different_ vendor. This is where
    distinct failure modes matter.
 8. **Many independent sub-tasks?** → fan out N runs (each its own worktree); integrate the patches
    yourself. Check concurrency first (§2.1).
@@ -79,7 +79,7 @@ Apply in order; first match wins.
 Keep parallelism proportional to independent work; extra workers consume extra usage.
 
 - Default concurrency is 2–3 runs. Raise only after `gain --history` shows a batch actually paying off.
-- Fan out only over *genuinely independent* units (separate modules/files, no shared decisions).
+- Fan out only over _genuinely independent_ units (separate modules/files, no shared decisions).
   Sequential work — read, then synthesize, then write — is ONE worker, not a pipeline of swarms.
 - Bound the batch before launching: N runs × budget each, stated out loud. A batch is an orchestration
   decision, not a default.
@@ -100,10 +100,10 @@ Keep parallelism proportional to independent work; extra workers consume extra u
 **Native subagents vs delegator** — the practical split when the orchestrator is Claude Code:
 
 - Native (haiku/sonnet subagents): when the task needs harness trust, session integration, or the
-  tight tool permissions you already configured. They also *share Claude's pool*.
+  tight tool permissions you already configured. They also _share Claude's pool_.
 - Delegator: separate worker pools, vendor diversity, local/open model support, and runaway protection
   with hard budgets. Your review surface is the brief plus the envelope.
-- Rule of thumb: *judgment near the session → native; volume away from the session → delegator.*
+- Rule of thumb: _judgment near the session → native; volume away from the session → delegator._
 
 ### 2.3 Council — fan one task across several models
 
@@ -116,9 +116,9 @@ bounded mechanical task. Full envelope: [USAGE.md](USAGE.md).
 
 ## 3. The pool rule — shared vs separate pools
 
-**The win is about shared vs separate *usage pools*, not pricing shape.** A worker on the *same*
+**The win is about shared vs separate _usage pools_, not pricing shape.** A worker on the _same_
 subscription as the orchestrator shares its usage window, so delegating to it does **not** relieve the
-orchestrator's limit — the work just moves inside the same pool. A worker on a *different* subscription
+orchestrator's limit — the work just moves inside the same pool. A worker on a _different_ subscription
 is a separate pool and genuinely buys back the orchestrator's own window.
 
 For native subscription examples using the same CLI login:
@@ -151,9 +151,9 @@ config; calibrate with `gain`.
 - **DeepSeek** — a solid standard fallback (Flash) and the reasoning / long-context worker (Pro,
   large context). Keep hard budgets on long agentic runs.
 - **Codex family (ChatGPT subscription, `codex` runtime, model set by the handle)** — a three-rung
-  ladder, and the rung matters more than the vendor: `gpt-6.1-sol` is the main worker for any standard
+  ladder, and the rung matters more than the vendor: `gpt-6.2-sol` is the main worker for any standard
   brief, and at high `--effort` also for hard debugging and complex refactors; `gpt-6-luna` is the
-  cheap lane for mechanical, fully specified edits; `gpt-6-astra` is the escalation to reach for only
+  cheap lane for mechanical, fully specified edits; `gpt-6.3-astra` is the escalation to reach for only
   when sol visibly struggles, at five times sol's price. Climb one rung at a time — the top rung costs several times the bottom one and
   buys nothing on work a lower rung already finishes. A different vendor's distinct failure modes are
   the whole point of keeping Codex for second opinions. **Note:** the `codex` runtime speaks only the OpenAI

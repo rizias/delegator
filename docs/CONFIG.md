@@ -37,12 +37,12 @@ Unknown keys in user configuration are ignored with a warning on stderr: they ma
 from another version of `dlg`. Invalid values for known keys still stop the command. Loading does not
 rewrite the file.
 
-| Field                                        | Values                                        | Meaning                                          |
-| -------------------------------------------- | --------------------------------------------- | ------------------------------------------------ |
-| `verify.build`, `verify.test`, `verify.lint` | command string or `{ command, win?, posix? }` | Verification commands.                           |
-| `verify.timeoutMs`                           | positive integer                              | Verification timeout in milliseconds.            |
-| `verify.shell`                               | string                                        | Shell used for verification commands.            |
-| `restrict.workers`, `restrict.tiers`         | string list                                   | Project allow-lists for workers or legacy tiers. |
+| Field                                        | Values                                        | Meaning                                                                                                                                |
+| -------------------------------------------- | --------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `verify.build`, `verify.test`, `verify.lint` | command string or `{ command, win?, posix? }` | Verification commands.                                                                                                                 |
+| `verify.timeoutMs`                           | positive integer                              | Verification timeout in milliseconds.                                                                                                  |
+| `verify.shell`                               | string                                        | Shell used for verification commands.                                                                                                  |
+| `restrict.workers`, `restrict.tiers`         | string list                                   | Project allow-lists narrow global lists by intersection. An empty list (`[]`) or empty intersection denies all entries for that field. |
 
 Durations accept `500ms`, `90s`, `10m`, `2h`, or a plain millisecond number.
 
@@ -79,6 +79,13 @@ providers:
 
 `dlg run` with no `-w` uses `defaults.model`.
 
+- **Account safety note — do not configure Antigravity as a worker.** Do not wire console
+  Antigravity, Antigravity OAuth tokens, or third-party Antigravity proxies as a worker in
+  `providers.yaml` or `runtimes.yaml`. Use Antigravity only as a host calling `dlg`: routing
+  Antigravity accounts through external harnesses or proxies violates Section 6 of the Antigravity
+  Additional Terms of Service and triggered ban waves suspending Antigravity, Gemini CLI, and Code
+  Assist access (`403 PERMISSION_DENIED`).
+
 ## Providers
 
 A provider is where a model comes from: protocol, auth, endpoint, concurrency, and its model list.
@@ -93,26 +100,24 @@ providers:
     defaultRuntime: api
     maxConcurrent: 2
     concurrencyGroup: paid-openai
-    rateLimit: { rps: 1 }
     models:
-      gpt-6.1-sol:
+      gpt-6.2-sol:
         contextWindow: 128000
 ```
 
 Current provider fields:
 
-| Field              | Values                                    | Meaning                                                                                                |
-| ------------------ | ----------------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| `protocol`         | `anthropic`, `openai`, `opencode`, `none` | Wire/API compatibility. It is not a CLI brand.                                                         |
-| `auth`             | `subscription`, `api-key`, `none`         | How this provider authenticates.                                                                       |
-| `disabled`         | `true` only                               | Park this provider so it remains configured but receives no work.                                      |
-| `baseUrl`          | URL string                                | API endpoint for HTTP-compatible providers.                                                            |
-| `keyEnv`           | env var name                              | Optional environment-variable fallback. This is the name, not the key value.                           |
-| `defaultRuntime`   | runtime id                                | Pin the harness when `protocol` + `auth` matches more than one runtime.                                |
-| `maxConcurrent`    | non-negative integer                      | Provider-level concurrency cap; extra runs queue.                                                      |
-| `concurrencyGroup` | string                                    | Shared concurrency bucket for several providers.                                                       |
-| `rateLimit.rps`    | number                                    | Accepted compatibility metadata; the runner does not currently enforce request pacing from this field. |
-| `models`           | mapping or list                           | Models owned by this provider.                                                                         |
+| Field              | Values                                    | Meaning                                                                      |
+| ------------------ | ----------------------------------------- | ---------------------------------------------------------------------------- |
+| `protocol`         | `anthropic`, `openai`, `opencode`, `none` | Wire/API compatibility. It is not a CLI brand.                               |
+| `auth`             | `subscription`, `api-key`, `none`         | How this provider authenticates.                                             |
+| `disabled`         | `true` only                               | Park this provider so it remains configured but receives no work.            |
+| `baseUrl`          | URL string                                | API endpoint for HTTP-compatible providers.                                  |
+| `keyEnv`           | env var name                              | Optional environment-variable fallback. This is the name, not the key value. |
+| `defaultRuntime`   | runtime id                                | Pin the harness when `protocol` + `auth` matches more than one runtime.      |
+| `maxConcurrent`    | non-negative integer                      | Provider-level concurrency cap; extra runs queue.                            |
+| `concurrencyGroup` | string                                    | Shared concurrency bucket for several providers.                             |
+| `models`           | mapping or list                           | Models owned by this provider.                                               |
 
 Accepted compatibility/support fields in the zod schema:
 
@@ -122,7 +127,6 @@ Accepted compatibility/support fields in the zod schema:
 | `apiKey`       | Legacy inline secret field. Loading only warns; use `dlg key set <provider>` with the key on stdin, then remove this field.                          |
 | `apiKeyEnv`    | Legacy spelling of `keyEnv`. A value that is not a valid environment variable name produces the same warning as `apiKey`; loading never migrates it. |
 | `modelCatalog` | Optional catalog descriptor for model listing.                                                                                                       |
-| `quota`        | Human metadata; not enforced by the core.                                                                                                            |
 | `notes`        | Human metadata.                                                                                                                                      |
 
 Local inference providers need no key when `baseUrl` host is `localhost`, `127.0.0.1`, `[::1]`, or
@@ -149,7 +153,7 @@ providers:
     auth: api-key
     keyEnv: OPENAI_API_KEY
     models:
-      gpt-6.1-sol:
+      gpt-6.2-sol:
         contextWindow: 128000
         budget:
           wallClock: 15m
@@ -161,7 +165,7 @@ providers:
           default: medium
         fallback:
           - opencode/opencode/big-pickle
-          - local/gpt-6.1-sol
+          - local/gpt-6.2-sol
 ```
 
 Current model fields:
@@ -194,7 +198,7 @@ dlg provider disable <provider> [model]
 dlg provider enable <provider> [model]
 ```
 
-For example, `dlg provider enable zai glm-5.2` removes the model's `disabled` field. Re-enabling does
+For example, `dlg provider enable zai glm-5.3` removes the model's `disabled` field. Re-enabling does
 not reset circuit-breaker or key-cooldown state.
 
 Optional named profiles in `workers:` select a `provider` and `model`, with an optional `runtime`.
@@ -215,14 +219,14 @@ providers:
     auth: subscription
     models:
       claude-opus-5-5:
-        fallback: openai/gpt-6.1-sol
+        fallback: openai/gpt-6.2-sol
   openai:
     protocol: openai
     auth: api-key
     keyEnv: OPENAI_API_KEY
     models:
-      gpt-6.1-sol:
-        fallback: local/gpt-6.1-sol
+      gpt-6.2-sol:
+        fallback: local/gpt-6.2-sol
 ```
 
 ## Handles
@@ -248,7 +252,7 @@ providers:
 ```
 
 - `provider/model` lets delegator infer the runtime from the provider's `protocol` and `auth`.
-- `runtime/provider/model` forces a runtime, for example `pi/openai-codex/gpt-6.1-sol`.
+- `runtime/provider/model` forces a runtime, for example `pi/openai-codex/gpt-6.2-sol`.
 - Resolution is provider-greedy: if `opencode/opencode/big-pickle` matches provider
   `opencode` and model id `opencode/big-pickle`, it is treated as that provider/model, not
   as runtime `opencode`.
@@ -297,7 +301,7 @@ providers:
     auth: subscription
     defaultRuntime: codex
     models:
-      gpt-6.1-sol: {} # inherits codex's [minimal…xhigh]; default medium
+      gpt-6.2-sol: {} # inherits codex's [minimal…xhigh]; default medium
 ```
 
 A model MAY narrow the catalog with its own `reasoningEffort: { levels, default }`. It must be a
@@ -306,7 +310,7 @@ error:
 
 ```yaml
 models:
-  gpt-6.1-sol:
+  gpt-6.2-sol:
     reasoningEffort:
       levels: [minimal, low, medium, high] # narrows codex's catalog (drops xhigh)
       default: low # overrides the runtime default of medium
@@ -333,7 +337,7 @@ resolves to the LAST entry, so keep hand-written lists in ascending strength.
 > **Caution — delegator validates a level against the catalog, but does NOT verify the provider honors
 > it distinctly.** A valid level is passed verbatim to the worker. Most providers (OpenAI, native
 > Anthropic) _reject_ an unsupported level with an HTTP error, so a wrong level fails loudly. But some
-> _map_ several levels onto fewer real modes silently — notably **z.ai / GLM-5.2 has only two reasoning
+> _map_ several levels onto fewer real modes silently — notably **z.ai / GLM-5.3 has only two reasoning
 > modes (high, max)**. z.ai accepts all six Claude-Code levels and folds them
 > ([z.ai docs](https://docs.z.ai/devpack/tool/claude)): `low`/`medium`/`high` → GLM `high`, and
 > `xhigh`/`max`/`ultracode` → GLM `max`. This is NOT an error — z.ai does the mapping. The shipped z.ai

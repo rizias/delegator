@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { RunMeta } from '../src/types.ts';
 import { makeEnvelope, makeRunMeta } from './helpers/batch-c.ts';
-import { makeTempDir } from './helpers/git.ts';
+import { makeTempDir } from './helpers/temp.ts';
 
 const home = makeTempDir('dlg-reaper-unit-home-');
 process.env.DELEGATOR_HOME = home;

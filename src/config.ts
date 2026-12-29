@@ -1,5 +1,5 @@
-import fs from 'node:fs';
-import path from 'node:path';
+import { defaultClock, defaultFs, type DiscoveryPorts, type FsPort, isFsErrorCode } from './ports.js';
+import { withFileLock, writeAtomic } from './persistence.js';
 import { isDeepStrictEqual } from 'node:util';
 import { isAlias, isMap, isScalar, isSeq, parse as parseYaml, parseDocument } from 'yaml';
 import type { Document, Pair, YAMLMap, YAMLSeq } from 'yaml';
@@ -17,14 +17,7 @@ import type {
   ProviderAuth,
   ModelConfig,
 } from './types.js';
-import {
-  configHome,
-  ensureDir,
-  globalConfigPath,
-  projectConfigPath,
-  runtimesConfigPath,
-  secretsPath,
-} from './paths.js';
+import { configHome, globalConfigPath, projectConfigPath, runtimesConfigPath, secretsPath } from './paths.js';
 import { mutateState } from './state.js';
 import { activeParkedHashes, hashKey } from './keycooldown.js';
 
@@ -227,55 +220,68 @@ function updateModelDisabledInSource(
   }
   if (isMap(model)) return toggleDisabledEntry(source, models, modelId, model, disabled);
   if (isScalar(model) && model.value === null) {
-    return disabled ? insertDisabledChild(source, models, modelId) : null;
+    if (!disabled) return null;
+    const [start, end] = nodeRange(model);
+    if (models.flow) return source.slice(0, start) + '{ disabled: true }' + source.slice(end);
+    const updated = start === end ? source : source.slice(0, start).trimEnd() + source.slice(end);
+    return insertDisabledChild(updated, models, modelId);
   }
   throw new ConfigError(`model "${providerId}/${modelId}" is not a mapping; refusing to write`);
 }
 
-function parseEditableConfig(file: string): { source: string; doc: Document.Parsed } {
+function parseEditableConfig(file: string, fs: FsPort): { source: string; doc: Document.Parsed } {
   let source: string;
   try {
     source = fs.readFileSync(file, 'utf8');
   } catch (e) {
     throw new ConfigError(`Cannot read ${file}: ${(e as Error).message}`);
   }
+  return { source, doc: validateEditableYaml(file, source) };
+}
+
+function validateEditableYaml(file: string, source: string): Document.Parsed {
   const doc = parseDocument(source, { uniqueKeys: true });
   if (doc.errors.length > 0) {
     const messages = doc.errors.map((e) => e.message).join('; ');
     throw new ConfigError(`${file} is not valid unambiguous YAML; refusing to write: ${messages}`);
   }
-  return { source, doc };
+  return doc;
 }
 
-function atomicWriteConfig(file: string, content: string): void {
-  const tmp = path.join(path.dirname(file), `.${path.basename(file)}.${process.pid}.${Date.now()}.tmp`);
-  try {
-    fs.writeFileSync(tmp, content, { encoding: 'utf8', flag: 'wx', mode: fs.statSync(file).mode });
-    fs.renameSync(tmp, file);
-  } finally {
-    if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
-  }
-}
+export function updateProviderDisabled(
+  providerId: string,
+  modelId: string | undefined,
+  disabled: boolean,
+  { fs = defaultFs, clock = defaultClock, proc, configHome: home }: DiscoveryPorts = {},
+): string {
+  const file = globalConfigPath(home);
+  return withFileLock(
+    file,
+    fs,
+    clock,
+    () => {
+      const { source, doc } = parseEditableConfig(file, fs);
+      const providers = doc.get('providers', true);
+      if (isAlias(providers)) throw new ConfigError('providers mapping is an alias; refusing an ambiguous target');
+      if (!isMap(providers)) throw new ConfigError(`${file} has no providers mapping`);
 
-export function updateProviderDisabled(providerId: string, modelId: string | undefined, disabled: boolean): string {
-  const file = globalConfigPath();
-  const { source, doc } = parseEditableConfig(file);
-  const providers = doc.get('providers', true);
-  if (isAlias(providers)) throw new ConfigError('providers mapping is an alias; refusing an ambiguous target');
-  if (!isMap(providers)) throw new ConfigError(`${file} has no providers mapping`);
+      const provider = doc.getIn(['providers', providerId], true);
+      if (provider === undefined) throw new ConfigError(`provider "${providerId}" does not exist in ${file}`);
+      if (isAlias(provider))
+        throw new ConfigError(`provider "${providerId}" is an alias; refusing an ambiguous target`);
+      if (!isMap(provider)) throw new ConfigError(`provider "${providerId}" is not a mapping; refusing to write`);
 
-  const provider = doc.getIn(['providers', providerId], true);
-  if (provider === undefined) throw new ConfigError(`provider "${providerId}" does not exist in ${file}`);
-  if (isAlias(provider)) throw new ConfigError(`provider "${providerId}" is an alias; refusing an ambiguous target`);
-  if (!isMap(provider)) throw new ConfigError(`provider "${providerId}" is not a mapping; refusing to write`);
-
-  const edited =
-    modelId === undefined
-      ? toggleDisabledEntry(source, providers, providerId, provider, disabled)
-      : updateModelDisabledInSource(source, doc, providerId, modelId, disabled);
-  if (edited === null || edited === source) return file;
-  atomicWriteConfig(file, edited);
-  return file;
+      const edited =
+        modelId === undefined
+          ? toggleDisabledEntry(source, providers, providerId, provider, disabled)
+          : updateModelDisabledInSource(source, doc, providerId, modelId, disabled);
+      if (edited === null || edited === source) return file;
+      validateEditableYaml(file, edited);
+      writeAtomic(file, edited, fs, clock, fs.statSync(file).mode);
+      return file;
+    },
+    proc,
+  );
 }
 
 export function parseDuration(s: string): number {
@@ -580,10 +586,8 @@ export const NormalizedProviderConfigSchema = z
     defaultRuntime: z.string().optional(),
     models: z.record(NormalizedModelConfigSchema).optional(),
     modelCatalog: ModelCatalogDescriptorSchema.optional(),
-    rateLimit: z.object({ rps: z.number() }).strict().optional(),
     maxConcurrent: z.number().int().nonnegative().optional(),
     concurrencyGroup: z.string().optional(),
-    quota: z.record(z.unknown()).optional(),
     notes: z.string().optional(),
   })
   .strict();
@@ -599,10 +603,8 @@ const RawProviderCommonShape = {
   defaultRuntime: z.string().optional(),
   models: ModelsInputSchema.optional(),
   modelCatalog: ModelCatalogDescriptorSchema.optional(),
-  rateLimit: z.object({ rps: z.number() }).strict().optional(),
   maxConcurrent: z.number().int().nonnegative().optional(),
   concurrencyGroup: z.string().optional(),
-  quota: z.record(z.unknown()).optional(),
   notes: z.string().optional(),
 };
 
@@ -871,14 +873,22 @@ function inputSchemas(schema: z.ZodTypeAny): z.ZodTypeAny[] {
   return [schema];
 }
 
-function knownConfigInput(schemas: z.ZodTypeAny[], raw: unknown, context: string, at: string[] = []): unknown {
+type WarningOptions = Pick<DiscoveryPorts, 'warn'>;
+
+function knownConfigInput(
+  schemas: z.ZodTypeAny[],
+  raw: unknown,
+  context: string,
+  warn: (message: string) => void,
+  at: string[] = [],
+): unknown {
   const choices = schemas.flatMap(inputSchemas);
   if (Array.isArray(raw)) {
     const elements = choices
       .filter((s): s is z.ZodArray<z.ZodTypeAny> => s instanceof z.ZodArray)
       .map((s) => s.element);
     return elements.length
-      ? raw.map((value, i) => knownConfigInput(elements, value, context, [...at, String(i)]))
+      ? raw.map((value, i) => knownConfigInput(elements, value, context, warn, [...at, String(i)]))
       : raw;
   }
   if (raw === null || typeof raw !== 'object') return raw;
@@ -896,9 +906,9 @@ function knownConfigInput(schemas: z.ZodTypeAny[], raw: unknown, context: string
   for (const [key, value] of Object.entries(raw)) {
     const fieldSchemas = [...(fields.get(key) ?? []), ...records.map((s) => s.valueSchema)];
     if (fieldSchemas.length) {
-      entries.push([key, knownConfigInput(fieldSchemas, value, context, [...at, key])]);
+      entries.push([key, knownConfigInput(fieldSchemas, value, context, warn, [...at, key])]);
     } else {
-      console.error(
+      warn(
         `warning: ${context}: unknown key ${JSON.stringify([...at, key].join('.'))} ignored; ` +
           'possibly a typo or a config from another version of dlg',
       );
@@ -907,13 +917,18 @@ function knownConfigInput(schemas: z.ZodTypeAny[], raw: unknown, context: string
   return Object.fromEntries(entries);
 }
 
-function parseUserConfig<Schema extends z.ZodTypeAny>(schema: Schema, raw: unknown, context: string): z.output<Schema> {
-  const parsed = schema.safeParse(knownConfigInput([schema], raw, context));
+function parseUserConfig<Schema extends z.ZodTypeAny>(
+  schema: Schema,
+  raw: unknown,
+  context: string,
+  options: WarningOptions = {},
+): z.output<Schema> {
+  const parsed = schema.safeParse(knownConfigInput([schema], raw, context, options.warn ?? console.error));
   if (!parsed.success) throw zodError(parsed.error, context);
   return parsed.data;
 }
 
-function parseYamlFile(filePath: string, label: string): unknown {
+function parseYamlFile(filePath: string, label: string, fs: FsPort = defaultFs): unknown {
   let raw: string;
   try {
     raw = fs.readFileSync(filePath, 'utf8');
@@ -937,7 +952,9 @@ function normalizeRuntimeDescriptors(raw: unknown, label: string): Record<string
   return out;
 }
 
-export function loadPackagedRuntimes(): Record<string, RuntimeDescriptor> {
+let packagedRuntimes: { raw: string; descriptors: Record<string, RuntimeDescriptor> } | undefined;
+
+export function loadPackagedRuntimes(fs: FsPort = defaultFs): Record<string, RuntimeDescriptor> {
   const url = new URL('../runtimes.default.yaml', import.meta.url);
   let raw: string;
   try {
@@ -945,21 +962,28 @@ export function loadPackagedRuntimes(): Record<string, RuntimeDescriptor> {
   } catch {
     throw new ConfigError('runtimes.default.yaml not found next to the package — reinstall');
   }
+  if (packagedRuntimes?.raw === raw) return structuredClone(packagedRuntimes.descriptors);
   let parsed: unknown;
   try {
     parsed = parseYaml(raw);
   } catch (e) {
     throw new ConfigError(`Failed to parse packaged runtimes.default.yaml: ${(e as Error).message}`);
   }
-  return normalizeRuntimeDescriptors(parsed, 'packaged runtimes.default.yaml');
+  const descriptors = normalizeRuntimeDescriptors(parsed, 'packaged runtimes.default.yaml');
+  packagedRuntimes = { raw, descriptors };
+  return structuredClone(descriptors);
 }
 
-export function loadUserRuntimes(): Record<string, RuntimeDescriptor> {
-  const p = runtimesConfigPath();
+export function loadUserRuntimes(ports: DiscoveryPorts = {}): Record<string, RuntimeDescriptor> {
+  const fs = ports.fs ?? defaultFs;
+  const p = runtimesConfigPath(ports.configHome);
   if (!fs.existsSync(p)) return {};
-  const parsed = parseYamlFile(p, 'user runtimes config');
+  const parsed = parseYamlFile(p, 'user runtimes config', fs);
   const context = `User runtimes config (${p})`;
-  return normalizeRuntimeDescriptors(knownConfigInput([RuntimeDescriptorsFileSchema], parsed ?? {}, context), context);
+  return normalizeRuntimeDescriptors(
+    knownConfigInput([RuntimeDescriptorsFileSchema], parsed ?? {}, context, ports.warn ?? console.error),
+    context,
+  );
 }
 
 export type SecretsMap = Record<string, string>;
@@ -977,8 +1001,8 @@ function poolsFromParsed(parsed: Record<string, unknown>): SecretPools {
   return out;
 }
 
-export function loadSecretPools(): SecretPools {
-  const p = secretsPath();
+export function loadSecretPools({ fs = defaultFs, configHome: home }: DiscoveryPorts = {}): SecretPools {
+  const p = secretsPath(home);
   if (!fs.existsSync(p)) return {};
   try {
     const parsed = parseYaml(fs.readFileSync(p, 'utf8')) as unknown;
@@ -989,35 +1013,30 @@ export function loadSecretPools(): SecretPools {
   }
 }
 
-function loadSecretPoolsStrict(): SecretPools {
-  const p = secretsPath();
-  if (!fs.existsSync(p)) return {};
+function loadSecretPoolsStrict(fs: FsPort, p: string): SecretPools {
   let raw: string;
   try {
     raw = fs.readFileSync(p, 'utf8');
   } catch (e) {
-    throw new ConfigError(
-      `cannot read ${p} (${(e as Error).message}) — refusing to overwrite it and risk losing existing keys`,
-    );
+    if (isFsErrorCode(e, 'ENOENT')) return {};
+    throw new ConfigError(`cannot read ${p} — refusing to overwrite it and risk losing existing keys`);
   }
   let parsed: unknown;
   try {
     parsed = parseYaml(raw);
-  } catch (e) {
-    throw new ConfigError(
-      `${p} is present but not valid YAML (${(e as Error).message}) — ` +
-        'fix or remove it before saving a key; refusing to overwrite and lose existing keys',
-    );
+  } catch {
+    throw new ConfigError(`${p} is present but not valid YAML — refusing to overwrite and lose existing keys`);
   }
   if (parsed === null) return {};
-  if (typeof parsed !== 'object') {
+  const map = z.record(z.union([z.string(), z.array(z.string())])).safeParse(parsed);
+  if (!map.success) {
     throw new ConfigError(`${p} does not contain a provider→key map — refusing to overwrite it`);
   }
-  return poolsFromParsed(parsed as Record<string, unknown>);
+  return poolsFromParsed(map.data);
 }
 
-export function loadSecrets(): SecretsMap {
-  const pools = loadSecretPools();
+export function loadSecrets(ports: DiscoveryPorts = {}): SecretsMap {
+  const pools = loadSecretPools(ports);
   const out: SecretsMap = {};
   for (const [k, v] of Object.entries(pools)) {
     if (v[0] !== undefined) out[k] = v[0];
@@ -1025,66 +1044,88 @@ export function loadSecrets(): SecretsMap {
   return out;
 }
 
-export function saveSecret(providerId: string, key: string, opts?: { append?: boolean }): void {
-  ensureDir(configHome());
-  const pools = loadSecretPoolsStrict();
+export function saveSecret(
+  providerId: string,
+  key: string,
+  {
+    append = false,
+    fs = defaultFs,
+    clock = defaultClock,
+    proc,
+    configHome: home = configHome(),
+  }: DiscoveryPorts & { append?: boolean } = {},
+): void {
   const k = key.trim();
   if (!k) {
     throw new ConfigError(`refusing to store an empty key for "${providerId}" — that would wipe the existing key pool`);
   }
-  const existing = pools[providerId] ?? [];
-  pools[providerId] = opts?.append ? (existing.includes(k) ? existing : [...existing, k]) : [k];
-  const body =
-    '# delegator secrets - API key pools by provider id. Only the delegator core\n' +
-    '# reads this file; agents and LLMs must NEVER read it.\n' +
-    '# Managed by: dlg key set <provider> (replace) / dlg key add <provider> (pool)\n' +
-    Object.entries(pools)
-      .map(([pid, keys]) =>
-        keys.length === 1 ? `${pid}: ${JSON.stringify(keys[0])}` : `${pid}: ${JSON.stringify(keys)}`,
-      )
-      .join('\n') +
-    '\n';
-  const tmp = secretsPath() + '.tmp';
-  fs.writeFileSync(tmp, body, 'utf8');
-  if (process.platform !== 'win32') fs.chmodSync(tmp, 0o600);
-  fs.renameSync(tmp, secretsPath());
+  fs.mkdirSync(home, { recursive: true });
+  const file = secretsPath(home);
+  withFileLock(
+    file,
+    fs,
+    clock,
+    () => {
+      const pools = loadSecretPoolsStrict(fs, file);
+      const existing = pools[providerId] ?? [];
+      pools[providerId] = append ? (existing.includes(k) ? existing : [...existing, k]) : [k];
+      const body =
+        '# delegator secrets - API key pools by provider id. Only the delegator core\n' +
+        '# reads this file; agents and LLMs must NEVER read it.\n' +
+        '# Managed by: dlg key set <provider> (replace) / dlg key add <provider> (pool)\n' +
+        Object.entries(pools)
+          .map(([pid, keys]) =>
+            keys.length === 1 ? `${pid}: ${JSON.stringify(keys[0])}` : `${pid}: ${JSON.stringify(keys)}`,
+          )
+          .join('\n') +
+        '\n';
+      writeAtomic(file, body, fs, clock, 0o600);
+    },
+    proc,
+  );
 }
 
-export function nextPoolKey(providerId: string, pool: string[]): string {
+export function nextPoolKey(providerId: string, pool: string[], ports: DiscoveryPorts = {}): string {
   if (pool.length === 1) return pool[0]!;
-  return mutateState((state) => {
-    const now = Date.now();
-    const parked = activeParkedHashes(state, providerId, now);
-    const cursor = state.keyCursor ?? {};
-    let idx = cursor[providerId] ?? -1;
+  return mutateState(
+    (state) => {
+      const now = (ports.clock ?? defaultClock).now();
+      const parked = activeParkedHashes(state, providerId, now);
+      const cursor = state.keyCursor ?? {};
+      let idx = cursor[providerId] ?? -1;
 
-    let chosen = -1;
-    for (let step = 0; step < pool.length; step++) {
-      idx = (idx + 1) % pool.length;
-      if (!parked.has(hashKey(pool[idx]!))) {
-        chosen = idx;
-        break;
-      }
-    }
-
-    if (chosen === -1) {
-      const entries = state.keyCooldown?.[providerId] ?? [];
-      let bestUntil = Infinity;
-      for (let i = 0; i < pool.length; i++) {
-        const e = entries.find((x) => x.hash === hashKey(pool[i]!));
-        const until = e ? e.until : 0;
-        if (until < bestUntil) {
-          bestUntil = until;
-          chosen = i;
+      let chosen = -1;
+      for (let step = 0; step < pool.length; step++) {
+        idx = (idx + 1) % pool.length;
+        if (!parked.has(hashKey(pool[idx]!))) {
+          chosen = idx;
+          break;
         }
       }
-      if (chosen === -1) chosen = (idx + 1) % pool.length;
-    }
 
-    cursor[providerId] = chosen;
-    state.keyCursor = cursor;
-    return pool[chosen]!;
-  });
+      if (chosen === -1) {
+        const entries = state.keyCooldown?.[providerId] ?? [];
+        let bestUntil = Infinity;
+        for (let i = 0; i < pool.length; i++) {
+          const e = entries.find((x) => x.hash === hashKey(pool[i]!));
+          const until = e ? e.until : 0;
+          if (until < bestUntil) {
+            bestUntil = until;
+            chosen = i;
+          }
+        }
+        if (chosen === -1) chosen = (idx + 1) % pool.length;
+      }
+
+      cursor[providerId] = chosen;
+      state.keyCursor = cursor;
+      return pool[chosen]!;
+    },
+    ports.fs,
+    ports.clock,
+    ports.proc,
+    ports.configHome,
+  );
 }
 
 const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -1197,11 +1238,15 @@ function applyModelFieldDefaults(base: WorkerConfig, modelDefaults: ModelConfig)
   return w;
 }
 
-export function withModelDefaults(base: WorkerConfig, provider: ProviderConfig | undefined): WorkerConfig {
+export function withModelDefaults(
+  base: WorkerConfig,
+  provider: ProviderConfig | undefined,
+  ports: DiscoveryPorts = {},
+): WorkerConfig {
   const modelDefaults = base.model !== undefined ? provider?.models?.[base.model] : undefined;
   if (modelDefaults === undefined) return base;
   const card = mergeCards(modelDefaults.card, base.card);
-  const runtimeEffort = runtimeDescriptorFor(base.runtime, mergedRuntimeDescriptors({}))?.effortLevels;
+  const runtimeEffort = runtimeDescriptorFor(base.runtime, mergedRuntimeDescriptors({}, ports))?.effortLevels;
   const resolvedEffort = effectiveEffortLevels(modelDefaults.reasoningEffort, runtimeEffort);
   const withFields = applyModelFieldDefaults(base, modelDefaults);
   if (withFields.reasoningEffort === undefined && resolvedEffort.default !== undefined) {
@@ -1216,26 +1261,35 @@ export function withModelDefaults(base: WorkerConfig, provider: ProviderConfig |
 
 const warnedRuntimeArgs = new Set<string>();
 
-function warnArgsOverride(id: string, base: RuntimeDescriptor, override: RuntimeDescriptor): void {
+function warnArgsOverride(
+  id: string,
+  base: RuntimeDescriptor,
+  override: RuntimeDescriptor,
+  ports: DiscoveryPorts,
+): void {
   if (override.args === undefined || override.session !== undefined || !base.session) return;
   if (isDeepStrictEqual(override.args, base.args)) return;
-  const key = JSON.stringify([configHome(), id, override.args]);
+  const key = JSON.stringify([ports.configHome ?? configHome(), id, override.args]);
   if (warnedRuntimeArgs.has(key)) return;
   warnedRuntimeArgs.add(key);
-  console.error(
+  (ports.warn ?? console.error)(
     `warning: runtime "${id}" overrides args but inherits session; ` +
       'check session.resumeArgs or set session: null to disable continue',
   );
 }
 
-function mergeRuntimeLayer(merged: Record<string, RuntimeDescriptor>, layer: Record<string, RuntimeDescriptor>): void {
+function mergeRuntimeLayer(
+  merged: Record<string, RuntimeDescriptor>,
+  layer: Record<string, RuntimeDescriptor>,
+  ports: DiscoveryPorts,
+): void {
   for (const [id, override] of Object.entries(layer)) {
     const base = merged[id];
     if (!base) {
       merged[id] = override;
       continue;
     }
-    warnArgsOverride(id, base, override);
+    warnArgsOverride(id, base, override, ports);
     const env = { ...(base.env ?? {}), ...(override.env ?? {}) };
     const authEnv = override.authEnv ?? base.authEnv;
     merged[id] = {
@@ -1247,12 +1301,16 @@ function mergeRuntimeLayer(merged: Record<string, RuntimeDescriptor>, layer: Rec
   }
 }
 
-export function mergedRuntimeDescriptors(cfg: Pick<DelegatorConfig, 'runtimes'>): Record<string, RuntimeDescriptor> {
-  const merged: Record<string, RuntimeDescriptor> = { ...loadPackagedRuntimes() };
-  mergeRuntimeLayer(merged, loadUserRuntimes());
+export function mergedRuntimeDescriptors(
+  cfg: Pick<DelegatorConfig, 'runtimes'>,
+  ports: DiscoveryPorts = {},
+): Record<string, RuntimeDescriptor> {
+  const merged: Record<string, RuntimeDescriptor> = { ...loadPackagedRuntimes(ports.fs) };
+  mergeRuntimeLayer(merged, loadUserRuntimes(ports), ports);
   mergeRuntimeLayer(
     merged,
     normalizeRuntimeDescriptors({ runtimes: cfg.runtimes ?? {} }, 'configured runtime descriptors'),
+    ports,
   );
   return merged;
 }
@@ -1331,17 +1389,18 @@ export function inferRuntimeForProviderConfig(
   providerId: string,
   provider: ProviderConfig,
   cfg: Pick<DelegatorConfig, 'runtimes'>,
+  ports: DiscoveryPorts = {},
 ): RuntimeId | undefined {
   if (provider.defaultRuntime !== undefined) return normalizeRuntimeId(provider.defaultRuntime);
   if (cfg.runtimes !== undefined) {
     const preferred = new Set(Object.keys(cfg.runtimes).map(normalizeRuntimeId));
-    return inferRuntimeForProvider(providerId, provider, mergedRuntimeDescriptors(cfg), preferred);
+    return inferRuntimeForProvider(providerId, provider, mergedRuntimeDescriptors(cfg, ports), preferred);
   }
   return RUNTIME_BY_KIND[provider.kind];
 }
 
-function declaredRuntimeIds(cfg: DelegatorConfig): Set<string> {
-  const ids = new Set<string>(Object.keys(mergedRuntimeDescriptors(cfg)).map(normalizeRuntimeId));
+function declaredRuntimeIds(cfg: DelegatorConfig, ports: DiscoveryPorts): Set<string> {
+  const ids = new Set<string>(Object.keys(mergedRuntimeDescriptors(cfg, ports)).map(normalizeRuntimeId));
   for (const w of Object.values(cfg.workers)) {
     if (w.runtime) ids.add(normalizeRuntimeId(w.runtime));
   }
@@ -1354,6 +1413,7 @@ function declaredRuntimeIds(cfg: DelegatorConfig): Set<string> {
 export function parseHandle(
   handle: string,
   cfg: DelegatorConfig,
+  ports: DiscoveryPorts = {},
 ): { runtime?: string; provider: string; model: string } | { profileAlias: string } {
   if (typeof handle !== 'string' || handle.trim() === '') {
     throw new ConfigError('Invalid handle: expected a non-empty string');
@@ -1368,7 +1428,7 @@ export function parseHandle(
       model: providerModel,
     };
   }
-  const runtimes = declaredRuntimeIds(cfg);
+  const runtimes = declaredRuntimeIds(cfg, ports);
   const runtimeSegment = normalizeRuntimeId(segments[0]!);
   if (runtimes.has(runtimeSegment) || Object.prototype.hasOwnProperty.call(RUNTIME_ALIASES, segments[0]!)) {
     if (segments.length < 3) {
@@ -1392,11 +1452,11 @@ export function parseHandle(
   return { profileAlias: handle };
 }
 
-function tierChainEntryResolves(id: string, cfg: DelegatorConfig): boolean {
+function tierChainEntryResolves(id: string, cfg: DelegatorConfig, ports: DiscoveryPorts): boolean {
   if (cfg.workers[id] !== undefined) return true;
   let parsed: ReturnType<typeof parseHandle>;
   try {
-    parsed = parseHandle(id, cfg);
+    parsed = parseHandle(id, cfg, ports);
   } catch {
     return false;
   }
@@ -1405,7 +1465,7 @@ function tierChainEntryResolves(id: string, cfg: DelegatorConfig): boolean {
   if (provider === undefined || parsed.model.trim() === '') return false;
   try {
     const runtime = normalizeRuntimeId(
-      parsed.runtime ?? inferRuntimeForProviderConfig(parsed.provider, provider, cfg) ?? '',
+      parsed.runtime ?? inferRuntimeForProviderConfig(parsed.provider, provider, cfg, ports) ?? '',
     );
     return runtime !== '';
   } catch {
@@ -1413,11 +1473,11 @@ function tierChainEntryResolves(id: string, cfg: DelegatorConfig): boolean {
   }
 }
 
-function tierChainWarnings(cfg: DelegatorConfig): string[] {
+function tierChainWarnings(cfg: DelegatorConfig, ports: DiscoveryPorts): string[] {
   const warnings: string[] = [];
   for (const [tierId, tier] of Object.entries(cfg.tiers)) {
     for (const entry of tier.chain) {
-      if (!tierChainEntryResolves(entry, cfg)) {
+      if (!tierChainEntryResolves(entry, cfg, ports)) {
         warnings.push(
           `tier-chain: tiers.${tierId}.chain entry "${entry}" is not a declared worker id ` +
             'or resolvable [runtime/]provider/model handle',
@@ -1433,7 +1493,8 @@ type RawProvider = z.infer<typeof AnyProviderConfigSchema>;
 type RawWorker = z.infer<typeof WorkerConfigSchema>;
 type RawTier = z.infer<typeof TierConfigSchema>;
 
-function loadProjectConfig(cwd: string): z.infer<typeof RawProjectYamlSchema> | undefined {
+function loadProjectConfig(cwd: string, options: DiscoveryPorts): z.infer<typeof RawProjectYamlSchema> | undefined {
+  const fs = options.fs ?? defaultFs;
   const projectPath = projectConfigPath(cwd);
   if (!fs.existsSync(projectPath)) return undefined;
   let projectText: string;
@@ -1446,7 +1507,7 @@ function loadProjectConfig(cwd: string): z.infer<typeof RawProjectYamlSchema> | 
     throw new ConfigError('secrets are not allowed in project config (.delegator.yaml)');
   }
   const projectRaw = parseYaml(projectText) as unknown;
-  return parseUserConfig(RawProjectYamlSchema, projectRaw, `Project config (${projectPath})`);
+  return parseUserConfig(RawProjectYamlSchema, projectRaw, `Project config (${projectPath})`, options);
 }
 
 function mergeBudgetDefaults(gDef: RawDefaults, pDef: RawDefaults): BudgetSpec {
@@ -1472,7 +1533,8 @@ function mergeContinueDefaults(gDef: RawDefaults, pDef: RawDefaults): DelegatorC
 function mergeWorktreeDefaults(gDef: RawDefaults, pDef: RawDefaults): DelegatorConfig['defaults']['worktrees'] {
   const pWt = pDef.worktrees ?? {};
   const gWt = gDef.worktrees ?? {};
-  const maxBytes = pWt.maxBytes !== undefined ? pWt.maxBytes : (gWt.maxBytes ?? 20 * 1024 ** 3);
+  const maxBytes =
+    pWt.maxBytes !== undefined ? pWt.maxBytes : gWt.maxBytes !== undefined ? gWt.maxBytes : 20 * 1024 ** 3;
   return {
     maxBytes,
     gcIntervalMs: pWt.gcInterval ?? gWt.gcInterval ?? parseDuration('1h'),
@@ -1551,14 +1613,15 @@ function mergeDefaults(gDef: RawDefaults, pDef: RawDefaults): DelegatorConfig['d
   };
 }
 
-function warnInlineProviderKey(providerId: string, raw: RawProvider): void {
+function warnInlineProviderKey(providerId: string, raw: RawProvider, ports: DiscoveryPorts): void {
   const inlineKey = raw.apiKey?.trim();
   const misplacedKey = raw.apiKeyEnv?.trim();
   if (inlineKey || (misplacedKey && !ENV_NAME_RE.test(misplacedKey))) {
-    process.stderr.write(
+    const message =
       `delegator: legacy inline key for provider "${providerId}"; ` +
-        `run "dlg key set ${providerId}" with the key on stdin, then remove the inline key from providers.yaml\n`,
-    );
+      `run "dlg key set ${providerId}" with the key on stdin, then remove the inline key from providers.yaml`;
+    if (ports.warn) ports.warn(message);
+    else process.stderr.write(message + '\n');
   }
 }
 
@@ -1604,6 +1667,7 @@ function normalizeRuntimesAndProviders(
   rawProviders: Record<string, RawProvider>,
   rawWorkers: Record<string, RawWorker> | undefined,
   usingNewShape: boolean,
+  ports: DiscoveryPorts,
 ): {
   runtimes: Record<string, RuntimeDescriptor>;
   providers: Record<string, ProviderConfig>;
@@ -1621,13 +1685,13 @@ function normalizeRuntimesAndProviders(
   }
   const providers: Record<string, ProviderConfig> = {};
   for (const [providerId, raw] of Object.entries(rawProviders)) {
-    warnInlineProviderKey(providerId, raw);
+    warnInlineProviderKey(providerId, raw, ports);
     providers[providerId] =
       'kind' in raw
         ? normalizeLegacyProvider(providerId, raw, usingNewShape)
         : normalizeProtocolProvider(providerId, raw);
   }
-  const descriptors = mergedRuntimeDescriptors({ runtimes });
+  const descriptors = mergedRuntimeDescriptors({ runtimes }, ports);
   const preferredIds = new Set(Object.keys(runtimes).map(normalizeRuntimeId));
   return { runtimes, providers, descriptors, preferredIds };
 }
@@ -1775,6 +1839,7 @@ function buildWorkerEntry(
   usingNewShape: boolean,
   descriptors: Record<string, RuntimeDescriptor>,
   preferredIds: Set<string>,
+  ports: DiscoveryPorts,
 ): WorkerConfig {
   const provider = providers[v.provider];
   if (usingNewShape && provider === undefined) {
@@ -1797,7 +1862,7 @@ function buildWorkerEntry(
     ...effort,
     card: mergeCards(modelDefaults?.card, v.card),
   } as WorkerConfig;
-  const w = withModelDefaults(base, provider);
+  const w = withModelDefaults(base, provider, ports);
   applyWorkerBudget(w, v, modelDefaults);
   validateAndApplyWorkerRuntime(workerId, w, provider, selectedRuntime, usingNewShape, descriptors);
   return w;
@@ -1810,11 +1875,12 @@ function normalizeWorkers(
   descriptors: Record<string, RuntimeDescriptor>,
   preferredIds: Set<string>,
   warnings: string[],
+  ports: DiscoveryPorts,
 ): Record<string, WorkerConfig> {
   const workers: Record<string, WorkerConfig> = {};
   const driftSeen = new Set<string>();
   for (const [workerId, v] of Object.entries(rawWorkers ?? {})) {
-    const w = buildWorkerEntry(workerId, v, providers, usingNewShape, descriptors, preferredIds);
+    const w = buildWorkerEntry(workerId, v, providers, usingNewShape, descriptors, preferredIds, ports);
     if (!usingNewShape) detectLegacyDrift(workerId, w, providers[v.provider], driftSeen, warnings);
     workers[workerId] = w;
   }
@@ -1832,13 +1898,30 @@ function normalizeTiers(rawTiers: Record<string, RawTier> | undefined): Record<s
   return out;
 }
 
-function assembleAndValidateConfig(assembled: DelegatorConfig, loadWarnings: string[]): DelegatorConfig {
+function assembleAndValidateConfig(
+  assembled: DelegatorConfig,
+  loadWarnings: string[],
+  ports: DiscoveryPorts,
+): DelegatorConfig {
   const finalCheck = NormalizedDelegatorConfigSchema.safeParse(assembled);
   if (!finalCheck.success) throw zodError(finalCheck.error, 'Config validation failed');
   const out: DelegatorConfig = finalCheck.data;
-  loadWarnings.push(...tierChainWarnings(out));
+  loadWarnings.push(...tierChainWarnings(out, ports));
   if (loadWarnings.length) out.warnings = loadWarnings;
   return out;
+}
+
+export function narrowRestrictions(global?: readonly string[], project?: readonly string[]): string[] | undefined {
+  if (global === undefined) return project?.slice();
+  if (project === undefined) return global.slice();
+  const allowed = new Set(project);
+  return [...new Set(global)].filter((id) => allowed.has(id));
+}
+
+function mergeRestrictions(global: DelegatorConfig['restrict'], project: DelegatorConfig['restrict']) {
+  const workers = narrowRestrictions(global?.workers, project?.workers);
+  const tiers = narrowRestrictions(global?.tiers, project?.tiers);
+  return { ...(workers !== undefined ? { workers } : {}), ...(tiers !== undefined ? { tiers } : {}) };
 }
 
 function buildMergedConfig(
@@ -1851,25 +1934,24 @@ function buildMergedConfig(
 ): DelegatorConfig {
   const proj = p ?? {};
   const defaults = mergeDefaults(g.defaults ?? {}, proj.defaults ?? {});
-  const sensitivePaths = proj.privacy?.sensitivePaths ?? g.privacy?.sensitivePaths ?? [];
+  const sensitivePaths = proj.privacy?.sensitivePaths ?? g.privacy?.sensitivePaths ?? ['**/.env', '**/.env.*'];
   const tiers = { ...normalizeTiers(g.tiers), ...normalizeTiers(proj.tiers) };
   const out: DelegatorConfig = { version: 1, defaults, privacy: { sensitivePaths }, providers, workers, tiers };
   if (usingNewShape) out.runtimes = runtimes;
   const verify: VerifySpec | undefined = proj.verify ?? g.verify;
   if (verify !== undefined) out.verify = verify;
-  const restrict = proj.restrict ?? g.restrict;
-  if (restrict !== undefined) out.restrict = restrict;
+  if (g.restrict || proj.restrict) out.restrict = mergeRestrictions(g.restrict, proj.restrict);
   return out;
 }
 
-export function loadConfig(cwd: string): DelegatorConfig {
-  const globalPath = globalConfigPath();
-  const globalRaw = parseYamlFile(globalPath, 'global config');
+export function loadConfig(cwd: string, options: DiscoveryPorts = {}): DelegatorConfig {
+  const globalPath = globalConfigPath(options.configHome);
+  const globalRaw = parseYamlFile(globalPath, 'global config', options.fs);
   if (globalRaw === undefined) {
     throw new ConfigError(`Global config not found: ${globalPath}`, 'run: dlg init');
   }
-  const g = parseUserConfig(RawGlobalYamlSchema, globalRaw, `Global config (${globalPath})`);
-  const p = loadProjectConfig(cwd);
+  const g = parseUserConfig(RawGlobalYamlSchema, globalRaw, `Global config (${globalPath})`, options);
+  const p = loadProjectConfig(cwd, options);
   const rawProviders = g.providers ?? {};
   const usingNewShape =
     g.runtimes !== undefined || Object.values(rawProviders).some((v) => !('kind' in (v as Record<string, unknown>)));
@@ -1878,9 +1960,22 @@ export function loadConfig(cwd: string): DelegatorConfig {
     rawProviders,
     g.workers,
     usingNewShape,
+    options,
   );
   if (usingNewShape) validateProviderRuntimes(providers, descriptors, preferredIds);
   const loadWarnings = collectEffortWarnings(providers, usingNewShape, descriptors, preferredIds);
-  const workers = normalizeWorkers(g.workers, providers, usingNewShape, descriptors, preferredIds, loadWarnings);
-  return assembleAndValidateConfig(buildMergedConfig(g, p, providers, workers, runtimes, usingNewShape), loadWarnings);
+  const workers = normalizeWorkers(
+    g.workers,
+    providers,
+    usingNewShape,
+    descriptors,
+    preferredIds,
+    loadWarnings,
+    options,
+  );
+  return assembleAndValidateConfig(
+    buildMergedConfig(g, p, providers, workers, runtimes, usingNewShape),
+    loadWarnings,
+    options,
+  );
 }

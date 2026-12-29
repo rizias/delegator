@@ -1,7 +1,9 @@
 import os from 'node:os';
 import path from 'node:path';
-import { getRuntimePorts, isFsErrorCode, type RuntimePorts } from '../ports.js';
+import { isFsErrorCode } from '../ports.js';
 import {
+  defaultSkillPorts,
+  type SkillFsPorts,
   DAY_MS,
   KNOWN_SUFFIXES,
   SUFFIX_BY_KIND,
@@ -46,7 +48,7 @@ const planJobs = (
   templates: Templates,
   bases: string[],
   skills: string[],
-  ports: RuntimePorts,
+  ports: SkillFsPorts,
 ): { jobs: Job[]; duplicates: Job[] } => {
   const jobs: Job[] = [];
   const duplicates: Job[] = [];
@@ -69,7 +71,7 @@ const recordedOrLegacy = (
   pkgName: string,
   skill: string,
   dest: string,
-  ports: RuntimePorts,
+  ports: SkillFsPorts,
 ): string[] => {
   const recorded = recordedFiles(registry, pkgName, skill, dest).filter(isSafeRelative);
   if (recorded.some((file) => file.toLowerCase() === 'skill.md')) return recorded;
@@ -80,12 +82,12 @@ const installJob = async (
   options: InstallOptions,
   job: Job,
   report: InstallReport,
-  ports: RuntimePorts,
+  ports: SkillFsPorts,
 ): Promise<void> => {
   const template = resolveTemplate(options.templates, job.kind, job.skill, ports);
   if (template === undefined) {
     report.skipped.push({ path: job.dest, reason: 'failed', message: `no template for ${job.skill}` });
-    note(false, `${options.pkgName}: no template for ${job.skill} — skipped ${job.dest}`);
+    note(ports, false, `${options.pkgName}: no template for ${job.skill} — skipped ${job.dest}`);
     return;
   }
   try {
@@ -125,20 +127,20 @@ const installJob = async (
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     report.skipped.push({ path: job.dest, reason: 'failed', message: msg });
-    note(false, `${options.pkgName}: could not install ${job.dest} (${msg})`);
+    note(ports, false, `${options.pkgName}: could not install ${job.dest} (${msg})`);
   }
 };
 
 export const installSkills = async (options: InstallOptions): Promise<InstallReport> => {
-  const ports = options.ports ?? getRuntimePorts();
+  const ports = options.ports ?? defaultSkillPorts;
   const { removed: pruned } = pruneRegistry({ pkgName: options.pkgName, stateDir: options.stateDir }, ports);
   const projectDir = path.resolve(options.projectDir ?? process.cwd());
   const skills = scanSkills(options.templates, ports);
   const report: InstallReport = { skills, installed: [], skipped: [], pruned };
   if (skills.length === 0) return report;
 
-  const chosen = await options.ask.chooseTargets({ skills, options: targetOptions(projectDir) });
-  const bases = chosen.flatMap((choice) => basesFor(choice, projectDir));
+  const chosen = await options.ask.chooseTargets({ skills, options: targetOptions(projectDir, ports.homeDir) });
+  const bases = chosen.flatMap((choice) => basesFor(choice, projectDir, ports.homeDir));
   const { jobs, duplicates } = planJobs(options.templates, bases, skills, ports);
   if (jobs.length === 0) return report;
 
@@ -149,7 +151,7 @@ export const installSkills = async (options: InstallOptions): Promise<InstallRep
   for (const job of duplicates) {
     const dupMsg = `${options.pkgName}: skill ${job.skill} was skipped — its destination collides with another skill.`;
     report.skipped.push({ path: job.dest, reason: 'failed', message: dupMsg });
-    note(false, `${options.pkgName}: duplicate destination for skill ${job.skill} — skipped ${job.dest}`);
+    note(ports, false, `${options.pkgName}: duplicate destination for skill ${job.skill} — skipped ${job.dest}`);
   }
   for (const job of jobs) {
     await installJob(options, job, report, ports);
@@ -165,14 +167,14 @@ export interface SingleHarnessInstallOptions {
   skill: string;
   kind: AgentKind;
   homeDir?: string;
-  ports?: RuntimePorts;
+  ports?: SkillFsPorts;
 }
 
 export const installSingleHarness = (
   options: SingleHarnessInstallOptions,
 ): { installed: true; path: string } | { installed: false; reason: SkipReason; path: string; message: string } => {
-  const ports = options.ports ?? getRuntimePorts();
-  const base = path.join(options.homeDir ?? os.homedir(), ...SUFFIX_BY_KIND[options.kind].split('/'));
+  const ports = options.ports ?? defaultSkillPorts;
+  const base = path.join(options.homeDir ?? ports.homeDir ?? os.homedir(), ...SUFFIX_BY_KIND[options.kind].split('/'));
   const dest = path.join(base, options.skill);
   const template = resolveTemplate(options.templates, options.kind, options.skill, ports);
   if (template === undefined) {
@@ -216,12 +218,12 @@ export interface AdoptLegacyOptions {
   skill: string;
   stateDir: string;
   homeDir?: string;
-  ports?: RuntimePorts;
+  ports?: SkillFsPorts;
 }
 
 export const adoptLegacySkills = (options: AdoptLegacyOptions): string[] => {
-  const ports = options.ports ?? getRuntimePorts();
-  const home = options.homeDir ?? os.homedir();
+  const ports = options.ports ?? defaultSkillPorts;
+  const home = options.homeDir ?? ports.homeDir ?? os.homedir();
   try {
     return withSkillsRegistryLock(
       'adopt-legacy',
@@ -243,7 +245,7 @@ export const adoptLegacySkills = (options: AdoptLegacyOptions): string[] => {
           } catch (err) {
             if (!isFsErrorCode(err, 'ENOENT', 'ENOTDIR', 'EACCES', 'EPERM')) {
               const msg = err instanceof Error ? err.message : String(err);
-              note(false, `${options.pkgName}: skipped legacy copy ${skillFile} (${msg})`);
+              note(ports, false, `${options.pkgName}: skipped legacy copy ${skillFile} (${msg})`);
             }
             continue;
           }
@@ -255,7 +257,7 @@ export const adoptLegacySkills = (options: AdoptLegacyOptions): string[] => {
     );
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    note(false, `${options.pkgName}: skipped legacy skill adoption (${message})`);
+    note(ports, false, `${options.pkgName}: skipped legacy skill adoption (${message})`);
     return [];
   }
 };
@@ -267,7 +269,7 @@ const refreshOne = (
   registry: Registry,
   skill: string,
   copy: InstalledCopy,
-  ports: RuntimePorts,
+  ports: SkillFsPorts,
 ): RefreshOutcome => {
   const template = resolveTemplate(options.templates, kindOfBase(path.dirname(copy.path)), skill, ports);
   if (template === undefined) {
@@ -281,6 +283,7 @@ const refreshOne = (
   const clash = collisions(copy.path, template, recorded, ports);
   if (clash.length > 0) {
     note(
+      ports,
       options.quiet,
       `${options.pkgName}: ${copy.path} update would overwrite user files (${clash.join(', ')}) — skipped`,
     );
@@ -312,13 +315,13 @@ const announceUnavailable = (
   options: RefreshOptions,
   dest: string,
   seen: Record<string, number>,
-  ports: RuntimePorts,
+  ports: SkillFsPorts,
 ): boolean => {
   if (options.quiet === true) return false;
   const now = ports.clock.now();
   const key = findPathKey(seen, dest);
   if (now - (key === undefined ? 0 : (seen[key] ?? 0)) <= DAY_MS) return false;
-  note(false, `${options.pkgName}: path unavailable, skipped: ${dest}`);
+  note(ports, false, `${options.pkgName}: path unavailable, skipped: ${dest}`);
   seen[key ?? dest] = now;
   return true;
 };
@@ -328,7 +331,7 @@ const refreshEntry = (
   registry: Registry,
   entry: RegistryEntry,
   report: RefreshReport,
-  ports: RuntimePorts,
+  ports: SkillFsPorts,
 ): { announced: boolean; seen: Record<string, number> } => {
   const seen = { ...entry.unavailable };
   let announced = false;
@@ -344,7 +347,8 @@ const refreshEntry = (
         case 'skipped': {
           const { skipped } = outcome;
           report.skipped.push(skipped);
-          if (skipped.reason === 'failed') note(options.quiet, `${options.pkgName}: could not refresh ${skipped.path}`);
+          if (skipped.reason === 'failed')
+            note(ports, options.quiet, `${options.pkgName}: could not refresh ${skipped.path}`);
           if (skipped.reason === 'unavailable') {
             announced = announceUnavailable(options, skipped.path, seen, ports) || announced;
           }
@@ -361,7 +365,7 @@ const refreshEntry = (
 };
 
 export const maybeRefreshSkills = (options: RefreshOptions): RefreshReport => {
-  const ports = options.ports ?? getRuntimePorts();
+  const ports = options.ports ?? defaultSkillPorts;
   const report: RefreshReport = { refreshed: [], skipped: [] };
   try {
     withSkillsRegistryLock(
@@ -380,14 +384,18 @@ export const maybeRefreshSkills = (options: RefreshOptions): RefreshReport => {
         }
         if (versionChanged && report.refreshed.length === 0) writeRegistry(options.stateDir, registry, ports);
         if (report.refreshed.length > 0) {
-          note(options.quiet, `${options.pkgName}: refreshed ${report.refreshed.length} skill(s) (${options.version})`);
+          note(
+            ports,
+            options.quiet,
+            `${options.pkgName}: refreshed ${report.refreshed.length} skill(s) (${options.version})`,
+          );
         }
       },
       ports,
     );
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    note(options.quiet, `${options.pkgName}: skipped skill refresh (${msg})`);
+    note(ports, options.quiet, `${options.pkgName}: skipped skill refresh (${msg})`);
   }
   return report;
 };
@@ -401,7 +409,7 @@ const pruneUnavailable = (entry: RegistryEntry, removed: readonly string[]): voi
   if (Object.keys(entry.unavailable).length === 0) delete entry.unavailable;
 };
 
-const pruneRegistry = (options: { pkgName: string; stateDir: string }, ports: RuntimePorts): { removed: string[] } => {
+const pruneRegistry = (options: { pkgName: string; stateDir: string }, ports: SkillFsPorts): { removed: string[] } => {
   const removed: string[] = [];
   try {
     withSkillsRegistryLock(
@@ -426,7 +434,7 @@ const pruneRegistry = (options: { pkgName: string; stateDir: string }, ports: Ru
     );
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    note(false, `${options.pkgName}: skipped registry prune (${msg})`);
+    note(ports, false, `${options.pkgName}: skipped registry prune (${msg})`);
   }
   return { removed };
 };

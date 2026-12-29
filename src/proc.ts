@@ -1,32 +1,27 @@
-import { spawnSync, spawn } from 'node:child_process';
-import { accessSync, constants, existsSync, readFileSync, statSync } from 'node:fs';
+import { accessSync, closeSync, constants, existsSync, openSync, readFileSync, statSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { createInterface } from 'node:readline';
-import { isFsErrorCode } from './ports.js';
+import { spawnChild, spawnChildSync } from './node-spawn.js';
+import {
+  DEFAULT_EXIT_DRAIN_MS,
+  killTreeGraceMs,
+  type SpawnedProc,
+  defaultClock,
+  isFsErrorCode,
+  type ClockPort,
+  type LoggedCommandExit,
+  type LoggedCommandHandle,
+  type ProcessPort,
+} from './ports.js';
 import type { SpawnSpec } from './types.js';
 
 const binaryCache = new Map<string, string | null>();
 
-const EXIT_DRAIN_MS = 3000;
+export type { SpawnedProc } from './ports.js';
 
-export function resolveBinary(name: string): string | null {
-  if (binaryCache.has(name)) return binaryCache.get(name)!;
-  if (isAbsolute(name)) {
-    let resolved: string | null = null;
-    try {
-      if (statSync(name).isFile()) {
-        if (process.platform !== 'win32') accessSync(name, constants.X_OK);
-        resolved = process.platform === 'win32' ? preferExecutableSibling(name) : name;
-      }
-    } catch (err) {
-      if (isFsErrorCode(err, 'ENOENT', 'ENOTDIR', 'EACCES', 'EPERM')) return null;
-      throw err;
-    }
-    binaryCache.set(name, resolved);
-    return resolved;
-  }
+function findOnPath(name: string, env?: NodeJS.ProcessEnv): string | null {
   const cmd = process.platform === 'win32' ? 'where' : 'which';
-  const result = spawnSync(cmd, [name], { encoding: 'utf8', windowsHide: true });
+  const result = spawnChildSync(cmd, [name], { encoding: 'utf8', windowsHide: true, env });
   const lines =
     result.status === 0
       ? result.stdout
@@ -38,8 +33,27 @@ export function resolveBinary(name: string): string | null {
     process.platform === 'win32'
       ? (lines.find((l) => /\.(exe|com|cmd|bat)$/i.test(l)) ?? lines[0] ?? null)
       : (lines[0] ?? null);
-  const resolved = process.platform === 'win32' ? preferExecutableSibling(trimmed) : trimmed;
-  binaryCache.set(name, resolved);
+  return process.platform === 'win32' ? preferExecutableSibling(trimmed) : trimmed;
+}
+
+export function resolveBinary(name: string, opts?: { env?: NodeJS.ProcessEnv; bypassCache?: boolean }): string | null {
+  const cacheable = !opts?.bypassCache && !opts?.env;
+  if (cacheable && binaryCache.has(name)) return binaryCache.get(name)!;
+  let resolved: string | null = null;
+  if (isAbsolute(name)) {
+    try {
+      if (statSync(name).isFile()) {
+        if (process.platform !== 'win32') accessSync(name, constants.X_OK);
+        resolved = process.platform === 'win32' ? preferExecutableSibling(name) : name;
+      }
+    } catch (err) {
+      if (isFsErrorCode(err, 'ENOENT', 'ENOTDIR', 'EACCES', 'EPERM')) return null;
+      throw err;
+    }
+  } else {
+    resolved = findOnPath(name, opts?.env);
+  }
+  if (cacheable) binaryCache.set(name, resolved);
   return resolved;
 }
 
@@ -50,12 +64,6 @@ export function preferExecutableSibling(resolved: string | null): string | null 
     if (existsSync(sibling)) return sibling;
   }
   return resolved;
-}
-
-export interface SpawnedProc {
-  pid: number;
-  wait(): Promise<{ exitCode: number | null; signal: string | null }>;
-  killed: boolean;
 }
 
 const CREDENTIAL_ENV =
@@ -92,6 +100,7 @@ export function describeSpawn(spec: SpawnSpec, secret?: string): string {
 export function spawnStreaming(
   spec: SpawnSpec,
   onLine: (line: string, stream: 'stdout' | 'stderr') => void,
+  opts?: { exitDrainMs?: number; clock?: Pick<ClockPort, 'setTimeout'> },
 ): SpawnedProc {
   const env = workerEnv(spec.env, spec.preserveEnv, spec.clearEnv);
 
@@ -119,7 +128,7 @@ export function spawnStreaming(
     command = resolved;
   }
 
-  const child = spawn(command, args, {
+  const child = spawnChild(command, args, {
     cwd: spec.cwd,
     env,
     windowsHide: true,
@@ -154,11 +163,12 @@ export function spawnStreaming(
       resolve({ exitCode, signal });
     });
     child.on('exit', (exitCode, signal) => {
-      setTimeout(() => {
+      const handle = (opts?.clock ?? defaultClock).setTimeout(() => {
         child.stdout?.destroy();
         child.stderr?.destroy();
         resolve({ exitCode, signal });
-      }, EXIT_DRAIN_MS).unref();
+      }, opts?.exitDrainMs ?? DEFAULT_EXIT_DRAIN_MS);
+      handle.unref?.();
     });
   });
 
@@ -177,23 +187,14 @@ export function spawnStreaming(
   return proc;
 }
 
-export interface ProcessPort {
-  readonly platform: NodeJS.Platform;
-  kill(pid: number, signal?: NodeJS.Signals | number): unknown;
-  spawnSync(
-    command: string,
-    args?: readonly string[],
-    options?: Parameters<typeof spawnSync>[2],
-  ): { status: number | null; stdout: string | Buffer | null; stderr?: string | Buffer | null; error?: Error };
-  readFileSync(file: string, encoding: BufferEncoding): string;
-}
+export type { ProcessPort } from './ports.js';
 
 export const defaultProcessPort: ProcessPort = {
   get platform(): NodeJS.Platform {
     return process.platform;
   },
   kill: (pid, signal) => process.kill(pid, signal),
-  spawnSync: (command, args, options) => spawnSync(command, args, options),
+  spawnSync: spawnChildSync,
   readFileSync: (file, encoding) => readFileSync(file, encoding),
 };
 
@@ -233,34 +234,135 @@ export function processAlive(pid: number, proc: ProcessPort = defaultProcessPort
   return !isZombie(pid, proc);
 }
 
-export async function killTree(pid: number): Promise<{ terminated: boolean }> {
-  if (process.platform === 'win32') {
-    spawnSync('taskkill', ['/PID', String(pid), '/T'], { encoding: 'utf8', windowsHide: true });
-    await new Promise<void>((r) => setTimeout(r, 3000));
-    spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { encoding: 'utf8', windowsHide: true });
-  } else {
-    const tryKill = (sig: NodeJS.Signals): void => {
-      try {
-        process.kill(-pid, sig);
-      } catch (e) {
-        const err = e as NodeJS.ErrnoException;
-        if (err.code !== 'ESRCH') {
-          try {
-            process.kill(pid, sig);
-          } catch (e2) {
-            const err2 = e2 as NodeJS.ErrnoException;
-            if (err2.code !== 'ESRCH') throw err2;
-          }
-        }
-      }
-    };
+function sendTreeSignal(pid: number, proc: ProcessPort, signal: 'SIGTERM' | 'SIGKILL'): void {
+  if (proc.platform === 'win32') {
+    const args = ['/PID', String(pid), '/T'];
+    if (signal === 'SIGKILL') args.push('/F');
+    proc.spawnSync('taskkill', args, { encoding: 'utf8', windowsHide: true });
+    return;
+  }
+  try {
+    proc.kill(-pid, signal);
+  } catch {
+    try {
+      proc.kill(pid, signal);
+    } catch (error) {
+      if (!isFsErrorCode(error, 'ESRCH')) throw error;
+    }
+  }
+}
 
-    tryKill('SIGTERM');
-    await new Promise<void>((r) => setTimeout(r, 5000));
-    tryKill('SIGKILL');
+function sleepAsync(clock: ClockPort, ms: number): Promise<void> {
+  return new Promise((resolve) => clock.setTimeout(resolve, ms));
+}
+
+function leaderState(pid: number, proc: ProcessPort): 'alive' | 'zombie' | 'gone' {
+  try {
+    proc.kill(pid, 0);
+  } catch (e) {
+    return isFsErrorCode(e, 'EPERM') ? 'alive' : 'gone';
   }
-  for (let i = 0; i < 20 && processAlive(pid); i++) {
-    await new Promise<void>((r) => setTimeout(r, 100));
+  return isZombie(pid, proc) ? 'zombie' : 'alive';
+}
+
+function groupExists(pid: number, proc: ProcessPort): boolean {
+  try {
+    proc.kill(-pid, 0);
+    return true;
+  } catch (e) {
+    return isFsErrorCode(e, 'EPERM');
   }
-  return { terminated: !processAlive(pid) };
+}
+
+function hasLiveGroupDescendant(pid: number, proc: ProcessPort): boolean {
+  let result: ReturnType<ProcessPort['spawnSync']>;
+  try {
+    result = proc.spawnSync('/bin/ps', ['-g', String(pid), '-o', 'pid=,state='], {
+      encoding: 'utf8',
+      shell: false,
+    });
+  } catch (err) {
+    if (isFsErrorCode(err, 'ENOENT', 'EACCES', 'EPERM') || err instanceof Error) return false;
+    throw err;
+  }
+  if (result.status !== 0 || result.error || typeof result.stdout !== 'string') return false;
+  return result.stdout
+    .split(/\r?\n/)
+    .map((line) => /^(\d+)\s+(\S+)$/.exec(line.trim()))
+    .some((m) => m !== null && Number(m[1]) !== pid && !/^Z/.test(m[2]!));
+}
+
+function treeAlive(pid: number, proc: ProcessPort): boolean {
+  const state = leaderState(pid, proc);
+  if (state === 'alive') return true;
+  if (proc.platform === 'win32') return false;
+  return state === 'gone' ? groupExists(pid, proc) : hasLiveGroupDescendant(pid, proc);
+}
+
+async function waitForExit(
+  pid: number,
+  proc: ProcessPort,
+  clock: ClockPort,
+  pollMs: number,
+  timeoutMs: number,
+): Promise<boolean> {
+  const deadline = clock.now() + timeoutMs;
+  while (treeAlive(pid, proc)) {
+    const remaining = deadline - clock.now();
+    if (remaining <= 0) return false;
+    await sleepAsync(clock, Math.min(pollMs, remaining));
+  }
+  return true;
+}
+
+export async function killTree(
+  pid: number,
+  opts?: { graceMs?: number; pollMs?: number; clock?: ClockPort; proc?: ProcessPort },
+): Promise<{ terminated: boolean }> {
+  const proc = opts?.proc ?? defaultProcessPort;
+  const clock = opts?.clock ?? defaultClock;
+  const pollMs = Math.max(1, opts?.pollMs ?? 50);
+  const graceMs = opts?.graceMs ?? killTreeGraceMs(proc.platform);
+  sendTreeSignal(pid, proc, 'SIGTERM');
+  if (await waitForExit(pid, proc, clock, pollMs, graceMs)) return { terminated: true };
+
+  sendTreeSignal(pid, proc, 'SIGKILL');
+  const forcedPollMs = Math.min(pollMs, 100);
+  return { terminated: await waitForExit(pid, proc, clock, forcedPollMs, 20 * forcedPollMs) };
+}
+
+export function spawnLoggedCommand(
+  file: string,
+  args: readonly string[],
+  cwd: string,
+  logFile: string,
+): LoggedCommandHandle {
+  const fd = openSync(logFile, 'w');
+  try {
+    const child = spawnChild(file, [...args], {
+      cwd,
+      detached: process.platform !== 'win32',
+      stdio: ['ignore', fd, fd],
+      windowsHide: true,
+    });
+    const exited = new Promise<LoggedCommandExit>((resolve) => {
+      child.once('close', (status, signal) => resolve({ status, signal }));
+      child.once('error', (spawnError) => resolve({ status: null, signal: null, spawnError }));
+    });
+    return {
+      pid: child.pid,
+      exited,
+      forceKill: () => {
+        child.kill('SIGKILL');
+      },
+    };
+  } catch (error) {
+    const spawnError = error instanceof Error ? error : new Error(String(error));
+    return {
+      exited: Promise.resolve({ status: null, signal: null, spawnError }),
+      forceKill: () => {},
+    };
+  } finally {
+    closeSync(fd);
+  }
 }

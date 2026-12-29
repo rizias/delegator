@@ -4,8 +4,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { stringify } from 'yaml';
 import { ConfigError, loadConfig, mergedRuntimeDescriptors } from '../src/config.ts';
-import { withConsoleErrorCapture } from './helpers/batch-a.ts';
-import { makeTempDir } from './helpers/git.ts';
+import { captureWarnings } from './helpers/batch-a.ts';
+import { makeTempDir } from './helpers/temp.ts';
 
 function writeConfigFixture(
   global: Record<string, unknown> = {},
@@ -47,9 +47,9 @@ test('unknown global, project and runtime keys warn on stderr without printing t
     },
     { futureProject: hidden, verify: { timeoutMs: 1000, futureVerify: hidden } },
   );
-  const { value, stderr } = withConsoleErrorCapture(() => {
-    const config = loadConfig(home);
-    return { config, runtimes: mergedRuntimeDescriptors(config) };
+  const { value, stderr } = captureWarnings((warn) => {
+    const config = loadConfig(home, { warn });
+    return { config, runtimes: mergedRuntimeDescriptors(config, { warn }) };
   });
   assert.equal(value.config.defaults.budget.wallClockMs, 1234);
   assert.equal(value.config.providers.p?.kind, 'opencode');
@@ -94,7 +94,24 @@ const invalidKnownFieldCases: InvalidFieldCase[] = [
 
 test.each(invalidKnownFieldCases)('invalid known field fails (%s)', (_label, global, runtimes, project) => {
   const home = writeConfigFixture(global, runtimes, project);
-  assert.throws(() => withConsoleErrorCapture(() => loadConfig(home)), ConfigError);
+  assert.throws(() => captureWarnings((warn) => loadConfig(home, { warn })), ConfigError);
+});
+
+test('legacy provider quota and rateLimit warn and load without changing retry limits', () => {
+  const home = writeConfigFixture({
+    defaults: { retries: { rateLimit: 7, server: 2 } },
+    providers: { p: { kind: 'opencode', maxConcurrent: 2, quota: { arbitrary: 2 }, rateLimit: { rps: 1 } } },
+  });
+  const { value, stderr } = captureWarnings((warn) => loadConfig(home, { warn }));
+  assert.match(stderr, /unknown key "providers\.p\.quota" ignored/);
+  assert.match(stderr, /unknown key "providers\.p\.rateLimit" ignored/);
+  assert.doesNotMatch(stderr, /defaults\.retries/);
+  assert.equal(value.defaults.retries.rateLimit, 7);
+  const provider = value.providers.p;
+  assert.ok(provider);
+  assert.equal(provider.maxConcurrent, 2);
+  assert.equal(Object.hasOwn(provider, 'quota'), false);
+  assert.equal(Object.hasOwn(provider, 'rateLimit'), false);
 });
 
 test('extension maps and request JSON preserve arbitrary keys', () => {
@@ -115,15 +132,13 @@ test('extension maps and request JSON preserve arbitrary keys', () => {
         },
       },
     },
-    providers: { p: { quota: { arbitrary: 2 } } },
   });
-  const { value, stderr } = withConsoleErrorCapture(() => {
-    const config = loadConfig(home);
-    return { config, runtimes: mergedRuntimeDescriptors(config) };
+  const { value, stderr } = captureWarnings((warn) => {
+    const config = loadConfig(home, { warn });
+    return { config, runtimes: mergedRuntimeDescriptors(config, { warn }) };
   });
   assert.equal(stderr, '');
   assert.deepEqual(value.runtimes.custom?.request?.json, { arbitrary: { nested: true } });
   assert.deepEqual(value.runtimes.custom?.equipment, { extension: { custom: true } });
   assert.equal(value.runtimes.custom?.env?.ANY_ENV, 'value');
-  assert.equal(value.config.providers.p?.quota?.arbitrary, 2);
 });

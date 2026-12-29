@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { reclaimAttemptWorkspace } from '../src/runner.ts';
-import { makeTempDir } from './helpers/git.ts';
+import { makeTempDir } from './helpers/temp.ts';
 
 type AttemptOutcome = Parameters<typeof reclaimAttemptWorkspace>[0];
 

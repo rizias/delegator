@@ -4,6 +4,7 @@ import type { RuntimeContext, RuntimeDescriptor } from '../src/types.ts';
 import { createCapturingFetch, mockResponse, mustExist } from './helpers/batch-a.ts';
 import { buildDirectApiRequest, directApiRuntimeFromDescriptor } from '../src/runtimes/direct_api.ts';
 import { openaiChatParser } from '../src/parsers/openai-chat.ts';
+import { createFakeClock } from './helpers/ports.ts';
 
 const apiDescriptor: RuntimeDescriptor = {
   mode: 'direct-api',
@@ -28,6 +29,33 @@ const apiDescriptor: RuntimeDescriptor = {
 const buildRequest = (c: RuntimeContext) => buildDirectApiRequest('api', apiDescriptor, c);
 const parseResponse = (json: unknown) => openaiChatParser.parse(json);
 const apiOneshotRuntime = directApiRuntimeFromDescriptor('api', apiDescriptor);
+
+test('the direct API aborts via the supplied context clock without real time passing', async () => {
+  const clock = createFakeClock();
+  const fetchImpl: typeof fetch = (_input, init) =>
+    new Promise<Response>((_resolve, reject) => {
+      const signal = mustExist(init?.signal, 'abort signal');
+      signal.addEventListener('abort', () => reject(signal.reason));
+    });
+  const request = apiOneshotRuntime.execute({ ...ctx(), clock, fetchImpl }, { timeoutMs: 75 });
+  clock.advanceBy(75);
+  const result = await request;
+  assert.equal(result.errType, 'timeout');
+  assert.deepEqual(clock.scheduledDelays, [75]);
+});
+
+test('the direct API cancels its request timeout once the response is consumed', async () => {
+  const clock = createFakeClock();
+  const signals: AbortSignal[] = [];
+  const fetchImpl: typeof fetch = async (_input, init) => {
+    signals.push(mustExist(init?.signal, 'abort signal'));
+    return Response.json({ choices: [{ message: { content: 'ok' } }] });
+  };
+  const result = await apiOneshotRuntime.execute(ctx(), { clock, fetchImpl, timeoutMs: 10 });
+  clock.advanceBy(50);
+  assert.equal(result.status, 'completed');
+  assert.equal(signals[0]?.aborted, false);
+});
 
 interface CtxOverrides {
   apiKey?: string;

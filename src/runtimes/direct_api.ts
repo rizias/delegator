@@ -1,7 +1,8 @@
 import { classifyFailure, parseRetryAfter } from '../classify.js';
 import { ConfigError } from '../config.js';
 import { getResponseParser, parseResponseByName } from '../parsers/registry.js';
-import { isLocalProvider } from '../registry.js';
+import { isLocalProvider } from '../models.js';
+import { defaultClock } from '../ports.js';
 import type {
   InProcessFailure,
   InProcessResult,
@@ -61,23 +62,24 @@ export function directApiRuntimeFromDescriptor(id: string, descriptor: RuntimeDe
     async execute(ctx, opts): Promise<InProcessResult> {
       const req = buildDirectApiRequest(id, descriptor, ctx);
       const base = (ctx.resolved.provider.baseUrl ?? '').replace(/\/+$/, '') || req.url;
-      const fetchImpl = opts.fetchImpl ?? fetch;
+      const fetchImpl = opts.fetchImpl ?? ctx.fetchImpl ?? fetch;
+      const clock = opts.clock ?? ctx.clock ?? defaultClock;
       const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), opts.timeoutMs);
-      let resp: Response;
+      const timer = clock.setTimeout(() => ctrl.abort(), opts.timeoutMs);
       try {
-        resp = await fetchImpl(req.url, {
+        const resp = await fetchImpl(req.url, {
           method: req.method,
           headers: req.headers,
           body: req.body,
           signal: ctrl.signal,
         });
+        if (!resp.ok) return await mapHttpErrorResponse(id, base, resp);
+        return await parseDirectApiResponse(id, base, parserName, resp, opts.timeoutMs);
       } catch (e) {
-        clearTimeout(timer);
         return mapFetchError(id, base, e, opts.timeoutMs);
+      } finally {
+        clock.clearTimeout(timer);
       }
-      if (!resp.ok) return mapHttpErrorResponse(id, base, resp, timer);
-      return parseDirectApiResponse(id, base, parserName, resp, timer, opts.timeoutMs);
     },
   };
 }
@@ -107,19 +109,13 @@ function mapFetchError(id: string, base: string, e: unknown, timeoutMs: number):
   };
 }
 
-async function mapHttpErrorResponse(
-  id: string,
-  base: string,
-  resp: Response,
-  timer: ReturnType<typeof setTimeout>,
-): Promise<InProcessResult> {
+async function mapHttpErrorResponse(id: string, base: string, resp: Response): Promise<InProcessResult> {
   let bodyText = '';
   try {
     bodyText = await resp.text();
-  } catch {
-    bodyText = '';
+  } catch (e) {
+    if (e instanceof Error && e.name === 'AbortError') throw e;
   }
-  clearTimeout(timer);
   const failure = classifyHttp(resp.status, `HTTP ${resp.status}\n${bodyText}`);
   if (failure) {
     const ra = resp.headers?.get?.('retry-after');
@@ -150,15 +146,12 @@ async function parseDirectApiResponse(
   base: string,
   parserName: string,
   resp: Response,
-  timer: ReturnType<typeof setTimeout>,
   timeoutMs: number,
 ): Promise<InProcessResult> {
   let json: unknown;
   try {
     json = await resp.json();
-    clearTimeout(timer);
   } catch (e) {
-    clearTimeout(timer);
     const msg = String(e instanceof Error ? e.message : e);
     if (e instanceof Error && e.name === 'AbortError') {
       const secs = Math.round(timeoutMs / 1000);

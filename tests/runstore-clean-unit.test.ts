@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import { makeEnvelope, makeRunMeta } from './helpers/batch-c.ts';
-import { makeTempDir } from './helpers/git.ts';
+import { makeTempDir } from './helpers/temp.ts';
 
 process.env.DELEGATOR_HOME = makeTempDir('dlg-clean-unit-');
 const store = await import('../src/runstore.ts');

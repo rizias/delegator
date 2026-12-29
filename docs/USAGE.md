@@ -25,8 +25,8 @@ There is nothing to connect. If the host can run a shell command, it can delegat
 
 ```bash
 dlg providers --json                       # what can I use here?
-dlg run -w zai/glm-5.2 -f brief.md --json  # -w is a [runtime/]provider/model handle
-dlg run -w zai/glm-5.2 --dirty -f brief.md # review your UNCOMMITTED working tree (isolated snapshot; review-only)
+dlg run -w zai/glm-5.3 -f brief.md --json  # -w is a [runtime/]provider/model handle
+dlg run -w zai/glm-5.3 --dirty -f brief.md # review your UNCOMMITTED working tree (isolated snapshot; review-only)
 dlg apply <runId>
 ```
 
@@ -67,17 +67,19 @@ For open-ended questions with no test to prove the answer (design calls, reviews
 task out to several workers in parallel and let the calling agent synthesize the final answer:
 
 ```shell
-dlg council -w openai-codex/gpt-6.1-sol,zai/glm-5.2,opencode/opencode/big-pickle \
+dlg council -w openai-codex/gpt-6.2-sol,zai/glm-5.3,opencode/opencode/big-pickle \
   -m "Which retry strategy fits an unattended CLI?" --budget 10m --json
 ```
 
 The envelope carries every worker's FULL answer, diff (if it wrote files), per-worker tokens
 (including reasoning tokens) and its own run id, plus a ready synthesis prompt (`bundle`). The
 command never picks a winner — the orchestrating agent (or you) reads the candidates and writes the
-final. There is no council config: the model list is an argument, chosen per task. Fewer usable
-answers than `--min-proposers` (default 2) marks the result `quorumMet: false` — one surviving
-answer is a single model's opinion, and it is labeled as such. A plain folder without git works;
-headless callers can add `--aggregate <model>` to have one more worker synthesize a `final`.
+final. There is no council config: the model list is an argument, chosen per task. A plain folder
+without git works. Headless callers can add `--aggregate <model>` to have one more worker synthesize a `final`.
+
+If fewer workers return usable answers than `--min-proposers` requires (default 2), the envelope
+reports `quorumMet: false` and `stopReason: degraded`. The command exits with code `4`, matching
+other non-completed runs. Treat a lone answer as one model's opinion.
 
 ## Restricting a project to specific models
 
@@ -86,10 +88,15 @@ Drop a `.delegator.yaml` in the repo root (config-first; or run `dlg restrict`):
 ```yaml
 # Only these worker handles may run in this repo
 restrict:
-  workers: [openai-codex/gpt-6.1-sol, zai/glm-5.2] # entries are [runtime/]provider/model handles
+  workers: [openai-codex/gpt-6.2-sol, zai/glm-5.3] # entries are [runtime/]provider/model handles
 ```
 
-Now `dlg providers` reports every other worker as `restricted`, and any attempt to run one is refused with a message naming the allowed set. This is the "open the project in Codex and say _use only your own models_" case: the allow-list is the hard cap — the global registry can only be narrowed here, never widened. Pin a repo to a chosen vendor in three lines. (`restrict.tiers` does the same if you still use the optional legacy `tiers:` block.)
+`dlg providers` marks every other worker as `restricted`. If you try to run one, `dlg run` refuses
+and lists the allowed workers. Use `restrict.tiers` to limit legacy tiers.
+
+When both global and project allow-lists are set, only entries in their intersection are allowed.
+An empty list (`[]`) or two lists with no common entries deny all workers or all tiers, depending
+on the field. Omitting a project list leaves the global restriction in place.
 
 ## Continue a worker session
 
@@ -196,6 +203,8 @@ stops configuration loading at `runtimes.<id>.session.notFoundPattern`. It never
 | `3`       | Terminal `rejected` result before completion (for example, no available worker or validation)                                |
 | `4`       | Run finished with a NON-success status — `partial`, `requires-review`, `failed`, or `killed-*` (the envelope is still valid) |
 
+`dlg council` exits with code `0` when quorum is met and `4` when the result is `degraded`.
+
 **`requires-review` (exit 4):** the patch is kept but is **never auto-applied**. This happens when the worker edited a judge file — test sources, test config, CI workflows, snapshots, or fixtures — making the verification result untrustworthy (see judge-path detection in [verification-model.md](verification-model.md)). Under `policy: auto` the apply is refused. Inspect the kept worktree/patch, then `dlg apply <id>` to apply manually after review.
 
 **Patch-loss protection:** if patch extraction fails after the worker exits cleanly, the run is `failed` (not silently `completed` with an empty diff) and the worktree is preserved for manual recovery; `dlg apply <id>` cannot apply a run with no saved patch.
@@ -228,6 +237,6 @@ Honestly: a model _can_ ignore a skill — skill/MCP invocation is probabilistic
 1. **The CLI is always there.** Even with no skill, the brain can run `dlg` — and the user can say "use delegator" explicitly.
 2. **Adapter instruction** raises the odds the brain reaches for it on the right tasks.
 3. **Project rule** (`CLAUDE.md` / `AGENTS.md` line: "for mechanical/standard coding, delegate via `dlg run`") makes it a standing instruction, not a suggestion.
-4. **Hook (hard guarantee, Claude Code).** A `PreToolUse`/prompt hook can _require_ delegation for matching tasks — the harness enforces it, not the model. This is the only true guarantee and is the M3 deliverable for hosts that support hooks.
+4. **Hook (hard guarantee, Claude Code).** A `PreToolUse`/prompt hook can _require_ delegation for matching tasks — the harness enforces it, not the model. This is the only true guarantee and works in hosts that support hooks.
 
 Pick the level you want per host; the CLI floor means delegator is never unavailable, only under-used at worst.

@@ -1,9 +1,8 @@
-import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
-import { resolveBinary, workerEnv } from '../proc.js';
+import { defaultProcessPort, resolveBinary, workerEnv } from '../proc.js';
+import { defaultFs, isFsErrorCode, type OpencodeOptions } from '../ports.js';
 import { ConfigError } from '../config.js';
 import { getParser, PARSERS, type ParserPreset } from '../parsers/registry.js';
 import type { RuntimeArg, RuntimeContext, RuntimeDescriptor, SpawnSpec, WorkerRuntimeAdapter } from '../types.js';
@@ -22,52 +21,88 @@ function runScratchBase(worktree: string): string {
 const TOKEN_RE = /{{\s*([^{}]+?)\s*}}/g;
 const opencodeVersions = new Map<string, number>();
 
-function opencodeMajorVersion(command: string): number {
-  const binary = resolveBinary(command) ?? command;
+function opencodeCommand(binary: string, args: string[], env: NodeJS.ProcessEnv, platform = process.platform) {
+  if (platform === 'win32' && /\.(cmd|bat)$/i.test(binary)) {
+    const parts = [binary, ...args].map((value, index) => {
+      if (/["\r\n]/.test(value)) throw new ConfigError('Invalid quote or newline in OpenCode batch argument');
+      const name = `DELEGATOR_OPENCODE_ARG_${index}`;
+      env[name] = value;
+      return `"%${name}%"`;
+    });
+    return {
+      command: process.env.ComSpec ?? 'cmd.exe',
+      args: ['/d', '/v:off', '/s', '/c', `"${parts.join(' ')}"`],
+      windowsVerbatimArguments: true,
+    };
+  }
+  if (platform === 'win32' && /\.ps1$/i.test(binary)) {
+    const flags = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File'];
+    return { command: 'powershell.exe', args: [...flags, binary, ...args], windowsVerbatimArguments: false };
+  }
+  return { command: binary, args, windowsVerbatimArguments: false };
+}
+
+export function opencodeMajorVersion(command: string, options: OpencodeOptions = {}): number {
+  if (options.readVersion) return options.readVersion(command);
+  const { probe = resolveBinary, spawnSync: spawn = defaultProcessPort.spawnSync, platform } = options;
+  const binary = probe(command) ?? command;
   const cached = opencodeVersions.get(binary);
   if (cached !== undefined) return cached;
-  const batch = process.platform === 'win32' && /\.(cmd|bat)$/i.test(binary);
-  const env = batch ? workerEnv({}) : undefined;
-  if (batch && env) env.DELEGATOR_VERSION_SHIM = binary;
-  const result = spawnSync(
-    batch ? (process.env.ComSpec ?? 'cmd.exe') : binary,
-    batch ? ['/d', '/v:off', '/s', '/c', '""%DELEGATOR_VERSION_SHIM%" --version"'] : ['--version'],
-    { encoding: 'utf8', ...(env ? { env } : {}), windowsHide: true, windowsVerbatimArguments: batch, timeout: 5000 },
-  );
-  const version = /^(?:opencode\s+v?)?(\d+)\.\d+\.\d+/im.exec(result.stdout ?? '');
+  const env = workerEnv({});
+  const invocation = opencodeCommand(binary, ['--version'], env, platform);
+  const result = spawn(invocation.command, invocation.args, {
+    encoding: 'utf8',
+    env,
+    windowsHide: true,
+    windowsVerbatimArguments: invocation.windowsVerbatimArguments,
+    timeout: 5000,
+  });
+  if (result.error && !isFsErrorCode(result.error, 'ENOENT')) throw result.error;
+  const version = /^(?:opencode\s+v?)?(\d+)\.\d+\.\d+/im.exec(String(result.stdout ?? ''));
   if (result.status !== 0 || !version) return 1;
   const major = Number(version[1]);
   opencodeVersions.set(binary, major);
   return major;
 }
 
-export function checkOpenCodeSession(
-  spec: SpawnSpec,
-  sessionId: string,
-): { errType: 'continue-session-not-found' | 'internal'; reason: string } | null {
-  if (opencodeMajorVersion(spec.command) < 2) return null;
+function opencodeSessionArgs(spec: SpawnSpec, sessionId: string): string[] {
   const args = ['session', 'export', sessionId, '--sanitize'];
   for (let i = 0; i < spec.args.length; i++) {
     const arg = spec.args[i]!;
     if (arg === '--standalone' || arg.startsWith('--server=')) args.push(arg);
     else if (arg === '--server' && spec.args[i + 1]) args.push(arg, spec.args[++i]!);
   }
-  const binary = resolveBinary(spec.command) ?? spec.command;
-  const batch = process.platform === 'win32' && /\.(cmd|bat)$/i.test(binary);
-  const result = spawnSync(
-    batch ? (process.env.ComSpec ?? 'cmd.exe') : binary,
-    batch ? ['/d', '/s', '/c', binary, ...args] : args,
-    {
+  return args;
+}
+
+export function checkOpenCodeSession(
+  spec: SpawnSpec,
+  sessionId: string,
+  options: OpencodeOptions = {},
+): { errType: 'continue-session-not-found' | 'internal'; reason: string } | null {
+  const { probe = resolveBinary, spawnSync: spawn = defaultProcessPort.spawnSync, platform } = options;
+  let result: ReturnType<typeof spawn>;
+  try {
+    if (opencodeMajorVersion(spec.command, options) < 2) return null;
+    const env = workerEnv(spec.env, spec.preserveEnv, spec.clearEnv);
+    const binary = probe(spec.command) ?? spec.command;
+    const invocation = opencodeCommand(binary, opencodeSessionArgs(spec, sessionId), env, platform);
+    result = spawn(invocation.command, invocation.args, {
       encoding: 'utf8',
       windowsHide: true,
+      windowsVerbatimArguments: invocation.windowsVerbatimArguments,
       timeout: 10000,
       cwd: spec.cwd,
-      env: workerEnv(spec.env, spec.preserveEnv, spec.clearEnv),
+      env,
       stdio: ['ignore', 'ignore', 'pipe'],
-    },
-  );
+    });
+    if (result.error) throw result.error;
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    return { errType: 'internal', reason: `OpenCode could not validate session ${sessionId}: ${detail}` };
+  }
   if (result.status === 0) return null;
-  if (/session\s+not\s+found/i.test(result.stderr ?? '')) {
+  if (/session\s+not\s+found/i.test(String(result.stderr ?? ''))) {
     return { errType: 'continue-session-not-found', reason: `backend session ${sessionId} was not found` };
   }
   return {
@@ -109,6 +144,7 @@ export function descriptorToAdapter(
   id: string,
   descriptor: RuntimeDescriptor,
   parsers: Record<string, ParserPreset> = PARSERS,
+  options?: OpencodeOptions,
 ): WorkerRuntimeAdapter {
   if (descriptor.mode === 'direct-api' || descriptor.parser === 'none') {
     throw new ConfigError(`Runtime "${id}" is in-process and cannot be converted to a spawn adapter`);
@@ -129,7 +165,7 @@ export function descriptorToAdapter(
     ...(parser.sessionId ? { sessionId: parser.sessionId } : {}),
 
     buildSpawn(ctx: RuntimeContext): SpawnSpec {
-      return buildAdapterSpawn(id, descriptor, ctx);
+      return buildAdapterSpawn(id, descriptor, ctx, options ?? {});
     },
 
     parseLine: parser.parseLine,
@@ -288,19 +324,20 @@ function prepareSpawnSession(descriptor: RuntimeDescriptor, ctx: RuntimeContext)
 
 function writePromptFileIfNeeded(promptMode: string, ctx: RuntimeContext): string {
   if (promptMode !== 'file') return '';
+  const fs = ctx.fs ?? defaultFs;
   const dir = fs.mkdtempSync(path.join(runScratchBase(ctx.worktree), 'prompt-'));
   const promptFile = path.join(dir, 'brief.md');
   fs.writeFileSync(promptFile, ctx.brief, 'utf8');
   return promptFile;
 }
 
-function collectForeignAuthClears(authEnv: string[], native: string): string[] {
+function collectForeignAuthClears(authEnv: string[], native: string, env: NodeJS.ProcessEnv): string[] {
   const clears: string[] = [];
   for (const ns of authEnv) {
-    const ambient = process.env[`${ns}_BASE_URL`];
+    const ambient = env[`${ns}_BASE_URL`];
     if (!ambient?.trim() || normalizeUrl(ambient) === normalizeUrl(native)) continue;
     for (const suffix of ['_BASE_URL', '_AUTH_TOKEN', '_API_KEY']) {
-      if (process.env[`${ns}${suffix}`] !== undefined) clears.push(`${ns}${suffix}`);
+      if (env[`${ns}${suffix}`] !== undefined) clears.push(`${ns}${suffix}`);
     }
   }
   return clears;
@@ -313,7 +350,7 @@ function applyAuthEnvPolicy(descriptor: RuntimeDescriptor, ctx: RuntimeContext, 
   if (ctx.resolved.provider.baseUrl) return;
   const native = NATIVE_BASE_URL[descriptor.protocol ?? ''];
   if (!native) return;
-  const clears = collectForeignAuthClears(authEnv, native);
+  const clears = collectForeignAuthClears(authEnv, native, ctx.env ?? process.env);
   if (clears.length) spec.clearEnv = [...(spec.clearEnv ?? []), ...clears];
 }
 
@@ -328,7 +365,12 @@ function finalizeSpawnSession(session: SpawnSpec['session'], spec: SpawnSpec): S
   return configDir ? { ...session, configDir } : session;
 }
 
-function buildAdapterSpawn(id: string, descriptor: RuntimeDescriptor, ctx: RuntimeContext): SpawnSpec {
+function buildAdapterSpawn(
+  id: string,
+  descriptor: RuntimeDescriptor,
+  ctx: RuntimeContext,
+  options: OpencodeOptions,
+): SpawnSpec {
   const resume = ctx.session?.mode === 'resume';
   const sessionCfg = descriptor.session;
   if (resume && !sessionCfg?.resumeArgs) throw new ContinueUnsupportedError(id);
@@ -344,7 +386,7 @@ function buildAdapterSpawn(id: string, descriptor: RuntimeDescriptor, ctx: Runti
     env: renderEnv(descriptor.env ?? {}, values),
     cwd: ctx.worktree,
   };
-  applyEquipment(id, ctx, spec);
+  applyEquipment(id, ctx, spec, options);
   const finalSession = finalizeSpawnSession(session, spec);
   if (finalSession) spec.session = finalSession;
   applyAuthEnvPolicy(descriptor, ctx, spec);
@@ -383,13 +425,15 @@ function applyClaudeEquipment(ctx: RuntimeContext, spec: SpawnSpec): void {
   const profile = equip?.profile;
   const useCleanConfig = profile === 'clean' || (profile !== 'inherit' && ctx.resolved.provider.auth === 'api-key');
   if (useCleanConfig) {
-    const dir = ctx.session?.configDir ?? fs.mkdtempSync(path.join(runScratchBase(ctx.worktree), 'claude-config-'));
+    const dir =
+      ctx.session?.configDir ??
+      (ctx.fs ?? defaultFs).mkdtempSync(path.join(runScratchBase(ctx.worktree), 'claude-config-'));
     spec.env['CLAUDE_CONFIG_DIR'] = dir;
   }
   stripAmbientAnthropicModels(ctx, spec);
 }
 
-function applyOpencodeV2Equipment(ctx: RuntimeContext, spec: SpawnSpec): void {
+function applyOpencodeV2Equipment(ctx: RuntimeContext, spec: SpawnSpec, platform = process.platform): void {
   const end = spec.args.indexOf('--');
   const positional = end === -1 ? [] : spec.args.splice(end);
   spec.args = spec.args
@@ -402,7 +446,7 @@ function applyOpencodeV2Equipment(ctx: RuntimeContext, spec: SpawnSpec): void {
   if (variant && modelIndex >= 0 && spec.args[modelIndex + 1]) {
     spec.args[modelIndex + 1] = spec.args[modelIndex + 1]!.split('#')[0] + '#' + variant;
   }
-  if (process.platform === 'win32') {
+  if (platform === 'win32') {
     const args = [...spec.args, ...positional, ...(ctx.resolved.worker.extraArgs ?? [])];
     const separator = args.indexOf('--');
     const options = separator === -1 ? args : args.slice(0, separator);
@@ -411,9 +455,9 @@ function applyOpencodeV2Equipment(ctx: RuntimeContext, spec: SpawnSpec): void {
   spec.args.push(...positional);
 }
 
-function applyOpencodeEquipment(ctx: RuntimeContext, spec: SpawnSpec): void {
-  if (opencodeMajorVersion(spec.command) >= 2) {
-    applyOpencodeV2Equipment(ctx, spec);
+function applyOpencodeEquipment(ctx: RuntimeContext, spec: SpawnSpec, options: OpencodeOptions): void {
+  if (opencodeMajorVersion(spec.command, options) >= 2) {
+    applyOpencodeV2Equipment(ctx, spec, options.platform);
     return;
   }
   spec.args = spec.args.map((arg) => (arg === '--auto' ? '--dangerously-skip-permissions' : arg));
@@ -431,7 +475,7 @@ function applyPiEquipment(ctx: RuntimeContext, spec: SpawnSpec): void {
   else spec.args.push('--tools', tools.join(','));
 }
 
-function applyEquipment(id: string, ctx: RuntimeContext, spec: SpawnSpec): void {
+function applyEquipment(id: string, ctx: RuntimeContext, spec: SpawnSpec, options: OpencodeOptions): void {
   if (id === 'claude') {
     applyClaudeEquipment(ctx, spec);
     return;
@@ -443,7 +487,7 @@ function applyEquipment(id: string, ctx: RuntimeContext, spec: SpawnSpec): void 
     return;
   }
   if (id === 'opencode') {
-    applyOpencodeEquipment(ctx, spec);
+    applyOpencodeEquipment(ctx, spec, options);
     return;
   }
   if (id === 'pi') applyPiEquipment(ctx, spec);

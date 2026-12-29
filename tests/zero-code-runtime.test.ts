@@ -1,22 +1,26 @@
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import path from 'node:path';
-import os from 'node:os';
 import type { DelegatorConfig } from '../src/types.ts';
 import { makeBatchConfig, runSequential } from './helpers/batch-c.ts';
-import { makeTempGitRepo } from './helpers/git.ts';
+import { integration, memoryRunFs, scriptedWorkers } from './helpers/integration.ts';
+import { executeRun } from '../src/runner.ts';
 
-process.env.DELEGATOR_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-zero-code-'));
-
-const { executeRun } = await import('../src/runner.ts');
-const { _assumeBinariesForTest } = await import('../src/registry.ts');
-
-_assumeBinariesForTest(['node']);
+function setup(keepRuns = 50, skipPrune = false) {
+  const { request, clock, ports } = integration({
+    home: path.resolve('mem-zero-code'),
+    fs: memoryRunFs(),
+    customRuntimesOnly: true,
+    worker: scriptedWorkers({
+      'echo-lines': { files: { 'zero-code.txt': 'ok\n' }, stdout: 'zero-code runtime completed' },
+    }),
+  });
+  const cfg = baseConfig(keepRuns);
+  const run = () => executeRun({ ...request, workerId: 'echoer', brief: 'write one file', skipPrune }, cfg);
+  return { run, clock, ports };
+}
 
 function baseConfig(keepRuns = 50): DelegatorConfig {
-  const script =
-    "require('node:fs').writeFileSync('zero-code.txt','ok\\n');process.stdout.write('zero-code runtime completed\\n');";
   return makeBatchConfig({
     defaults: {
       budget: { wallClockMs: 30_000 },
@@ -25,8 +29,7 @@ function baseConfig(keepRuns = 50): DelegatorConfig {
     runtimes: {
       'echo-lines': {
         mode: 'command',
-        command: 'node',
-        args: ['-e', script],
+        command: 'echo-lines',
         prompt: { mode: 'stdin' },
         parser: 'builtin:generic-lines',
       },
@@ -41,12 +44,7 @@ function baseConfig(keepRuns = 50): DelegatorConfig {
 }
 
 test('executeRun: config-declared shell runtime runs with zero adapter code', async () => {
-  const repo = makeTempGitRepo('dlg-zero-code-repo-');
-  const env = await executeRun(
-    { workerId: 'echoer', brief: 'write one file', cwd: repo, policy: 'review' },
-    baseConfig(),
-  );
-
+  const env = await setup().run();
   assert.equal(env.status, 'completed', env.stopReason);
   assert.equal(env.runtime, 'echo-lines');
   assert.ok(env.changes.filesTouched.includes('zero-code.txt'));
@@ -55,39 +53,28 @@ test('executeRun: config-declared shell runtime runs with zero adapter code', as
 
 test('executeRun: skipPrune lets fan-out callers gather sibling results before retention', async () => {
   {
-    const repo = makeTempGitRepo('dlg-zero-code-repo-');
-    const first = await executeRun(
-      { workerId: 'echoer', brief: 'write one file', cwd: repo, policy: 'review' },
-      baseConfig(1),
-    );
-    await new Promise((resolve) => setTimeout(resolve, 5));
-    await executeRun({ workerId: 'echoer', brief: 'write one file', cwd: repo, policy: 'review' }, baseConfig(1));
-    assert.equal(fs.existsSync(path.dirname(first.logsPath)), false, 'older done run is pruned normally');
+    const { run, clock, ports } = setup(1);
+    const first = await run();
+    await clock.advanceByAsync(5);
+    await run();
+    assert.equal(ports.fs.existsSync(path.dirname(first.logsPath)), false, 'older done run is pruned normally');
   }
 
   {
-    const repo = makeTempGitRepo('dlg-zero-code-repo-');
-    const first = await executeRun(
-      { workerId: 'echoer', brief: 'write one file', cwd: repo, policy: 'review', skipPrune: true },
-      baseConfig(1),
-    );
-    await new Promise((resolve) => setTimeout(resolve, 5));
-    const second = await executeRun(
-      { workerId: 'echoer', brief: 'write one file', cwd: repo, policy: 'review', skipPrune: true },
-      baseConfig(1),
-    );
-    assert.equal(fs.existsSync(path.dirname(first.logsPath)), true, 'first sibling survives deferred prune');
-    assert.equal(fs.existsSync(path.dirname(second.logsPath)), true, 'second sibling survives deferred prune');
+    const { run, clock, ports } = setup(1, true);
+    const first = await run();
+    await clock.advanceByAsync(5);
+    const second = await run();
+    assert.equal(ports.fs.existsSync(path.dirname(first.logsPath)), true, 'first sibling survives deferred prune');
+    assert.equal(ports.fs.existsSync(path.dirname(second.logsPath)), true, 'second sibling survives deferred prune');
   }
 });
 
 test('executeRun: keepRuns 0 deletes nothing, however many runs finish', async () => {
-  const repo = makeTempGitRepo('dlg-zero-code-repo-');
-  const envs = await runSequential(3, () =>
-    executeRun({ workerId: 'echoer', brief: 'write one file', cwd: repo, policy: 'review' }, baseConfig(0)),
-  );
+  const { run, clock, ports } = setup(0);
+  const envs = await runSequential(3, run, clock);
   assert.ok(
-    envs.every((env) => fs.existsSync(path.dirname(env.logsPath))),
+    envs.every((env) => ports.fs.existsSync(path.dirname(env.logsPath))),
     'all runs are kept when keepRuns is 0',
   );
 });

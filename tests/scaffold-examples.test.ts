@@ -2,12 +2,12 @@ import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import os from 'node:os';
 import type { DelegatorConfig } from '../src/types.ts';
 import type { RunPlan } from '../src/registry.ts';
 import { assertExpectedWorkers, type ExpectedScaffoldWorker } from './helpers/batch-c.ts';
+import { makeTempDir } from './helpers/temp.ts';
 
-process.env.DELEGATOR_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-scaffold-examples-'));
+process.env.DELEGATOR_HOME = makeTempDir('dlg-scaffold-examples-');
 
 const { loadConfig, loadPackagedRuntimes, loadUserRuntimes, mergedRuntimeDescriptors } =
   await import('../src/config.ts');
@@ -22,7 +22,7 @@ interface ExpectedExampleConfig {
 }
 
 function loadAsGlobal(yaml: string): DelegatorConfig {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-scaffold-examples-case-'));
+  const home = makeTempDir('dlg-scaffold-examples-case-');
   process.env.DELEGATOR_HOME = home;
   fs.writeFileSync(path.join(home, 'providers.yaml'), yaml, 'utf8');
   return loadConfig(home);
@@ -53,7 +53,19 @@ function assertCleanFinalConfigLoads(yaml: string, expected: ExpectedExampleConf
 
   assertExpectedWorkers(expected.handles, (handle) => resolveWorkerHandle(handle, cfg) ?? undefined);
 
-  const plan = resolveRunPlan(cfg, { workerId: expected.fallbackHead }, { tolerant: true });
+  const plan = resolveRunPlan(
+    cfg,
+    { workerId: expected.fallbackHead },
+    {
+      tolerant: true,
+      spawn: {
+        resolveBinary(name) {
+          assert.equal(name, 'opencode');
+          return name;
+        },
+      },
+    },
+  );
   assert.deepEqual(candidateIds(plan), expected.fallbackChain);
   assert.ok(plan.candidates.length > 1);
   assert.equal(plan.fallback, 'auto');
@@ -86,7 +98,7 @@ test('scaffold providers.yaml is an EMPTY registry that loads cleanly with no de
 });
 
 test('initConfigHome creates providers.yaml and runtimes.yaml in the configured home', () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-scaffold-init-'));
+  const home = makeTempDir('dlg-scaffold-init-');
   process.env.DELEGATOR_HOME = home;
 
   const result = initConfigHome();
@@ -114,18 +126,18 @@ test('examples/providers.example.yaml loads cleanly with default model handles a
   assert.doesNotThrow(() =>
     assertCleanFinalConfigLoads(example, {
       defaultModel: 'anthropic/claude-opus-5-5',
-      fallbackHead: 'openai/gpt-6.1-sol',
-      fallbackChain: ['openai/gpt-6.1-sol', 'opencode/opencode/big-pickle', 'local/gpt-6.1-sol'],
+      fallbackHead: 'openai/gpt-6.2-sol',
+      fallbackChain: ['openai/gpt-6.2-sol', 'opencode/opencode/big-pickle', 'local/gpt-6.2-sol'],
       handles: {
         'anthropic/claude-opus-5-5': { provider: 'anthropic', model: 'claude-opus-5-5', runtime: 'claude' },
         'anthropic/claude-sonnet-5-5': { provider: 'anthropic', model: 'claude-sonnet-5-5', runtime: 'claude' },
         'anthropic/claude-haiku-4-5': { provider: 'anthropic', model: 'claude-haiku-4-5', runtime: 'claude' },
-        'zai/glm-5.2': { provider: 'zai', model: 'glm-5.2', runtime: 'claude' },
-        'zai/glm-5.2[1m]': { provider: 'zai', model: 'glm-5.2[1m]', runtime: 'claude' },
-        'openai-codex/gpt-6.1-sol': { provider: 'openai-codex', model: 'gpt-6.1-sol', runtime: 'codex' },
-        'openai/gpt-6.1-sol': {
+        'zai/glm-5.3': { provider: 'zai', model: 'glm-5.3', runtime: 'claude' },
+        'zai/glm-5.3[1m]': { provider: 'zai', model: 'glm-5.3[1m]', runtime: 'claude' },
+        'openai-codex/gpt-6.2-sol': { provider: 'openai-codex', model: 'gpt-6.2-sol', runtime: 'codex' },
+        'openai/gpt-6.2-sol': {
           provider: 'openai',
-          model: 'gpt-6.1-sol',
+          model: 'gpt-6.2-sol',
           runtime: 'api',
           reasoningEffort: 'medium',
           reasoningEffortLevels: ['minimal', 'low', 'medium', 'high'],
@@ -135,7 +147,7 @@ test('examples/providers.example.yaml loads cleanly with default model handles a
           model: 'opencode/big-pickle',
           runtime: 'opencode',
         },
-        'local/gpt-6.1-sol': { provider: 'local', model: 'gpt-6.1-sol', runtime: 'api' },
+        'local/gpt-6.2-sol': { provider: 'local', model: 'gpt-6.2-sol', runtime: 'api' },
       },
     }),
   );

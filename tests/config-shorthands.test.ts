@@ -1,18 +1,18 @@
+import { makeTempDir } from './helpers/temp.ts';
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import os from 'node:os';
 import type { DelegatorConfig } from '../src/types.ts';
 import { mustExist } from './helpers/batch-a.ts';
 
-process.env.DELEGATOR_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-cfg-short-'));
+process.env.DELEGATOR_HOME = makeTempDir('dlg-cfg-short-');
 
 const { loadConfig } = await import('../src/config.ts');
 const { resolveWorkerHandle } = await import('../src/registry.ts');
 
 function writeGlobal(yaml: string): string {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-cfg-short-case-'));
+  const home = makeTempDir('dlg-cfg-short-case-');
   process.env.DELEGATOR_HOME = home;
   fs.writeFileSync(path.join(home, 'providers.yaml'), yaml, 'utf8');
   return home;

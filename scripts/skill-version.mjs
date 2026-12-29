@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import { readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -43,32 +44,38 @@ function discoverSkillFile() {
   return path.join('skills', names[0], 'SKILL.md');
 }
 
-const version = resolveVersion();
-if (!version) {
-  fail('version is not defined');
+export function stampSkillVersion(text, skill, version) {
+  const line = new RegExp(`^${skill.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}-skill-version: .*$`, 'm');
+  if (!line.test(text)) throw new Error(`line ${skill}-skill-version not found`);
+  return text.replace(line, () => `${skill}-skill-version: ${version}`);
 }
 
-const file = process.env.SKILL_FILE ?? discoverSkillFile();
-const skill = path.basename(path.dirname(path.resolve(file)));
-let text;
-try {
-  text = readFileSync(file, 'utf8');
-} catch {
-  fail(`file ${file} not found`);
+export function stampSkillFile(file, version) {
+  const skill = path.basename(path.dirname(path.resolve(file)));
+  const text = readFileSync(file, 'utf8');
+  writeFileSync(file, stampSkillVersion(text, skill, version), 'utf8');
 }
 
-const line = new RegExp(`^${skill.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}-skill-version: .*$`, 'm');
-if (!line.test(text)) {
-  fail(`line ${skill}-skill-version not found in ${file}`);
-}
+function main() {
+  const version = resolveVersion();
+  if (!version) {
+    fail('version is not defined');
+  }
 
-writeFileSync(file, text.replace(line, `${skill}-skill-version: ${version}`), 'utf8');
-console.error(`skill-version: wrote ${version} to ${file}`);
-
-if (!process.env.SKILL_FILE) {
+  const file = process.env.SKILL_FILE ?? discoverSkillFile();
   try {
-    execFileSync('git', ['add', file], { stdio: 'pipe' });
+    stampSkillFile(file, version);
   } catch (error) {
-    console.error(`skill-version: git add ${file} failed (${error.message})`);
+    fail(error.code === 'ENOENT' ? `file ${file} not found` : `${error.message} in ${file}`);
+  }
+  console.error(`skill-version: wrote ${version} to ${file}`);
+
+  if (!process.env.SKILL_FILE) {
+    try {
+      execFileSync('git', ['add', file], { stdio: 'pipe' });
+    } catch (error) {
+      console.error(`skill-version: git add ${file} failed (${error.message})`);
+    }
   }
 }
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();

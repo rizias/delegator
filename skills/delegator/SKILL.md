@@ -22,6 +22,12 @@ OpenCode 2 uses a private server (`--standalone`) by default for all runs (both 
 
 ## When to delegate
 
+- Do **not** configure console Antigravity, Antigravity OAuth tokens, or Antigravity proxies as a
+  worker in `providers.yaml` or `runtimes.yaml`, and never probe or wire it as a worker.
+  Antigravity may act as a **host** calling `dlg`, but routing Antigravity accounts through
+  third-party harnesses/proxies triggered ToS ban waves (Section 6 of the Antigravity Additional
+  Terms of Service, `403 PERMISSION_DENIED` suspending Antigravity / Gemini CLI / Code Assist
+  access).
 - Secrets / auth / payments in scope → yourself; never hand secret material to a worker.
 - Trivial one-off (one read, one-line edit) → yourself; overhead beats the task.
 - Needs this conversation's context → yourself, or put that context in the brief. New runs start
@@ -80,9 +86,9 @@ To reconfigure from scratch: remove `~/.delegator/` (back up `secrets.yaml` firs
 
 **Selection = the handle.** `dlg run -w [runtime/]provider/model`:
 
-- `-w openai-codex/gpt-6.1-sol` — runtime inferred from the provider's `protocol` + `auth`.
+- `-w openai-codex/gpt-6.2-sol` — runtime inferred from the provider's `protocol` + `auth`.
 - `-w opencode/opencode/big-pickle` — slash-bearing model ids are valid.
-- `-w pi/openai-codex/gpt-6.1-sol` — force a runtime.
+- `-w pi/openai-codex/gpt-6.2-sol` — force a runtime.
 - `-w grok/grok-4.7` — use the Grok CLI's own login.
 - Bare `dlg run --task "..."` (no `-w`) uses `defaults.model`.
 
@@ -210,9 +216,10 @@ you hold conversation context.
 - **When:** open-ended tasks with no oracle (design, review, analysis, research).
 - **Models:** prefer different strong families. The CLI requires at least two distinct handles,
   warns on same-family choices, and has no hard upper bound.
-- **No config.** Flags: `--budget` (per worker), `--min-proposers` (default 2). With no explicit
-  per-model effort, each worker gets its declared strongest level. Fewer usable answers →
-  `quorumMet: false`, `stopReason: degraded`.
+- **No config.** `--budget` applies per worker. With no explicit per-model effort, each worker
+  gets its declared strongest level.
+- **Quorum.** If fewer workers return usable answers than `--min-proposers` requires (default 2),
+  `dlg council` reports `quorumMet: false` and `stopReason: degraded` and exits with code `4`.
 - **`--cwd` = the code the council sees.** For a code review point it at the project root.
 - **Envelope:** each candidate has `runId`, full `answer`, `tokens` incl. reasoning, `warnings`.
 

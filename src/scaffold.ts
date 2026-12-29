@@ -1,6 +1,7 @@
 import fs from 'node:fs';
+import { defaultFs, type DiscoveryPorts } from './ports.js';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawnChildSync } from './node-spawn.js';
 import { configHome, globalConfigPath, projectsRoot, runtimesConfigPath, secretsPath, ensureDir } from './paths.js';
 
 export function minimalProvidersYaml(): string {
@@ -90,12 +91,15 @@ providers: {}
   #                                       # key VALUES live in ~/.delegator/secrets.yaml
   #   maxConcurrent: 2                    # optional: cap simultaneous runs for this provider
   #   models:
-  #     gpt-6.1-sol:                          # one model id declared under exactly one provider
+  #     gpt-6.2-sol:                          # one model id declared under exactly one provider
   #       contextWindow: 128000           # optional: token budget the runner plans against
   #       reasoningEffort:                # optional: provider/model reasoning effort
   #         levels: [low, medium, high]
   #         default: medium
-  #       fallback: local/gpt-6.1-sol         # optional: try this provider/model if this one can't run
+  #       fallback: local/gpt-6.2-sol         # optional: try this provider/model if this one can't run
+  #
+  # Safety note: Antigravity may call dlg as a host, but do NOT configure console
+  # Antigravity or its OAuth/proxies as a worker (risks ToS suspension).
   #
   # Codex worker:  protocol: openai + auth: subscription + defaultRuntime: codex
   #   (openai+subscription also matches the 'pi' runtime, so pin defaultRuntime).
@@ -126,7 +130,7 @@ function defaultSecretsYaml(): string {
 `;
 }
 
-export function initConfigHome(): {
+export function initConfigHome({ fs = defaultFs, configHome: home = configHome(), proc }: DiscoveryPorts = {}): {
   created: boolean;
   path: string;
   runtimesCreated: boolean;
@@ -134,18 +138,19 @@ export function initConfigHome(): {
   secretsCreated: boolean;
   secretsPath: string;
 } {
-  ensureDir(configHome());
-  ensureDir(projectsRoot());
+  const platform = proc?.platform ?? process.platform;
+  fs.mkdirSync(home, { recursive: true });
+  fs.mkdirSync(projectsRoot(home), { recursive: true });
 
-  const yamlPath = globalConfigPath();
+  const yamlPath = globalConfigPath(home);
   let created = false;
   if (!fs.existsSync(yamlPath)) {
     fs.writeFileSync(yamlPath, minimalProvidersYaml(), 'utf8');
-    if (process.platform !== 'win32') fs.chmodSync(yamlPath, 0o600);
+    if (platform !== 'win32') fs.chmodSync(yamlPath, 0o600);
     created = true;
   }
 
-  const rtPath = runtimesConfigPath();
+  const rtPath = runtimesConfigPath(home);
   let runtimesCreated = false;
   if (!fs.existsSync(rtPath)) {
     fs.writeFileSync(
@@ -159,18 +164,18 @@ export function initConfigHome(): {
 `,
       'utf8',
     );
-    if (process.platform !== 'win32') fs.chmodSync(rtPath, 0o600);
+    if (platform !== 'win32') fs.chmodSync(rtPath, 0o600);
     runtimesCreated = true;
   }
 
-  const examplePath = path.join(configHome(), 'secrets.example.yaml');
+  const examplePath = path.join(home, 'secrets.example.yaml');
   fs.writeFileSync(examplePath, defaultSecretsYaml(), 'utf8');
 
-  const sPath = secretsPath();
+  const sPath = secretsPath(home);
   let secretsCreated = false;
   if (!fs.existsSync(sPath)) {
     fs.writeFileSync(sPath, defaultSecretsYaml(), 'utf8');
-    if (process.platform !== 'win32') fs.chmodSync(sPath, 0o600);
+    if (platform !== 'win32') fs.chmodSync(sPath, 0o600);
     secretsCreated = true;
   }
 
@@ -191,7 +196,7 @@ export function initProject(cwd: string): { excluded: boolean } {
     return { excluded: false };
   }
 
-  const result = spawnSync('git', ['rev-parse', '--git-common-dir'], { cwd, encoding: 'utf8', windowsHide: true });
+  const result = spawnChildSync('git', ['rev-parse', '--git-common-dir'], { cwd, encoding: 'utf8', windowsHide: true });
 
   if (result.status !== 0) {
     return { excluded: false };

@@ -70,12 +70,14 @@ a local server:
 
 ```yaml
 version: 1
+defaults:
+  model: openai-codex/gpt-6.2-sol
 providers:
   openai-codex: # your ChatGPT/Codex plan
     protocol: openai
     auth: subscription
     defaultRuntime: codex
-    models: { gpt-6.1-sol: {} }
+    models: { gpt-6.2-sol: {} }
 
   anthropic: # native Claude Code on your subscription
     protocol: anthropic
@@ -91,6 +93,10 @@ providers:
 
 API-key providers (GLM, MiMo, DeepSeek, …) look the same — the key lives in
 `~/.delegator/secrets.yaml`, never in this file.
+Antigravity can act as a host calling `dlg`, but do **not** configure console Antigravity, its OAuth
+credentials, or Antigravity proxies as a worker in `providers.yaml` or `runtimes.yaml`: routing
+Antigravity accounts through third-party harnesses/proxies triggered ToS ban waves
+(`403 PERMISSION_DENIED` on Antigravity / Gemini CLI / Code Assist).
 Legacy inline keys produce a warning without changing either file. Store the key explicitly with
 `dlg key set <provider>` using stdin, then remove the inline value from `providers.yaml`.
 
@@ -158,8 +164,8 @@ each other:
 
 ```shell
 dlg run -w local/qwen3-coder -f brief.md
-dlg run -w api/openai/gpt-6.1-sol -f brief.md --effort high
-dlg run -w api/openai/gpt-6.1-sol --dirty -f brief.md   # review your uncommitted working tree, not HEAD
+dlg run -w api/openai/gpt-6.2-sol -f brief.md --effort high
+dlg run -w openai-codex/gpt-6.2-sol --dirty -f brief.md   # review your uncommitted working tree, not HEAD
 dlg compare-runs <id1> <id2>
 ```
 
@@ -171,7 +177,7 @@ parallel** and returns every full answer plus a ready synthesis prompt (the `bun
 **not** pick a winner: the agent (or you) reads the candidates and synthesizes the final answer.
 
 ```shell
-dlg council -w openai-codex/gpt-6.1-sol,zai/glm-5.2,opencode/opencode/big-pickle -m "Which retry strategy fits an unattended CLI?" --budget 10m
+dlg council -w openai-codex/gpt-6.2-sol,zai/glm-5.3,opencode/opencode/big-pickle -m "Which retry strategy fits an unattended CLI?" --budget 10m
 ```
 
 - Models are passed per invocation — there is no council config. Different tasks, different line-ups.

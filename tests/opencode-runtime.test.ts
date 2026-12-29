@@ -1,20 +1,19 @@
-import { test } from 'vitest';
+import { test, vi } from 'vitest';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { RuntimeContext, WorkerRuntimeAdapter } from '../src/types.ts';
+import type { ProcessPort } from '../src/ports.ts';
+import type { RuntimeContext, RuntimeDescriptor, WorkerRuntimeAdapter } from '../src/types.ts';
 import { expectedOpenCodeV2LegacyArgs } from './helpers/wave4.ts';
 import {
   assertOpenCodeV2Flags,
   opencodeSessionCtx,
-  opencodeVersionCommand,
   requireDefined,
   variantFlagValue,
-  verifyOpenCodeVersionMatrix,
+  assertOpenCodeV2StandaloneOverrides,
   withReasoningEffort,
-  withTempDir,
 } from './helpers/batch-b.ts';
-import { makeTempDir } from './helpers/git.ts';
+import { makeTempDir } from './helpers/temp.ts';
 
 process.env.DELEGATOR_HOME = makeTempDir('dlg-oc-');
 const { descriptorToAdapter } = await import('../src/runtimes/factory.ts');
@@ -22,8 +21,7 @@ const { loadConfig, mergedRuntimeDescriptors } = await import('../src/config.ts'
 const { resolveWorkerHandle } = await import('../src/registry.ts');
 
 const descriptor = requireDefined(mergedRuntimeDescriptors({}).opencode, 'opencode descriptor');
-const legacyCommand = opencodeVersionCommand('1.18.34');
-const opencodeRuntime = descriptorToAdapter('opencode', { ...descriptor, command: legacyCommand.command });
+const opencodeRuntime = descriptorToAdapter('opencode', descriptor, undefined, { readVersion: () => 1 });
 
 function ctxFor(model: string, brief = 'multi\nline\nbrief'): RuntimeContext {
   return {
@@ -39,18 +37,24 @@ function ctxFor(model: string, brief = 'multi\nline\nbrief'): RuntimeContext {
   };
 }
 
-test(
-  'Windows OpenCode selects --standalone by default for v2 (both Git and dirty) unless overridden',
-  { skip: process.platform !== 'win32' },
-  () => {
-    const desc = requireDefined(mergedRuntimeDescriptors({}).opencode, 'opencode descriptor');
-    const baseCtx: RuntimeContext = ctxFor('provider/model', 'BRIEF');
-    baseCtx.resolved.worker.reasoningEffort = 'high';
-    withTempDir('dlg oc versions ', (dir) => {
-      assert.doesNotThrow(() => verifyOpenCodeVersionMatrix(dir, desc, baseCtx, descriptorToAdapter));
-    });
-  },
-);
+test('Windows OpenCode selects --standalone by default for v2 unless overridden', () => {
+  const baseCtx = ctxFor('provider/model', 'BRIEF');
+  baseCtx.resolved.worker.reasoningEffort = 'high';
+  const build = (id: string, desc: RuntimeDescriptor, major: number) =>
+    descriptorToAdapter(id, desc, undefined, { readVersion: () => major, platform: 'win32' });
+  [false, true].forEach((dirty) => {
+    const ctx = { ...baseCtx, dirty };
+    const v1 = build('opencode', descriptor, 1).buildSpawn(ctx).args;
+    const v2 = build('opencode', descriptor, 2).buildSpawn(ctx).args;
+    assert.ok(v1.includes('--pure') && !v1.includes('--standalone') && !v1.includes('--auto'));
+    assert.ok(!v2.includes('--pure') && v2.includes('--standalone') && v2.includes('--auto'));
+    assert.equal(v1[v1.indexOf('-m') + 1], 'provider/model');
+    assert.equal(v2[v2.indexOf('-m') + 1], 'provider/model#high');
+    assert.equal(v1.at(-1), 'BRIEF');
+    assert.equal(v2.at(-1), 'BRIEF');
+    assertOpenCodeV2StandaloneOverrides(descriptor, ctx, build);
+  });
+});
 
 test('brief travels via argv (last positional), NEVER stdin', () => {
   const brief = 'line one\nline two\nline three';
@@ -68,7 +72,7 @@ test('model is passed through as -m provider/model', () => {
 
 test('spawns headless: json format, clean profile, skip-permissions; root via cwd, NOT --dir', () => {
   const spec = opencodeRuntime.buildSpawn(ctxFor('opencode/deepseek-v4-flash-free'));
-  assert.equal(spec.command, legacyCommand.command);
+  assert.equal(spec.command, descriptor.command);
   assert.equal(spec.args[0], 'run');
   assert.ok(spec.args.includes('--format') && spec.args[spec.args.indexOf('--format') + 1] === 'json');
   assert.ok(spec.args.includes('--pure'));
@@ -208,7 +212,7 @@ test('OpenCode adds a variant only for effort requested by config or CLI', () =>
   const cfg = loadConfig(home);
   const runtimes: Record<1 | 2, WorkerRuntimeAdapter> = {
     1: opencodeRuntime,
-    2: descriptorToAdapter('opencode', { ...descriptor, command: opencodeVersionCommand('opencode v2.0.28').command }),
+    2: descriptorToAdapter('opencode', descriptor, undefined, { readVersion: () => 2 }),
   };
   const spawnFor = (major: 1 | 2, model: string, effort?: string) => {
     const base = ctxFor(model);
@@ -243,8 +247,8 @@ test('equip.profile clean and absent keep opencode --pure', () => {
 });
 
 test('OpenCode 2 uses model variants and auto permissions on first turns and resumes', () => {
-  const fixture = opencodeVersionCommand('opencode v2.0.28');
-  const runtime = descriptorToAdapter('opencode', { ...descriptor, command: fixture.command });
+  const spawnSync = vi.fn<ProcessPort['spawnSync']>(() => ({ status: 0, stdout: 'opencode v2.0.28' }));
+  const runtime = descriptorToAdapter('opencode', descriptor, undefined, { spawnSync, probe: () => 'fake-opencode' });
   const modes: Array<'new' | 'resume'> = ['new', 'resume'];
   const efforts: Array<string | undefined> = ['high', '', undefined];
   modes.forEach((mode) => {
@@ -256,22 +260,25 @@ test('OpenCode 2 uses model variants and auto permissions on first turns and res
       assert.equal(spec.env.PWD, ctx.worktree);
     });
   });
-  assert.equal(fs.readFileSync(fixture.probes, 'utf8').trim().split(/\r?\n/).length, 1);
+  assert.equal(spawnSync.mock.calls.length, 1);
 });
 
 test('OpenCode 2 adapts legacy descriptor flags and preserves explicit extraArgs', () => {
-  const fixture = opencodeVersionCommand('opencode v2.0.28');
-  const runtime = descriptorToAdapter('opencode', {
-    ...descriptor,
-    command: fixture.command,
-    args: [
-      'run',
-      '--pure',
-      '--dangerously-skip-permissions',
-      ['-m', '{{model.id}}'],
-      ['--variant', '{{reasoningEffort}}'],
-    ],
-  });
+  const runtime = descriptorToAdapter(
+    'opencode',
+    {
+      ...descriptor,
+      args: [
+        'run',
+        '--pure',
+        '--dangerously-skip-permissions',
+        ['-m', '{{model.id}}'],
+        ['--variant', '{{reasoningEffort}}'],
+      ],
+    },
+    undefined,
+    { readVersion: () => 2 },
+  );
   const ctx = ctxFor('provider/model');
   ctx.resolved.worker.reasoningEffort = 'high';
   ctx.resolved.worker.extraArgs = ['--agent', 'custom'];

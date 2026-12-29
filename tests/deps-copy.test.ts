@@ -2,6 +2,8 @@ import { afterEach, test, vi } from 'vitest';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { copyFileProbe } from './helpers/batch-c.ts';
 import type { DelegatorConfig, WorkerEvent } from '../src/types.ts';
 import {
   assertFileDoesNotMatchIfExists,
@@ -12,22 +14,14 @@ import {
   makeFailingCopyFile,
   mustExist,
 } from './helpers/batch-a.ts';
-import { gitExec, makeTempDir } from './helpers/git.ts';
-
-process.env.DELEGATOR_HOME = makeTempDir('dlg-deps-copy-home-');
-const { copyNodeModules, depsPathspec } = await import('../src/deps.ts');
-const { createWorktree, removeWorktree } = await import('../src/worktree.ts');
-const { executeRun } = await import('../src/runner.ts');
-const { worktreeDir } = await import('../src/paths.ts');
-const { _assumeBinariesForTest } = await import('../src/registry.ts');
-_assumeBinariesForTest(['node']);
-
-const worktreesToClean: Array<{ repo: string; dir: string }> = [];
+import { copyTree, makeTempDir } from './helpers/temp.ts';
+import { integration, jsonLine } from './helpers/integration.ts';
+import { captureCli } from './helpers/in-memory-ports.ts';
+import { copyNodeModules, provisionNodeModules } from '../src/deps.ts';
+import { executeRun } from '../src/runner.ts';
 
 afterEach(() => {
   vi.restoreAllMocks();
-  const pending = worktreesToClean.splice(0);
-  pending.forEach(({ repo, dir }) => removeWorktree(repo, dir));
 });
 
 function write(file: string, content = "module.exports = 'ok';\n"): void {
@@ -35,25 +29,23 @@ function write(file: string, content = "module.exports = 'ok';\n"): void {
   fs.writeFileSync(file, content);
 }
 
-function makeRepo(): string {
+function makeRepo() {
   const repo = makeTempDir('dlg-deps-copy-repo-');
-  gitExec(repo, 'init', '-q');
-  gitExec(repo, 'config', 'user.email', 'test@example.com');
-  gitExec(repo, 'config', 'user.name', 'test');
-  gitExec(repo, 'config', 'commit.gpgsign', 'false');
-  gitExec(repo, 'config', 'core.excludesFile', path.join(repo, '.git', 'info', 'exclude'));
   write(path.join(repo, 'seed.txt'), 'seed\n');
-  gitExec(repo, 'add', '-A');
-  gitExec(repo, 'commit', '-q', '-m', 'seed');
   return repo;
+}
+
+function checkout() {
+  const dir = path.join(makeTempDir('dlg-copy-'), 'worktree');
+  fs.mkdirSync(dir);
+  return dir;
 }
 
 function fixture() {
   const repo = makeRepo();
   const source = path.join(repo, 'node_modules', 'pkg', 'index.js');
   write(source);
-  const { dir } = createWorktree(repo, 'dlg_copy');
-  worktreesToClean.push({ repo, dir });
+  const dir = checkout();
   return {
     repo,
     source,
@@ -66,7 +58,21 @@ function fixture() {
 test('dependency copy creates a real directory and copies package contents and file mode', async () => {
   const { repo, source, dir, dest, file } = fixture();
   fs.chmodSync(source, 0o755);
-  assert.deepEqual(await copyNodeModules(repo, dir), { copied: true, externalLinks: [] });
+  write(path.join(repo, 'node_modules', 'pkg', 'a.js'));
+  write(path.join(repo, 'node_modules', 'pkg', 'b.js'));
+  const probe = copyFileProbe();
+  const result = await provisionNodeModules({
+    repo,
+    worktree: dir,
+    baseDir: repo,
+    mode: 'copy',
+    copyConcurrency: 2,
+    copyFile: probe.copyFile,
+  });
+  assert.deepEqual(result, { kind: 'copied', fileCount: 3, externalLinks: [] });
+  assert.equal(probe.getMaxInFlight(), 2);
+  assert.equal(probe.getSawFiclone(), 3);
+
   const stat = fs.lstatSync(dest);
   assert.equal(stat.isSymbolicLink(), false);
   assert.equal(stat.isDirectory(), true);
@@ -110,13 +116,12 @@ test('repository dependency links resolve to committed workspace sources inside 
   const repo = makeRepo();
   const workspace = path.join(repo, 'packages', 'ws');
   write(path.join(workspace, 'index.js'));
-  gitExec(repo, 'add', '--', 'packages');
-  gitExec(repo, 'commit', '-q', '-m', 'workspace source');
+  const dir = checkout();
+  copyTree(workspace, path.join(dir, 'packages', 'ws'));
   write(path.join(workspace, 'node_modules', 'nested', 'index.js'));
   fs.mkdirSync(path.join(repo, 'node_modules'));
   createDirectoryLink(workspace, path.join(repo, 'node_modules', 'ws'));
-  const { dir } = createWorktree(repo, 'dlg_workspace_link');
-  worktreesToClean.push({ repo, dir });
+
   assert.deepEqual(await copyNodeModules(repo, dir), { copied: true, externalLinks: [] });
   const copiedLink = path.join(dir, 'node_modules', 'ws');
   assert.equal(fs.realpathSync(copiedLink), fs.realpathSync(path.join(dir, 'packages', 'ws')));
@@ -139,7 +144,7 @@ test('external dependency directory links keep their original link text and are 
   const copiedLink = path.join(dest, 'external');
   assert.equal(fs.readlinkSync(copiedLink), fs.readlinkSync(sourceLink));
   assert.equal(fs.realpathSync(copiedLink), fs.realpathSync(outside));
-  removeWorktree(repo, dir);
+  fs.rmSync(dir, { recursive: true });
   assert.equal(fs.readFileSync(path.join(outside, 'index.js'), 'utf8'), "module.exports = 'ok';\n");
 });
 
@@ -149,8 +154,7 @@ test('a linked source node_modules is materialized and its internal links target
   write(path.join(realRoot, '.store', 'a', 'index.js'));
   createDirectoryLink(path.join(realRoot, '.store', 'a'), path.join(realRoot, 'a'));
   createDirectoryLink(realRoot, path.join(repo, 'node_modules'));
-  const { dir } = createWorktree(repo, 'dlg_root_link');
-  worktreesToClean.push({ repo, dir });
+  const dir = checkout();
   assert.deepEqual(await copyNodeModules(repo, dir), { copied: true, externalLinks: [] });
   const dest = path.join(dir, 'node_modules');
   assert.equal(fs.lstatSync(dest).isSymbolicLink(), false);
@@ -164,18 +168,42 @@ test('copy rejects a worktree with a nonexistent parent without writing a marker
   write(source);
   const missing = path.join(repo, 'missing', 'worktree');
   await assert.rejects(copyNodeModules(repo, missing), { code: 'ENOENT' });
-  assert.deepEqual(depsPathspec(missing), []);
+  assert.equal(fs.existsSync(path.resolve(missing, '..', 'deps-copied')), false);
   assert.equal(fs.readFileSync(source, 'utf8'), "module.exports = 'ok';\n");
 });
 
-const script = [
-  "const fs = require('node:fs')",
-  "const value = require('./node_modules/pkg/index.js')",
-  "if (value !== 'ok') throw new Error('dependency unavailable')",
-  "fs.appendFileSync('./node_modules/pkg/index.js', 'worker mutation\\n')",
-  "fs.appendFileSync('./seed.txt', 'worker edit\\n')",
-  "process.stdout.write(JSON.stringify({ type: 'text', data: value }) + '\\n')",
-].join(';');
+function runnerFixture() {
+  let value: unknown;
+  const {
+    request,
+    workspace,
+    spawn,
+    cwd: repo,
+    home,
+  } = integration({
+    customRuntimesOnly: true,
+    realDirs: true,
+    worker: ({ cwd }) => {
+      const pkg = path.join(cwd, 'node_modules', 'pkg', 'index.js');
+      assert.equal(value, 'ok');
+      fs.appendFileSync(pkg, 'worker mutation\n');
+      fs.appendFileSync(path.join(cwd, 'seed.txt'), 'worker edit\n');
+      return [jsonLine({ type: 'text', data: value })];
+    },
+  });
+  const ports = { ...request.ports, workspace: { ...workspace, provisionDeps: provisionNodeModules } };
+  const run = (copyFile?: typeof fs.promises.copyFile) => {
+    const provisionDeps = async (opts: Parameters<typeof provisionNodeModules>[0]) => {
+      const result = await provisionNodeModules({ ...opts, copyFile });
+      const pkg = path.join(opts.worktree, 'node_modules', 'pkg', 'index.js');
+      value = (await import(pathToFileURL(pkg).href)).default;
+      return result;
+    };
+    const runPorts = { ...ports, workspace: { ...workspace, provisionDeps } };
+    return executeRun({ ...request, ports: runPorts, workerId: 'simmer', brief: 'use dependencies' }, config());
+  };
+  return { repo, run, spawn, workspace, ports, home };
+}
 
 function config(): DelegatorConfig {
   const defaults = makeDefaultConfig().defaults;
@@ -187,8 +215,7 @@ function config(): DelegatorConfig {
     runtimes: {
       'deps-sim': {
         mode: 'command',
-        command: 'node',
-        args: ['-e', script],
+        command: 'deps-sim',
         prompt: { mode: 'stdin' },
         parser: 'builtin:grok-streaming-json-events',
       },
@@ -199,17 +226,14 @@ function config(): DelegatorConfig {
 }
 
 test('executeRun loads copied deps, excludes them from its patch, and reports external links', async () => {
-  const repo = makeRepo();
+  const { repo, run } = runnerFixture();
   const source = path.join(repo, 'node_modules', 'pkg', 'index.js');
   write(source);
   const outside = makeTempDir('dlg-deps-run-outside-');
   write(path.join(outside, 'index.js'));
   createExternalDirLink(outside, path.join(repo, 'node_modules', 'external'));
   assert.equal(fs.existsSync(path.join(repo, '.gitignore')), false);
-  const env = await executeRun(
-    { workerId: 'simmer', brief: 'use dependencies', cwd: repo, policy: 'review' },
-    config(),
-  );
+  const env = await run();
   assert.equal(env.status, 'completed', env.stopReason);
   assert.equal(env.summary, 'ok');
   assert.deepEqual(env.changes.filesTouched, ['seed.txt']);
@@ -219,7 +243,7 @@ test('executeRun loads copied deps, excludes them from its patch, and reports ex
   assert.doesNotMatch(patch, /node_modules/);
   assert.equal(fs.readFileSync(source, 'utf8'), "module.exports = 'ok';\n");
   assert.equal(fs.readFileSync(path.join(outside, 'index.js'), 'utf8'), "module.exports = 'ok';\n");
-  assert.equal(fs.existsSync(worktreeDir(repo, env.runId)), false);
+  assert.equal(fs.existsSync(path.join(path.dirname(env.logsPath), 'worktree')), false);
   const warning = 'dependency link points outside the repository: external -> ' + outside;
   assert.deepEqual(env.errors, [{ type: 'internal', message: warning }]);
   const events = fs
@@ -233,20 +257,16 @@ test('executeRun loads copied deps, excludes them from its patch, and reports ex
 });
 
 test('executeRun rejects a dependency copy I/O failure and removes the partial worktree before spawn', async () => {
-  const repo = makeRepo();
+  const { repo, run, workspace, spawn } = runnerFixture();
   const source = path.join(repo, 'node_modules', 'pkg', 'index.js');
   write(source);
   const original = fs.promises.copyFile;
   let partialDirectory: string | undefined;
-  vi.spyOn(fs.promises, 'copyFile').mockImplementation(
+  const env = await run(
     makeFailingCopyFile(original, source, (destDir) => {
       partialDirectory = destDir;
       assert.equal(fs.statSync(destDir).isDirectory(), true);
     }),
-  );
-  const env = await executeRun(
-    { workerId: 'simmer', brief: 'use dependencies', cwd: repo, policy: 'review' },
-    config(),
   );
   const partialDir = mustExist(partialDirectory, 'partialDirectory');
   assert.equal(env.status, 'rejected');
@@ -254,17 +274,31 @@ test('executeRun rejects a dependency copy I/O failure and removes the partial w
   assert.deepEqual(env.errors, [
     { type: 'internal', message: 'dependency copy failed', detail: 'Error: injected dependency read failure' },
   ]);
-  assert.equal(fs.existsSync(worktreeDir(repo, env.runId)), false);
+  assert.equal(fs.existsSync(path.join(path.dirname(env.logsPath), 'worktree')), false);
   assert.equal(fs.existsSync(partialDir), false);
-  assert.deepEqual(depsPathspec(worktreeDir(repo, env.runId)), []);
-  assert.equal(
-    gitExec(repo, 'worktree', 'list', '--porcelain')
-      .split('\n')
-      .filter((line) => line.startsWith('worktree ')).length,
-    1,
-  );
+  assert.equal(fs.existsSync(path.join(path.dirname(env.logsPath), 'deps-copied')), false);
+  assert.equal(workspace.cleanup.includes(path.join(path.dirname(env.logsPath), 'worktree')), true);
+  assert.equal(spawn.spawnStreaming.mock.calls.length, 0);
   assert.equal(fs.readFileSync(source, 'utf8'), "module.exports = 'ok';\n");
   assert.deepEqual(env.changes.filesTouched, []);
   assert.equal(env.changes.patchFile, undefined);
   assertFileDoesNotMatchIfExists(env.logsPath, /spawn: /);
+});
+
+test('--no-deps skips copying even with installed packages', async () => {
+  const { home, repo, ports, spawn } = runnerFixture();
+  write(path.join(repo, 'node_modules', 'pkg', 'index.js'));
+  const { version, providers, workers, runtimes } = config();
+  fs.writeFileSync(path.join(home, 'providers.yaml'), JSON.stringify({ version, providers, workers, runtimes }));
+  const provision = vi.spyOn(ports.workspace, 'provisionDeps');
+  spawn.spawnStreaming.mockImplementationOnce((spec) => {
+    assert.equal(fs.existsSync(path.join(spec.cwd, 'node_modules')), false);
+    return { pid: 0, killed: false, wait: async () => ({ exitCode: 0, signal: null }) };
+  });
+  const result = await captureCli(['run', '-w', 'simmer', '-m', 'skip', '--no-deps', '--json'], { cwd: repo, ports });
+  assert.equal(result.exitCode, 0, result.stderr);
+  assert.equal(provision.mock.calls[0]?.[0].mode, 'none');
+  const logs = JSON.parse(result.stdout).logsPath;
+  assert.equal(fs.existsSync(path.join(path.dirname(logs), 'deps-copied')), false);
+  assert.match(fs.readFileSync(logs, 'utf8'), /dependencies skipped/);
 });

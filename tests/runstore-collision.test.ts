@@ -1,12 +1,12 @@
+import { makeTempDir } from './helpers/temp.ts';
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import os from 'node:os';
 import type { RunMeta } from '../src/types.ts';
 import { makeRunMeta } from './helpers/batch-c.ts';
 
-const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-runstore-home-'));
+const home = makeTempDir('dlg-runstore-home-');
 process.env.DELEGATOR_HOME = home;
 
 const { createRun } = await import('../src/runstore.ts');

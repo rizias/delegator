@@ -2,8 +2,10 @@ import crypto from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import type { Dirent } from 'node:fs';
-import { getRuntimePorts, isFsErrorCode, type RuntimePorts } from '../ports.js';
+import { isFsErrorCode } from '../ports.js';
 import {
+  defaultSkillPorts,
+  type SkillFsPorts,
   ALL_KINDS,
   KNOWN_SUFFIXES,
   SUFFIX_BY_KIND,
@@ -33,7 +35,7 @@ export const readStamp = (text: string, skill: string): string | undefined => {
   return line?.[1]?.trim();
 };
 
-export const listFiles = (dir: string, prefix = '', ports: RuntimePorts = getRuntimePorts()): string[] => {
+export const listFiles = (dir: string, prefix = '', ports: SkillFsPorts = defaultSkillPorts): string[] => {
   const found: string[] = [];
   for (const entry of ports.fs.readdirSync(dir, { withFileTypes: true })) {
     const relative = prefix === '' ? entry.name : `${prefix}/${entry.name}`;
@@ -54,7 +56,7 @@ export const isSafeRelative = (relative: string): boolean =>
   !relative.includes(':') &&
   relative.split('/').every((part) => part !== '' && part !== '.' && part !== '..');
 
-const assertNoLinkedParents = (dest: string, relative: string, ports: RuntimePorts): void => {
+const assertNoLinkedParents = (dest: string, relative: string, ports: SkillFsPorts): void => {
   const parts = relative.split('/');
   let current = dest;
   for (let i = 0; i < parts.length - 1; i += 1) {
@@ -70,7 +72,7 @@ export const collisions = (
   dest: string,
   template: string,
   recorded: readonly string[],
-  ports: RuntimePorts = getRuntimePorts(),
+  ports: SkillFsPorts = defaultSkillPorts,
 ): string[] => {
   if (!ports.fs.existsSync(dest)) return [];
   const owned = new Set(recorded.map(pathKey));
@@ -80,7 +82,7 @@ export const collisions = (
   );
 };
 
-const pruneEmptyDirs = (dest: string, relative: string, ports: RuntimePorts): void => {
+const pruneEmptyDirs = (dest: string, relative: string, ports: SkillFsPorts): void => {
   let dir = path.dirname(path.join(dest, relative));
   const stop = path.resolve(dest);
   while (path.resolve(dir) !== stop) {
@@ -114,11 +116,11 @@ export const kindOfBase = (base: string): AgentKind => {
   return 'agents';
 };
 
-export const targetOptions = (projectDir: string): TargetOption[] => [
+export const targetOptions = (projectDir: string, home = os.homedir()): TargetOption[] => [
   {
     id: 'global',
     label: 'global (choose harnesses)',
-    roots: under(os.homedir(), KNOWN_SUFFIXES),
+    roots: under(home, KNOWN_SUFFIXES),
     agents: [...ALL_KINDS],
   },
   {
@@ -130,13 +132,13 @@ export const targetOptions = (projectDir: string): TargetOption[] => [
   { id: 'custom', label: 'a path you type', roots: [] },
 ];
 
-export const basesFor = (choice: ChosenTarget, projectDir: string): string[] => {
+export const basesFor = (choice: ChosenTarget, projectDir: string, home = os.homedir()): string[] => {
   if (choice.id === 'global') {
     const kinds = uniqueKinds(choice.agents);
     return kinds.length === 0
       ? []
       : under(
-          os.homedir(),
+          home,
           kinds.map((kind) => SUFFIX_BY_KIND[kind]),
         );
   }
@@ -174,14 +176,14 @@ const templateRoots = (templates: Templates): string[] => {
   );
 };
 
-const hasSkillDoc = (dir: string, ports: RuntimePorts): boolean =>
+const hasSkillDoc = (dir: string, ports: SkillFsPorts): boolean =>
   ports.fs.statSync(path.join(dir, 'SKILL.md'), { throwIfNoEntry: false })?.isFile() === true;
 
 export const resolveTemplate = (
   templates: Templates,
   kind: AgentKind,
   skill: string,
-  ports: RuntimePorts = getRuntimePorts(),
+  ports: SkillFsPorts = defaultSkillPorts,
 ): string | undefined => {
   if (typeof templates === 'string') {
     const dir = path.join(templates, skill);
@@ -195,7 +197,7 @@ export const resolveTemplate = (
   return undefined;
 };
 
-export const scanSkills = (templates: Templates, ports: RuntimePorts = getRuntimePorts()): string[] => {
+export const scanSkills = (templates: Templates, ports: SkillFsPorts = defaultSkillPorts): string[] => {
   const names = new Set<string>();
   for (const root of templateRoots(templates)) {
     let entries: Dirent[];
@@ -212,7 +214,7 @@ export const scanSkills = (templates: Templates, ports: RuntimePorts = getRuntim
   return [...names].sort();
 };
 
-export const stampOf = (dir: string, skill: string, ports: RuntimePorts = getRuntimePorts()): string | undefined => {
+export const stampOf = (dir: string, skill: string, ports: SkillFsPorts = defaultSkillPorts): string | undefined => {
   try {
     return readStamp(ports.fs.readFileSync(path.join(dir, 'SKILL.md'), 'utf8'), skill);
   } catch (err) {
@@ -221,7 +223,7 @@ export const stampOf = (dir: string, skill: string, ports: RuntimePorts = getRun
   }
 };
 
-const copyTemplateAssets = (template: string, dest: string, shipped: readonly string[], ports: RuntimePorts): void => {
+const copyTemplateAssets = (template: string, dest: string, shipped: readonly string[], ports: SkillFsPorts): void => {
   for (const relative of shipped) {
     if (relative === 'SKILL.md') continue;
     assertNoLinkedParents(dest, relative, ports);
@@ -235,7 +237,7 @@ const removeStaleAssets = (
   dest: string,
   recorded: readonly string[],
   shippedKeys: Set<string>,
-  ports: RuntimePorts,
+  ports: SkillFsPorts,
 ): void => {
   for (const relative of recorded) {
     if (!isSafeRelative(relative) || shippedKeys.has(pathKey(relative))) continue;
@@ -246,7 +248,7 @@ const removeStaleAssets = (
     } catch (err) {
       if (!isFsErrorCode(err, 'ENOENT', 'EBUSY', 'EPERM', 'EACCES')) {
         const msg = err instanceof Error ? err.message : String(err);
-        process.stderr.write(`warning: could not remove stale skill asset ${relative}: ${msg}\n`);
+        (ports.warn ?? console.error)(`warning: could not remove stale skill asset ${relative}: ${msg}`);
       }
       continue;
     }
@@ -257,7 +259,7 @@ export const placeSkill = (
   template: string,
   dest: string,
   recorded: readonly string[],
-  ports: RuntimePorts = getRuntimePorts(),
+  ports: SkillFsPorts = defaultSkillPorts,
 ): void => {
   if (samePath(toSlash(path.resolve(template)), toSlash(path.resolve(dest)))) {
     throw new Error(`template and destination are the same directory: ${dest}`);
@@ -267,7 +269,7 @@ export const placeSkill = (
   const shipped = listFiles(template, '', ports);
   copyTemplateAssets(template, dest, shipped, ports);
   removeStaleAssets(dest, recorded, new Set(shipped.map(pathKey)), ports);
-  const staging = path.join(dest, `SKILL.md.${process.pid}.${crypto.randomUUID()}.tmp`);
+  const staging = path.join(dest, `SKILL.md.${ports.pid ?? process.pid}.${crypto.randomUUID()}.tmp`);
   const target = path.join(dest, 'SKILL.md');
   try {
     withTransientFsRetry(() => ports.fs.copyFileSync(path.join(template, 'SKILL.md'), staging), ports);
@@ -278,7 +280,7 @@ export const placeSkill = (
     } catch (unlinkErr) {
       if (!isFsErrorCode(unlinkErr, 'ENOENT')) {
         const msg = unlinkErr instanceof Error ? unlinkErr.message : String(unlinkErr);
-        process.stderr.write(`warning: could not remove staging file ${staging}: ${msg}\n`);
+        (ports.warn ?? console.error)(`warning: could not remove staging file ${staging}: ${msg}`);
       }
     }
     throw err;

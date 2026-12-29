@@ -1,8 +1,6 @@
+import { makeTempDir } from './helpers/temp.ts';
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
 import type { InProcessRuntime, ProviderConfig, RuntimeContext, RuntimeDescriptor } from '../src/types.ts';
 import {
   buildOptionalAuthHeader,
@@ -12,7 +10,7 @@ import {
   mustExist,
 } from './helpers/batch-a.ts';
 
-process.env.DELEGATOR_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-direct-api-'));
+process.env.DELEGATOR_HOME = makeTempDir('dlg-direct-api-');
 
 const { buildDirectApiRequest, directApiRuntimeFromDescriptor } = await import('../src/runtimes/direct_api.ts');
 const { buildRuntimeRegistry } = await import('../src/runtimes/index.ts');
@@ -151,6 +149,16 @@ test('direct-api executor returns an error result for non-2xx responses', async 
   assert.equal(res.status, 'failed');
   assert.equal(res.failure, null);
   assert.match(res.summary, /HTTP 400/);
+});
+
+test('aborting the HTTP error body read reports a timeout', async () => {
+  const runtime = directApiRuntimeFromDescriptor('api', apiDescriptor);
+  const text = async () => Promise.reject(new DOMException('body aborted', 'AbortError'));
+  const fetchImpl = async () => mockResponse({ ok: false, status: 503, text });
+  const result = await runtime.execute(ctx(), { timeoutMs: 5000, fetchImpl });
+  assert.equal(result.status, 'failed');
+  assert.equal(result.errType, 'timeout');
+  assert.equal(result.failure, null);
 });
 
 test('api runtime registry entry is in-process', () => {

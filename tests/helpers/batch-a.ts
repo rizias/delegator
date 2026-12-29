@@ -1,12 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { vi } from 'vitest';
-import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import type { FsPort, ProcessPort, RuntimePorts, SpawnSpec } from '../../src/ports.ts';
+import type { Worker } from './integration.ts';
+import type { SpawnEvent } from './in-memory-ports.ts';
 import { parse as parseYaml, stringify } from 'yaml';
+import { resolveBinary } from '../../src/proc.ts';
 import { acquireSlot } from '../../src/semaphore.ts';
-import type { DelegatorConfig, RunMeta } from '../../src/types.ts';
-import { makeTempDir } from './git.ts';
+import type { DelegatorConfig } from '../../src/types.ts';
 
 export function makeDefaultConfig(overrides: Partial<DelegatorConfig> = {}): DelegatorConfig {
   return {
@@ -62,43 +63,10 @@ export function withEnv<T>(vars: Record<string, string | undefined>, fn: () => T
   }
 }
 
-export async function withGlobalFetch<T>(impl: typeof fetch, fn: () => Promise<T>): Promise<T> {
-  const orig = globalThis.fetch;
-  globalThis.fetch = impl;
-  try {
-    return await fn();
-  } finally {
-    globalThis.fetch = orig;
-  }
-}
-
-export function withStderrCapture<T>(fn: () => T): { value: T; stderr: string } {
-  const orig = process.stderr.write;
-  let stderr = '';
-  const capture = (chunk: string | Uint8Array, ...args: unknown[]): boolean => {
-    stderr += String(chunk);
-    const cb = args.at(-1);
-    if (typeof cb === 'function') (cb as () => void)();
-    return true;
-  };
-  process.stderr.write = capture as typeof process.stderr.write;
-  try {
-    return { value: fn(), stderr };
-  } finally {
-    process.stderr.write = orig;
-  }
-}
-
-export function withConsoleErrorCapture<T>(fn: () => T): { value: T; stderr: string } {
+export function captureWarnings<T>(fn: (warn: (message: string) => void) => T): { value: T; stderr: string } {
   const lines: string[] = [];
-  const spy = vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
-    lines.push(args.map((arg) => String(arg)).join(' '));
-  });
-  try {
-    return { value: fn(), stderr: lines.join('\n') };
-  } finally {
-    spy.mockRestore();
-  }
+  const value = fn((message) => lines.push(message));
+  return { value, stderr: lines.join('\n') };
 }
 
 export interface MockResponseInit {
@@ -234,63 +202,98 @@ export function extractMatchGroup(text: string, pattern: RegExp, group = 1): str
   return value;
 }
 
-export function createOpencodeVersionCommand(version: string, handler?: string): { command: string; probes: string } {
-  const dir = makeTempDir('dlg-oc-version-');
-  const isWin = isWin32();
-  const command = path.join(dir, isWin ? 'opencode.cmd' : 'opencode');
-  const probes = path.join(dir, 'probes');
-  const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
-  const script = isWin
-    ? buildWinVersionScript(version, probes, handler)
-    : buildPosixScript(version, probes, handler, quote);
-  fs.writeFileSync(command, script, { mode: 0o700 });
-  return { command, probes };
+function argument(args: string[], flag: string): string | undefined {
+  const pos = args.indexOf(flag);
+  return pos < 0 ? undefined : args[pos + 1];
 }
 
-function buildWinVersionScript(version: string, probes: string, handler?: string): string {
-  const probeLines = `:version\r\necho probe>>"${probes}"\r\necho ${version}\r\n`;
-  if (!handler) return `@echo off\r\necho probe>>"${probes}"\r\necho ${version}\r\n`;
-  return (
-    `@echo off\r\nif "%~1"=="--version" goto version\r\n` +
-    `"${process.execPath}" "${handler}" %*\r\nexit /b %ERRORLEVEL%\r\n${probeLines}`
-  );
+function failure(line: string): SpawnEvent[] {
+  return [
+    { type: 'stderr', line },
+    { type: 'close', exitCode: 1 },
+  ];
 }
 
-function buildPosixScript(
-  version: string,
-  probes: string,
-  handler: string | undefined,
-  quote: (value: string) => string,
-): string {
-  if (!handler) return `#!/bin/sh\nprintf 'probe\\n' >> ${quote(probes)}\nprintf '%s\\n' ${quote(version)}\n`;
-  return (
-    `#!/bin/sh\nif [ "$1" = "--version" ]; then\n` +
-    `printf 'probe\\n' >> ${quote(probes)}\nprintf '%s\\n' ${quote(version)}\nexit 0\nfi\n` +
-    `exec ${quote(process.execPath)} ${quote(handler)} "$@"\n`
-  );
+function ocEvents(id: string, text: string): SpawnEvent[] {
+  return [
+    { type: 'step_start', sessionID: id, part: { type: 'step-start' } },
+    { type: 'text', sessionID: id, part: { type: 'text', text } },
+    { type: 'step_finish', sessionID: id, part: { type: 'step-finish', tokens: { input: 10, output: 2 } } },
+  ].map((event) => ({ type: 'stdout', line: JSON.stringify(event) }));
 }
 
-export async function withHttpServer<T>(
-  handler: (req: IncomingMessage, res: ServerResponse) => void,
-  fn: (port: number) => Promise<T>,
-): Promise<T> {
-  const server = createServer(handler);
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
-  const address = server.address() as AddressInfo;
-  try {
-    return await fn(address.port);
-  } finally {
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-  }
+function sessionChanges(spec: SpawnSpec, workspace: Parameters<Worker>[1], prompt: string) {
+  for (const match of prompt.matchAll(/WRITE (\S+) ([^\r\n]+)/g)) workspace.writeFile(spec.cwd, match[1]!, match[2]!);
+  for (const match of prompt.matchAll(/delete (\S+)/g)) workspace.deleteFile(spec.cwd, match[1]!);
 }
 
-export async function withHeldSlot<T>(scope: string, runId: string, fn: () => Promise<T>): Promise<T> {
-  const slot = await acquireSlot(scope, {
-    limit: 1,
-    runId,
-    queueTimeoutMs: 0,
-    pollMs: 1,
+export function sessionWorker() {
+  const history = new Map<string, string>();
+  const backend = { version: 1, unavailable: false, retryOnce: false };
+  const probe = vi.fn<ProcessPort['spawnSync']>((_command, args = []) => {
+    if (args[0] !== 'session' || args[1] !== 'export') throw new Error('unexpected OpenCode probe');
+    if (backend.unavailable) return { status: 1, stdout: '', stderr: 'Session service unavailable' };
+    if (!history.has(args[2]!)) return { status: 1, stdout: '', stderr: 'Session not found: ' + args[2] };
+    return { status: 0, stdout: 'private-export-content' };
   });
+  const opencode: Worker = (spec, workspace, attempt) => {
+    const requested = argument(spec.args, '--session');
+    const id = requested && (history.has(requested) || backend.version === 2) ? requested : 'oc-' + attempt;
+    const prompt = spec.args.at(-1)!;
+    const answer = [history.get(id), prompt].join('\n');
+    history.set(id, answer);
+    sessionChanges(spec, workspace, prompt);
+    return ocEvents(id, answer);
+  };
+  const worker: Worker = (spec, workspace, attempt) => {
+    if (spec.command === 'opencode') return opencode(spec, workspace, attempt);
+    if (spec.command !== 'fake') throw new Error('ENOENT: ' + spec.command);
+    const resume = argument(spec.args, 'resume');
+    if (resume && !history.has(resume))
+      return failure((spec.env.FAKE_MISSING_SESSION_ERROR ?? 'no session') + ' ' + resume);
+    if (spec.env.FAKE_FAIL === '1') return failure('HTTP 503 server unavailable');
+    const id = resume ?? argument(spec.args, '--sid') ?? 'session-' + attempt;
+    const prompt = spec.stdinData!;
+    const prior = history.get(id);
+    const started: SpawnEvent = { type: 'stdout', line: JSON.stringify({ type: 'thread.started', thread_id: id }) };
+    if (resume && backend.retryOnce) {
+      backend.retryOnce = false;
+      return [started, ...failure('HTTP 503 server unavailable')];
+    }
+    history.set(id, [prior, prompt].join('\n'));
+    sessionChanges(spec, workspace, prompt);
+    if (spec.args.includes('--wait')) return [started, { type: 'close', afterMs: 60_000 }];
+    return [
+      started,
+      {
+        type: 'stdout',
+        line: JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: prior ?? 'DONE' } }),
+      },
+      {
+        type: 'stdout',
+        line: JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 10, output_tokens: 2 } }),
+      },
+    ];
+  };
+  return { worker, probe, backend };
+}
+
+export async function withHeldSlot<T>(
+  scope: string,
+  runId: string,
+  ports: RuntimePorts,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const slot = await acquireSlot(
+    scope,
+    {
+      limit: 1,
+      runId,
+      queueTimeoutMs: 0,
+      pollMs: 1,
+    },
+    ports,
+  );
   if (!slot) throw new Error(`expected to acquire slot ${scope}`);
   try {
     return await fn();
@@ -299,16 +302,7 @@ export async function withHeldSlot<T>(scope: string, runId: string, fn: () => Pr
   }
 }
 
-export async function waitForRunningSession(listRuns: () => RunMeta[], attempts = 200): Promise<RunMeta | undefined> {
-  for (let i = 0; i < attempts; i++) {
-    const meta = listRuns().find((m) => m.state === 'running' && m.session);
-    if (meta) return meta;
-    await new Promise((resolve) => setTimeout(resolve, 20));
-  }
-  return undefined;
-}
-
-export function editYamlRecord(filePath: string, edit: (raw: Record<string, unknown>) => void): void {
+export function editYamlRecord(fs: FsPort, filePath: string, edit: (raw: Record<string, unknown>) => void): void {
   const raw = parseYaml(fs.readFileSync(filePath, 'utf8')) as Record<string, unknown>;
   edit(raw);
   fs.writeFileSync(filePath, stringify(raw));
@@ -359,5 +353,38 @@ export function cleanNpmEnv(overrides: Record<string, string> = {}): NodeJS.Proc
       env[key] = value;
     }
   }
+  if (isWin32() && !overrides.npm_package_version) {
+    const git = mustExist(resolveBinary('git'), 'git');
+    for (const key of Object.keys(env)) {
+      if (key.toLowerCase() === 'path') delete env[key];
+    }
+    env.PATH = [
+      path.dirname(process.execPath),
+      path.dirname(git),
+      path.dirname(mustExist(process.env.ComSpec, 'ComSpec')),
+    ].join(';');
+  }
   return { ...env, ...overrides };
+}
+
+export function writeOpencodeShim(cwd: string): string {
+  const batch = [
+    '@echo off',
+    'if "%~1"=="--version" (echo opencode v2.4.0 & exit /b 0)',
+    'if not "%~1 %~2"=="session export" exit /b 2',
+    'if not "%~3"=="id & space !x!" exit /b 3',
+    'if not "%~4 %~5 %~6"=="--sanitize --server local address" exit /b 4',
+    'exit /b 0',
+  ].join('\r\n');
+
+  const shell = [
+    '#!/bin/sh',
+    'if [ "$1" = "--version" ]; then echo "opencode v2.4.0"; exit 0; fi',
+    '[ "$1 $2" = "session export" ] && [ "$3" = "id & space !x!" ] || exit 3',
+    '[ "$4 $5 $6" = "--sanitize --server local address" ]',
+  ].join('\n');
+
+  const command = path.join(cwd, isWin32() ? 'local opencode.cmd' : 'local opencode.sh');
+  fs.writeFileSync(command, isWin32() ? batch : shell, { mode: 0o755 });
+  return command;
 }

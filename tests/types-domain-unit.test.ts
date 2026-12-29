@@ -1,6 +1,7 @@
 import { expect, test } from 'vitest';
 import { isProjectKey, isRunId, parseProjectKey, parseRunId } from '../src/paths.ts';
-import { createRuntimePorts, defaultRuntimePorts, getRuntimePorts, isFsErrorCode } from '../src/ports.ts';
+import { createRuntimePorts, defaultRuntimePorts, getRuntimePorts } from '../src/default-ports.ts';
+import { isFsErrorCode } from '../src/ports.ts';
 import { readPatchApplyState, resolvePatchFileForKind } from '../src/chain-apply.ts';
 import { formatSkippedPath, type SkippedPath } from '../src/skills/updaterState.ts';
 import { createFakeClock, createFsError } from './helpers/ports.ts';

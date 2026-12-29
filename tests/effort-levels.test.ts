@@ -1,18 +1,18 @@
+import { makeTempDir } from './helpers/temp.ts';
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import os from 'node:os';
 import type { DelegatorConfig } from '../src/types.ts';
 import { requireDefined } from './helpers/batch-b.ts';
 
-process.env.DELEGATOR_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-effort-levels-'));
+process.env.DELEGATOR_HOME = makeTempDir('dlg-effort-levels-');
 
 const { effortLevels, loadConfig, mergedRuntimeDescriptors } = await import('../src/config.ts');
 const { resolveWorkerHandle } = await import('../src/registry.ts');
 
 function writeGlobal(yaml: string): string {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-effort-levels-case-'));
+  const home = makeTempDir('dlg-effort-levels-case-');
   process.env.DELEGATOR_HOME = home;
   fs.writeFileSync(path.join(home, 'providers.yaml'), yaml, 'utf8');
   return home;

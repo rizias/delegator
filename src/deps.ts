@@ -1,14 +1,14 @@
-import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { spawnChildSync } from './node-spawn.js';
+import type { DepsProvisionResult, FsPort } from './ports.js';
 import type { DepsMode } from './types.js';
 
-const DEFAULT_COPY_CONCURRENCY = 16;
+export type { DepsProvisionResult };
 
-export type DepsProvisionResult =
-  | { readonly kind: 'skipped' }
-  | { readonly kind: 'absent' }
-  | { readonly kind: 'copied'; readonly fileCount: number; readonly externalLinks: string[] };
+type CopyOptions = { concurrency?: number; copyFile?: FsPort['copyFile'] };
+
+const DEFAULT_COPY_CONCURRENCY = 16;
 
 async function lstatIfExists(file: string): Promise<fs.Stats | undefined> {
   try {
@@ -27,6 +27,7 @@ function contains(root: string, target: string): boolean {
 async function copyFilesBounded(
   files: ReadonlyArray<{ from: string; to: string }>,
   concurrency: number,
+  copyFile: FsPort['copyFile'] = fs.promises.copyFile,
 ): Promise<void> {
   if (files.length === 0) return;
   const limit = Math.max(1, Math.min(64, Math.floor(concurrency)));
@@ -38,7 +39,7 @@ async function copyFilesBounded(
       if (idx >= files.length) return;
       const item = files[idx]!;
       try {
-        await fs.promises.copyFile(item.from, item.to, fs.constants.COPYFILE_FICLONE);
+        await copyFile(item.from, item.to, fs.constants.COPYFILE_FICLONE);
       } catch (err) {
         if (firstError === undefined) firstError = err;
         return;
@@ -100,7 +101,7 @@ function resolveCopiedSymlinkTarget(
 async function copyNodeModulesInternal(
   repo: string,
   worktree: string,
-  options?: { concurrency?: number },
+  options?: CopyOptions,
 ): Promise<{ copied: boolean; externalLinks: string[]; fileCount: number }> {
   const repoRoot = path.resolve(repo);
   const src = path.resolve(repo, 'node_modules');
@@ -112,7 +113,7 @@ async function copyNodeModulesInternal(
   const files: Array<{ from: string; to: string }> = [];
   const links: Array<{ source: string; dest: string }> = [];
   await collectDependencyEntries(sourceRoot, dest, files, links);
-  await copyFilesBounded(files, options?.concurrency ?? DEFAULT_COPY_CONCURRENCY);
+  await copyFilesBounded(files, options?.concurrency ?? DEFAULT_COPY_CONCURRENCY, options?.copyFile);
   for (const link of links) {
     const { newTarget, directory } = resolveCopiedSymlinkTarget(
       link,
@@ -132,7 +133,7 @@ async function copyNodeModulesInternal(
 export async function copyNodeModules(
   repo: string,
   worktree: string,
-  options?: { concurrency?: number },
+  options?: CopyOptions,
 ): Promise<{ copied: boolean; externalLinks: string[] }> {
   const res = await copyNodeModulesInternal(repo, worktree, options);
   return { copied: res.copied, externalLinks: res.externalLinks };
@@ -143,12 +144,18 @@ export async function provisionNodeModules(opts: {
   readonly worktree: string;
   readonly mode: DepsMode;
   readonly copyConcurrency: number;
+  readonly baseDir?: string;
+  readonly copyFile?: FsPort['copyFile'];
 }): Promise<DepsProvisionResult> {
   switch (opts.mode) {
     case 'none':
       return { kind: 'skipped' };
     case 'copy': {
-      const res = await copyNodeModulesInternal(opts.repo, opts.worktree, { concurrency: opts.copyConcurrency });
+      const base = opts.baseDir ?? process.cwd();
+      const res = await copyNodeModulesInternal(path.resolve(base, opts.repo), path.resolve(base, opts.worktree), {
+        concurrency: opts.copyConcurrency,
+        copyFile: opts.copyFile,
+      });
       if (!res.copied) return { kind: 'absent' };
       return { kind: 'copied', fileCount: res.fileCount, externalLinks: res.externalLinks };
     }
@@ -161,6 +168,7 @@ export async function provisionNodeModules(opts: {
 
 export function depsPathspec(wt: string): string[] {
   if (!fs.existsSync(path.resolve(wt, '..', 'deps-copied'))) return [];
-  const ignored = spawnSync('git', ['check-ignore', '-q', 'node_modules'], { cwd: wt, windowsHide: true }).status === 0;
+  const ignored =
+    spawnChildSync('git', ['check-ignore', '-q', 'node_modules'], { cwd: wt, windowsHide: true }).status === 0;
   return ignored ? [] : [':(exclude)node_modules'];
 }

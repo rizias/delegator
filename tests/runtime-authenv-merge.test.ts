@@ -1,19 +1,14 @@
-import { afterEach, test, vi } from 'vitest';
+import { makeTempDir } from './helpers/temp.ts';
+import { test } from 'vitest';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import type { RuntimeDescriptor } from '../src/types.ts';
 import { withTempFile } from './helpers/batch-c.ts';
 
-const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-authenv-'));
+const home = makeTempDir('dlg-authenv-');
 process.env.DELEGATOR_HOME = home;
 
 const { mergedRuntimeDescriptors, loadPackagedRuntimes } = await import('../src/config.ts');
-
-afterEach(() => {
-  vi.restoreAllMocks();
-});
 
 const claudeOverride = (extra: Partial<RuntimeDescriptor>) => ({
   runtimes: {
@@ -73,21 +68,19 @@ test('a command-only override retains packaged arguments, session, parser and id
 });
 
 test('changing arguments without session warns and keeps the inherited session', () => {
-  const warnings: unknown[] = [];
-  vi.spyOn(console, 'error').mockImplementation((message: unknown) => {
-    warnings.push(message);
-  });
+  const warnings: string[] = [];
+  const ports = { warn: (message: string) => warnings.push(message) };
   const packagedCodex = loadPackagedRuntimes().codex;
   assert.ok(packagedCodex);
   const args = ['custom-run'];
-  const runtime = mergedRuntimeDescriptors({ runtimes: { codex: { args } } }).codex;
+  const runtime = mergedRuntimeDescriptors({ runtimes: { codex: { args } } }, ports).codex;
   assert.ok(runtime);
   assert.deepEqual(runtime.args, args);
   assert.deepEqual(runtime.session, packagedCodex.session);
   assert.ok(warnings.some((message) => /codex.*args.*session/.test(String(message))));
   const count = warnings.length;
-  mergedRuntimeDescriptors({ runtimes: { codex: { args, session: null } } });
-  mergedRuntimeDescriptors({ runtimes: { codex: { args: packagedCodex.args } } });
+  mergedRuntimeDescriptors({ runtimes: { codex: { args, session: null } } }, ports);
+  mergedRuntimeDescriptors({ runtimes: { codex: { args: packagedCodex.args } } }, ports);
   assert.equal(warnings.length, count);
 });
 

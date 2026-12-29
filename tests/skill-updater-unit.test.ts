@@ -5,9 +5,10 @@ import { adoptLegacySkills, installSingleHarness, maybeRefreshSkills } from '../
 import { readRegistry, writeRegistry } from '../src/skills/updaterState.ts';
 import { placeSkill, readStamp } from '../src/skills/updaterFiles.ts';
 import { tryAcquireSlot } from '../src/semaphore.ts';
-import { makeTempDir } from './helpers/git.ts';
+import { makeTempDir } from './helpers/temp.ts';
 import { repoRoot } from './helpers/cli.ts';
-import { createFakeClock, createRuntimePorts } from './helpers/ports.ts';
+import { createRuntimePorts } from '../src/default-ports.ts';
+import { createFakeClock } from './helpers/ports.ts';
 import { createRenameAfterCallsFault, createRenameFailFirstNFault, createRenameFault } from './helpers/wave4.ts';
 
 const pkgName = '@rizias/delegator';

@@ -1,14 +1,14 @@
+import { makeTempDir } from './helpers/temp.ts';
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import type { RuntimeDescriptor } from '../src/types.ts';
 
 const { loadConfig, mergedRuntimeDescriptors } = await import('../src/config.ts');
 
 function makeHome(prefix = 'dlg-runtimes-file-'): string {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  const home = makeTempDir(prefix);
   fs.writeFileSync(
     path.join(home, 'providers.yaml'),
     ['version: 1', 'privacy:', '  sensitivePaths: []', 'providers: {}', 'workers: {}', 'tiers: {}', ''].join('\n'),

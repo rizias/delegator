@@ -1,11 +1,11 @@
+import { makeTempDir } from './helpers/temp.ts';
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import os from 'node:os';
-import { assertAll, mustExist, withStderrCapture } from './helpers/batch-a.ts';
+import { assertAll, mustExist, captureWarnings } from './helpers/batch-a.ts';
 
-process.env.DELEGATOR_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-test-'));
+process.env.DELEGATOR_HOME = makeTempDir('dlg-test-');
 const { parseDuration, saveSecret, loadSecretPools, nextPoolKey, loadConfig, ConfigError } =
   await import('../src/config.ts');
 
@@ -42,7 +42,7 @@ test('rotation cursor is round-robin and persists', () => {
 });
 
 test('saveSecret refuses to overwrite a CORRUPT secrets.yaml (never silently wipes keys)', () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-corrupt-sec-'));
+  const home = makeTempDir('dlg-corrupt-sec-');
   process.env.DELEGATOR_HOME = home;
   const secrets = path.join(home, 'secrets.yaml');
   saveSecret('glm', 'glm-key');
@@ -57,14 +57,14 @@ test('saveSecret refuses to overwrite a CORRUPT secrets.yaml (never silently wip
 });
 
 function writeConfig(yaml: string): string {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-removed-fields-'));
+  const home = makeTempDir('dlg-removed-fields-');
   process.env.DELEGATOR_HOME = home;
   fs.writeFileSync(path.join(home, 'providers.yaml'), yaml, 'utf8');
   return home;
 }
 
 test('loading legacy inline keys leaves provider and secret files unchanged and warns without values', () => {
-  const { stderr } = withStderrCapture(() => {
+  const { stderr } = captureWarnings((warn) => {
     assertAll(['apiKey', 'apiKeyEnv'], (field) => {
       const key = 'legacy-test-key-value';
       const yaml = [
@@ -81,7 +81,7 @@ test('loading legacy inline keys leaves provider and secret files unchanged and 
       const secrets = path.join(home, 'secrets.yaml');
       const originalSecrets = 'p: existing-test-key\n';
       fs.writeFileSync(secrets, originalSecrets);
-      loadConfig(home);
+      loadConfig(home, { warn });
       assert.equal(fs.readFileSync(path.join(home, 'providers.yaml'), 'utf8'), yaml);
       assert.equal(fs.readFileSync(secrets, 'utf8'), originalSecrets);
       assert.ok(!key.includes('existing-test-key'));

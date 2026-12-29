@@ -1,14 +1,24 @@
-import { spawnSync } from 'node:child_process';
-import { resolveBinary } from './proc.js';
+import type { DiscoveryPorts } from './ports.js';
+import { defaultProcessPort, resolveBinary } from './proc.js';
 import { ConfigError, loadSecretPools } from './config.js';
-import { isLocalProvider } from './registry.js';
 import { globalConfigPath } from './paths.js';
 import type { DelegatorConfig, ProviderConfig } from './types.js';
 
-function resolveKey(providerId: string, provider: ProviderConfig): string | undefined {
-  const pool = loadSecretPools()[providerId];
+export function isLocalProvider(p: ProviderConfig): boolean {
+  if (!p.baseUrl) return false;
+  try {
+    const host = new URL(p.baseUrl).hostname.toLowerCase();
+    return host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '::1';
+  } catch {
+    return false;
+  }
+}
+
+function resolveKey(providerId: string, provider: ProviderConfig, ports: DiscoveryPorts): string | undefined {
+  const pool = loadSecretPools(ports)[providerId];
   if (pool && pool.length) return pool[0];
-  if (provider.apiKeyEnv && process.env[provider.apiKeyEnv]) return process.env[provider.apiKeyEnv];
+  if (provider.apiKeyEnv && (ports.env ?? process.env)[provider.apiKeyEnv])
+    return (ports.env ?? process.env)[provider.apiKeyEnv];
   return undefined;
 }
 
@@ -20,7 +30,8 @@ export interface ModelsResult {
   source?: 'running' | 'models';
 }
 
-export interface FetchProviderModelsOptions {
+export interface FetchProviderModelsOptions extends DiscoveryPorts {
+  ports?: DiscoveryPorts;
   preferRunning?: boolean;
 }
 
@@ -33,11 +44,15 @@ function runningModelsUrl(base: string): string {
   return `${root}/api/ps`;
 }
 
-async function fetchRunningModels(base: string, headers: Record<string, string>): Promise<string[] | undefined> {
+async function fetchRunningModels(
+  base: string,
+  headers: Record<string, string>,
+  fetchImpl: typeof fetch,
+): Promise<string[] | undefined> {
   const url = runningModelsUrl(base);
   let resp: Response;
   try {
-    resp = await fetch(url, { headers });
+    resp = await fetchImpl(url, { headers });
   } catch {
     return undefined;
   }
@@ -52,9 +67,10 @@ async function fetchRunningModels(base: string, headers: Record<string, string>)
   return arr.map((m) => m.name).filter((x): x is string => typeof x === 'string' && x.length > 0);
 }
 
-function fetchOpencodeCliModels(providerId: string, provider: ProviderConfig): ModelsResult {
-  const bin = resolveBinary('opencode') ?? 'opencode';
-  const r = spawnSync(bin, ['models'], {
+function fetchOpencodeCliModels(providerId: string, provider: ProviderConfig, ports: DiscoveryPorts): ModelsResult {
+  const probe = ports.resolveBinary ?? ports.spawn?.resolveBinary ?? resolveBinary;
+  const bin = probe('opencode') ?? 'opencode';
+  const r = (ports.proc ?? defaultProcessPort).spawnSync(bin, ['models'], {
     encoding: 'utf8',
     timeout: 60_000,
     maxBuffer: 8 * 1024 * 1024,
@@ -80,11 +96,12 @@ function fetchOpencodeCliModels(providerId: string, provider: ProviderConfig): M
 function buildModelsRequest(
   providerId: string,
   provider: ProviderConfig,
+  ports: DiscoveryPorts,
 ): { ok: true; base: string; url: string; headers: Record<string, string> } | { ok: false; result: ModelsResult } {
   const kind = provider.kind;
   const isLocal = isLocalProvider(provider);
   const noKeyNeeded = isLocal || provider.auth === 'none' || provider.auth === 'subscription';
-  const key = resolveKey(providerId, provider);
+  const key = resolveKey(providerId, provider, ports);
   if (!key && !noKeyNeeded) {
     return {
       ok: false,
@@ -120,11 +137,12 @@ async function fetchHttpModelsList(
   provider: ProviderConfig,
   url: string,
   headers: Record<string, string>,
+  fetchImpl: typeof fetch,
 ): Promise<ModelsResult> {
   const kind = provider.kind;
   let resp: Response;
   try {
-    resp = await fetch(url, { headers });
+    resp = await fetchImpl(url, { headers });
   } catch (e) {
     const msg = String(e instanceof Error ? e.message : e);
     return { provider: providerId, kind, models: [], note: `could not reach ${url}: ${msg}` };
@@ -151,15 +169,16 @@ export async function fetchProviderModels(
   cfg: DelegatorConfig,
   options: FetchProviderModelsOptions = {},
 ): Promise<ModelsResult> {
+  const ports = options.ports ?? options;
   const provider = cfg.providers[providerId];
   if (!provider) throw new Error(`unknown provider "${providerId}" (known: ${Object.keys(cfg.providers).join(', ')})`);
   if (provider.disabled === true) {
     throw new ConfigError(
-      `provider "${providerId}" is disabled in ${globalConfigPath()}; ` +
+      `provider "${providerId}" is disabled in ${globalConfigPath(ports.configHome)}; ` +
         `re-enable it with: dlg provider enable ${providerId}`,
     );
   }
-  if (provider.kind === 'opencode') return fetchOpencodeCliModels(providerId, provider);
+  if (provider.kind === 'opencode') return fetchOpencodeCliModels(providerId, provider, ports);
   if (provider.kind === 'codex-cli') {
     return {
       provider: providerId,
@@ -170,13 +189,15 @@ export async function fetchProviderModels(
         'no /models endpoint to query here. Confirm available model ids in the Codex docs.',
     };
   }
-  const req = buildModelsRequest(providerId, provider);
+  const req = buildModelsRequest(providerId, provider, ports);
   if (!req.ok) return req.result;
+  const fetchImpl = ports.fetchImpl ?? fetch;
   if (provider.kind === 'openai-compatible' && options.preferRunning) {
-    const running = await fetchRunningModels(req.base, req.headers);
-    if (running !== undefined && running.length > 0) {
-      return { provider: providerId, kind: provider.kind, models: enabledModels(provider, running), source: 'running' };
+    const running = await fetchRunningModels(req.base, req.headers, fetchImpl);
+    if (running !== undefined) {
+      const enabled = enabledModels(provider, running);
+      if (enabled.length > 0) return { provider: providerId, kind: provider.kind, models: enabled, source: 'running' };
     }
   }
-  return fetchHttpModelsList(providerId, provider, req.url, req.headers);
+  return fetchHttpModelsList(providerId, provider, req.url, req.headers, fetchImpl);
 }

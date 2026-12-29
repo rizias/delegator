@@ -1,18 +1,10 @@
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import path from 'node:path';
-import os from 'node:os';
-import type { DelegatorConfig, RuntimeContext, WorkerRuntimeAdapter } from '../src/types.ts';
-import type { FailureVerdict } from '../src/classify.ts';
+import type { DelegatorConfig } from '../src/types.ts';
+import { retryPlan, type FailureVerdict } from '../src/classify.ts';
 import { makeBatchConfig } from './helpers/batch-c.ts';
-import { makeTempGitRepo } from './helpers/git.ts';
-
-process.env.DELEGATOR_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-home-'));
-const { executeRun } = await import('../src/runner.ts');
-const { _assumeBinariesForTest } = await import('../src/registry.ts');
-const { retryPlan } = await import('../src/classify.ts');
-_assumeBinariesForTest(['claude', 'codex']);
+import { integration, plainRuntime, retryWorker } from './helpers/integration.ts';
+import { executeRun } from '../src/runner.ts';
 
 const RETRIES = { rateLimit: 3, server: 2 };
 const server: FailureVerdict = {
@@ -66,30 +58,6 @@ test('retryPlan: respects the remaining wall-clock budget', () => {
   assert.equal(p.delayMs, 0);
 });
 
-function countingStub(counterFile: string, recoverAt: number): WorkerRuntimeAdapter {
-  const cf = JSON.stringify(counterFile);
-  const script =
-    `const fs=require('node:fs');` +
-    `let n=0;try{n=parseInt(fs.readFileSync(${cf},'utf8'))||0}catch{}` +
-    `fs.writeFileSync(${cf},String(n+1));` +
-    `if(n>=${recoverAt}){fs.writeFileSync('out.txt','recovered');process.stdout.write('ok\\n');process.exit(0);}` +
-    `process.stderr.write('API Error: 503 Service Unavailable\\n');process.exit(1);`;
-  return {
-    id: 'counting',
-    binary: 'node',
-    buildSpawn: (ctx: RuntimeContext) => ({
-      command: 'node',
-      args: ['-e', script],
-      env: {},
-      cwd: ctx.worktree,
-      stdinData: ctx.brief,
-    }),
-    parseLine: (line: string, stream: 'stdout' | 'stderr') => ({ ts: Date.now(), stream, kind: 'output', raw: line }),
-    finalSummary: (tail: string) => tail || 'counting',
-    finalUsage: () => ({}),
-  };
-}
-
 function cfgWith(retries: { rateLimit: number; server: number }): DelegatorConfig {
   return makeBatchConfig({
     defaults: {
@@ -104,34 +72,25 @@ function cfgWith(retries: { rateLimit: number; server: number }): DelegatorConfi
 
 const BRIEF = '## Goal\nwrite out.txt\n## Definition of done\nout.txt exists\n';
 
+async function retryRun(retries: number, recover: boolean) {
+  const { request, spawn, clock } = integration({ worker: retryWorker(recover) });
+  const pending = executeRun({ ...request, workerId: 'w1', brief: BRIEF }, cfgWith({ rateLimit: 3, server: retries }), {
+    claude: plainRuntime('claude'),
+  });
+  await clock.advanceByAsync(30_000);
+  return { env: await pending, attempts: spawn.spawnStreaming.mock.calls.length };
+}
+
 test('a transient 503 with no work is retried, and the retry completes', async () => {
-  const repo = makeTempGitRepo('dlg-repo-');
-  const counter = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-cnt-')), 'n');
-  const runtimes = { claude: countingStub(counter, 1) };
-
-  const env = await executeRun(
-    { workerId: 'w1', brief: BRIEF, cwd: repo, policy: 'review' },
-    cfgWith({ rateLimit: 3, server: 2 }),
-    runtimes,
-  );
-
+  const { env, attempts } = await retryRun(2, true);
   assert.equal(env.status, 'completed', env.stopReason);
   assert.ok(env.changes.filesTouched.includes('out.txt'));
-  assert.equal(Number(fs.readFileSync(counter, 'utf8')), 2, 'worker spawned twice (1 failure + 1 retry)');
+  assert.equal(attempts, 2, 'worker spawned twice (1 failure + 1 retry)');
 });
 
 test('a persistent transient failure exhausts the bounded retries then fails', async () => {
-  const repo = makeTempGitRepo('dlg-repo-');
-  const counter = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-cnt-')), 'n');
-  const runtimes = { claude: countingStub(counter, Infinity) };
-
-  const env = await executeRun(
-    { workerId: 'w1', brief: BRIEF, cwd: repo, policy: 'review' },
-    cfgWith({ rateLimit: 3, server: 1 }),
-    runtimes,
-  );
-
+  const { env, attempts } = await retryRun(1, false);
   assert.equal(env.status, 'failed');
   assert.equal(env.errors[0]?.type, 'server');
-  assert.equal(Number(fs.readFileSync(counter, 'utf8')), 2, 'initial spawn + exactly 1 retry (server cap = 1)');
+  assert.equal(attempts, 2, 'initial spawn + exactly 1 retry (server cap = 1)');
 });

@@ -7,7 +7,7 @@ import { asAdapter, assertPackagedSessionDescriptor } from './helpers/batch-c.ts
 import { descriptorToAdapter } from '../src/runtimes/factory.ts';
 import { buildRuntimeRegistry } from '../src/runtimes/index.ts';
 import { ConfigError, mergedRuntimeDescriptors } from '../src/config.ts';
-import { makeTempDir } from './helpers/git.ts';
+import { makeTempDir } from './helpers/temp.ts';
 
 process.env.DELEGATOR_HOME = makeTempDir('dlg-runtime-factory-unit-');
 const runtimeDescriptors = mergedRuntimeDescriptors({});

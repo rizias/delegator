@@ -1,8 +1,8 @@
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import { createAtomicRecordFaultFs, makeEnvelope, makeRunMeta } from './helpers/batch-c.ts';
-import { createRuntimePorts } from './helpers/ports.ts';
-import { makeTempDir } from './helpers/git.ts';
+import { createRuntimePorts } from '../src/default-ports.ts';
+import { makeTempDir } from './helpers/temp.ts';
 
 const store = await import('../src/runstore.ts');
 

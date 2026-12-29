@@ -1,60 +1,50 @@
 import { expect, test } from 'vitest';
-import assert from 'node:assert/strict';
-import type { DelegatorConfig } from '../src/types.ts';
-import { makeBatchConfig, workerTurnDoneScript } from './helpers/batch-c.ts';
-import { makeTempGitRepo } from './helpers/git.ts';
-import { createRecordingScaledClock, createRuntimePorts } from './helpers/ports.ts';
+import { executeRun } from '../src/runner.ts';
+import { DEFAULT_TURN_DONE_GRACE_MS } from '../src/ports.ts';
+import { integration, codexTurn, memoryRunFs } from './helpers/integration.ts';
+import { makeBatchConfig } from './helpers/batch-c.ts';
 
-const { executeRun } = await import('../src/runner.ts');
-const { _assumeBinariesForTest } = await import('../src/registry.ts');
-
-_assumeBinariesForTest(['node']);
-
-function config(script: string, wallClockMs: number): DelegatorConfig {
-  return makeBatchConfig({
-    defaults: {
-      budget: { wallClockMs },
-      retries: { rateLimit: 2, server: 2 },
+function finishTurn(afterMs: number) {
+  const { request, clock, spawn } = integration({
+    fs: memoryRunFs(),
+    turnDoneGraceMs: DEFAULT_TURN_DONE_GRACE_MS,
+    worker: ({ cwd }, workspace) => {
+      workspace.writeFile(cwd, 'out.txt', 'ok\n');
+      return [...codexTurn('thread-1', 'done'), { type: 'close', afterMs }];
     },
-    runtimes: {
-      sim: {
-        mode: 'command',
-        command: 'node',
-        args: ['-e', script],
-        prompt: { mode: 'stdin' },
-        parser: 'builtin:codex-exec-json-events',
-      },
-    },
+  });
+  const cfg = makeBatchConfig({
+    defaults: { budget: { wallClockMs: 300_000 }, retries: { rateLimit: 2, server: 2 } },
+    runtimes: { sim: { command: 'sim', parser: 'builtin:codex-exec-json-events' } },
     providers: { sim: { kind: 'openai-compatible', protocol: 'none', auth: 'none' } },
     workers: { simmer: { provider: 'sim', model: 'unused', runtime: 'sim' } },
   });
+  const pending = executeRun({ ...request, workerId: 'simmer', brief: 'finish', skipPrune: true }, cfg);
+  return { pending, clock, spawn };
 }
 
-test('a worker that keeps running after its final turn completes shortly after the grace period', async () => {
-  const clock = createRecordingScaledClock(100);
-  const ports = createRuntimePorts({ clock });
-  const repo = makeTempGitRepo('dlg-turn-done-repo-');
-  const env = await executeRun(
-    { workerId: 'simmer', brief: 'finish', cwd: repo, policy: 'review', ports },
-    config(workerTurnDoneScript(true), 300_000),
-  );
-  assert.equal(env.status, 'completed', env.stopReason);
-  assert.match(env.stopReason, /after its final turn/);
-  assert.match(env.summary, /done/);
-  assert.deepEqual(env.changes.filesTouched, ['out.txt']);
-  assert.equal(env.usage.tokens?.total, 12);
-  expect(clock.scheduledDelays).toContain(15_000);
+test('the final turn grants the worker its full grace period before termination', async () => {
+  const { pending, clock, spawn } = finishTurn(60_000);
+  await clock.advanceByAsync(14_999);
+  expect(spawn.active.size).toBe(1);
+  expect(spawn.killTree).not.toHaveBeenCalled();
+  await clock.advanceByAsync(1);
+  const env = await pending;
+  expect(spawn.killTree).toHaveBeenCalledOnce();
+  expect(env.status).toBe('completed');
+  expect(env.stopReason).toMatch(/after its final turn/);
+  expect(env.summary).toMatch(/done/);
+  expect(env.changes.filesTouched).toEqual(['out.txt']);
+  expect(env.usage.tokens?.total).toBe(12);
+  expect(env.usage.wallClockMs).toBe(15_000);
 });
 
-test('a worker that exits after its final turn completes without waiting for the grace period', async () => {
-  const clock = createRecordingScaledClock(15_000);
-  const ports = createRuntimePorts({ clock });
-  const repo = makeTempGitRepo('dlg-turn-done-repo-');
-  const env = await executeRun(
-    { workerId: 'simmer', brief: 'finish', cwd: repo, policy: 'review', ports },
-    config(workerTurnDoneScript(false), 300_000),
-  );
-  assert.equal(env.status, 'completed', env.stopReason);
+test('a normal exit cancels the final-turn timer', async () => {
+  const { pending, clock, spawn } = finishTurn(0);
+  const env = await pending;
+  expect(env.status).toBe('completed');
   expect(env.stopReason).toBe('worker finished');
-  expect(clock.firedCount).toBe(0);
+  expect(env.usage.wallClockMs).toBe(0);
+  await clock.advanceByAsync(DEFAULT_TURN_DONE_GRACE_MS);
+  expect(spawn.killTree).not.toHaveBeenCalled();
 });

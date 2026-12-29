@@ -1,11 +1,11 @@
 import { ConfigError, normalizeRuntimeId } from './config.js';
-import { getRuntimePorts, type RuntimePorts } from './ports.js';
+import { getRuntimePorts } from './default-ports.js';
+import { type RuntimePorts } from './ports.js';
 import { isWorkerDisabled, resolveCandidate, resolveWorkerHandle, workerInfo } from './registry.js';
 import { buildRuntimeRegistry } from './runtimes/index.js';
 import { acquireSlot, type SlotHandle } from './semaphore.js';
 import * as store from './runstore.js';
-import { captureTree } from './worktree.js';
-import { ContinueError } from './chain-apply.js';
+import { ContinueError, readChainEnvelope } from './chain-apply.js';
 import { executeRun, finalize, SKIPPED } from './runner.js';
 import type {
   AnyRuntime,
@@ -115,9 +115,10 @@ export function checkContinueWorker(
   workerId: string,
   model: string | undefined,
   cfg: DelegatorConfig,
+  ports: RuntimePorts = getRuntimePorts(),
 ): { worker: NonNullable<ReturnType<typeof resolveWorkerHandle>>; provider: DelegatorConfig['providers'][string] } {
-  const worker = resolveWorkerHandle(workerId, cfg);
-  const info = workerInfo(workerId, cfg);
+  const worker = resolveWorkerHandle(workerId, cfg, ports);
+  const info = workerInfo(workerId, cfg, undefined, ports);
   if (!worker || (info.status !== 'available' && info.status !== 'degraded')) {
     throw new ContinueError(
       'continue-worker-unavailable',
@@ -152,7 +153,7 @@ function buildRejectedContinuation(ctx: RejectedContinuationContext): Envelope {
       id: store.newRunId(),
       createdAt: new Date(ports.clock.now()).toISOString(),
       state: 'preparing',
-      ownerPid: process.pid,
+      ownerPid: ports.pid ?? process.pid,
       pid: undefined,
       endedAt: undefined,
       parentRunId: parent.id,
@@ -193,12 +194,12 @@ export function buildContinuationState(
   const sessionAgeMs = Math.max(0, ports.clock.now() - new Date(endedRef).getTime());
   const depth = store
     .runChain(parent.id, ports)
-    .filter((m) => store.readEnvelope(m.id, ports)?.status !== 'rejected').length;
+    .filter((m) => readChainEnvelope(m, ports)?.status !== 'rejected').length;
   return {
     root,
     session,
     resolved,
-    parentTree: isDirty ? undefined : captureTree(root.worktree),
+    parentTree: isDirty ? undefined : ports.workspace.captureTree(root.worktree),
     info: {
       parentRunId: parent.id,
       rootRunId: root.id,
@@ -252,15 +253,19 @@ async function runValidatedContinue(ctx: ValidatedContinueContext): Promise<Enve
   const runtime = registry[normalizeRuntimeId(runtimeId)];
   const session = validateContinuePreconditions(parent, parentEnvelope, runtimeId, runtime);
   const isDirty = root.request.dirty === true;
-  const chainSlot = await acquireSlot(store.chainLockScope(store.currentProjectKey(), root.id), {
-    limit: 1,
-    runId: root.id,
-    queueTimeoutMs: 0,
-    pollMs: 0,
-  });
+  const chainSlot = await acquireSlot(
+    store.chainLockScope(store.currentProjectKey(ports), root.id),
+    {
+      limit: 1,
+      runId: root.id,
+      queueTimeoutMs: 0,
+      pollMs: 0,
+    },
+    ports,
+  );
   try {
     validateChainLockAndHead(parent, root, workerId, chainSlot, ports);
-    const { worker, provider } = checkContinueWorker(parent, workerId, model, cfg);
+    const { worker, provider } = checkContinueWorker(parent, workerId, model, cfg, ports);
     const resolved = await resolveCandidate(
       {
         workerId,
@@ -270,6 +275,7 @@ async function runValidatedContinue(ctx: ValidatedContinueContext): Promise<Enve
         worker: { ...worker, model, runtime: runtimeId, reasoningEffort: parent.reasoningEffort },
       },
       cfg,
+      ports,
     );
     const continuation = buildContinuationState(
       parent,
@@ -298,15 +304,14 @@ export async function executeContinue(
   cfg: DelegatorConfig,
   runtimes?: Record<string, AnyRuntime>,
 ): Promise<Envelope> {
-  const ports = req.ports ?? getRuntimePorts();
-  store.setRunsProject(req.cwd);
+  const ports = store.setRunsProject(req.cwd, req.ports ?? getRuntimePorts());
   const parent = store.readMeta(req.parentRunId, ports);
-  const parentEnvelope = store.readEnvelope(parent.id, ports);
+  const parentEnvelope = readChainEnvelope(parent, ports);
   const root = store.readMeta(parent.rootRunId ?? parent.id, ports);
   const workerId = parentEnvelope?.workerId ?? parent.workerId;
   const model = parentEnvelope?.model ?? parent.model;
   const runtimeId = parentEnvelope?.runtime ?? parent.runtime;
-  const registry = runtimes ?? buildRuntimeRegistry(cfg);
+  const registry = runtimes ?? buildRuntimeRegistry(cfg, ports);
   try {
     return await runValidatedContinue({
       req,

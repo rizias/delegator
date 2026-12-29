@@ -1,6 +1,6 @@
 {
   "entry": ["tests/**/*.test.ts"],
-  "project": ["src/**/*.ts", "tests/**/*.ts"],
-  "ignore": ["scripts/**"],
+  "project": ["src/**/*.ts", "tests/**/*.ts", "tests/process-allowlist.mjs"],
+  "ignore": ["scripts/gitleaks-if-present.mjs"],
   "ignoreExportsUsedInFile": true
 }

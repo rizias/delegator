@@ -1,28 +1,26 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
-import { makeTempDir } from './git.ts';
+import type { spawnSync as spawnFixture } from 'node:child_process';
+import { isFsErrorCode } from '../../src/ports.ts';
+import { makeTempDir } from './temp.ts';
 
-export const repoRoot = path.resolve('.');
+export const repoRoot = fs.realpathSync.native(path.resolve('.'));
 
-export interface OxlintDiagnostic {
+interface OxlintDiagnostic {
   code: string;
-  message: string;
+  filename: string;
+  labels: Array<{ span: { line: number } }>;
 }
 
-export interface OxlintFixtureResult {
-  status: number | null;
-  diagnostics: OxlintDiagnostic[];
-  stdout: string;
-  stderr: string;
-}
+let invocations = 0;
 
-export function runOxlintFixture(filePath: string, code: string): OxlintFixtureResult {
-  const dir = makeTempDir('dlg-oxlint-fixture-');
-  const fullPath = path.join(dir, filePath);
-  fs.mkdirSync(path.dirname(fullPath), { recursive: true });
-  fs.writeFileSync(fullPath, code, 'utf8');
-
+export function lintFixtures(spawnSync: typeof spawnFixture, fixtures: readonly { file: string; code: string }[]) {
+  const dir = makeTempDir('dlg-oxlint-fixtures-');
+  for (const { file, code } of fixtures) {
+    const target = path.join(dir, file);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, code, 'utf8');
+  }
   const rawCfg = JSON.parse(fs.readFileSync(path.join(repoRoot, '.oxlintrc.json'), 'utf8')) as {
     jsPlugins?: Array<{ name: string; specifier: string }>;
     [key: string]: unknown;
@@ -41,31 +39,40 @@ export function runOxlintFixture(filePath: string, code: string): OxlintFixtureR
   fs.writeFileSync(cfgPath, JSON.stringify(cfg, null, 2), 'utf8');
 
   const oxlintBin = path.join(repoRoot, 'node_modules', 'oxlint', 'bin', 'oxlint');
-  const result = spawnSync(
-    process.execPath,
-    [oxlintBin, '-c', cfgPath, '--deny-warnings', '--format', 'json', filePath],
-    { cwd: dir, encoding: 'utf8' },
-  );
-  const parsed = result.stdout.trim()
-    ? (JSON.parse(result.stdout) as { diagnostics?: OxlintDiagnostic[] })
-    : { diagnostics: [] };
-  return {
-    status: result.status,
-    diagnostics: parsed.diagnostics ?? [],
-    stdout: result.stdout,
-    stderr: result.stderr,
-  };
+  function runOxlint() {
+    invocations++;
+    return spawnSync(
+      process.execPath,
+      [oxlintBin, '-c', '.oxlintrc.json', '--deny-warnings', '--format', 'json', 'src', 'tests'],
+      {
+        cwd: dir,
+        encoding: 'utf8',
+        windowsHide: true,
+      },
+    );
+  }
+  const result = runOxlint();
+  if (result.error) throw result.error;
+  if (!result.stdout.trim()) throw new Error(result.stderr || 'oxlint produced no JSON');
+  const { diagnostics } = JSON.parse(result.stdout) as { diagnostics: OxlintDiagnostic[] };
+  const findings = diagnostics.map(({ filename, code, labels }) => ({
+    file: path.relative(dir, path.resolve(dir, filename)).replaceAll('\\', '/'),
+    code,
+    line: labels[0]?.span.line,
+  }));
+  return { invocations, status: result.status, findings };
 }
 
 export function canCreateFileSymlink(): boolean {
   const dir = makeTempDir('dlg-symlink-probe-');
   const target = path.join(dir, 'target.txt');
   const link = path.join(dir, 'link.txt');
+  fs.writeFileSync(target, 'x', 'utf8');
   try {
-    fs.writeFileSync(target, 'x', 'utf8');
     fs.symlinkSync(target, link, 'file');
     return true;
-  } catch {
+  } catch (error) {
+    if (!isFsErrorCode(error, 'EPERM', 'EACCES', 'ENOSYS', 'ENOTSUP', 'EOPNOTSUPP')) throw error;
     return false;
   } finally {
     try {

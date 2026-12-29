@@ -1,7 +1,7 @@
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import os from 'node:os';
+import { canonicalTmpDir } from './helpers/temp.ts';
 import { isWin32, mustExist } from './helpers/batch-a.ts';
 
 const { codexExecJsonParser } = await import('../src/parsers/codex-exec-json.ts');
@@ -48,8 +48,17 @@ test('turn.failed and stream-level error are real error events', () => {
   assert.equal(ev({ type: 'error', message: 'stream broke' }).kind, 'error');
 });
 
+test.each([
+  ['..cache/data.json', true],
+  ['../escape.txt', false],
+  ['..', false],
+] as const)('assessSandbox distinguishes parent paths from dot-prefixed names: %s', (file, confined) => {
+  const event = ev({ type: 'item.completed', item: { type: 'file_change', changes: [{ path: file }] } });
+  assert.equal(assessSandbox([event], path.resolve('worktree'))?.confined, confined);
+});
+
 test('assessSandbox allows relative file_change paths inside the worktree', () => {
-  const worktree = path.join(os.tmpdir(), 'dlg-codex-json-worktree');
+  const worktree = path.join(canonicalTmpDir(), 'dlg-codex-json-worktree');
   const events = [
     ev({
       type: 'item.completed',
@@ -66,8 +75,8 @@ test('assessSandbox allows relative file_change paths inside the worktree', () =
 });
 
 test('assessSandbox rejects absolute file_change paths outside the worktree', () => {
-  const worktree = path.join(os.tmpdir(), 'dlg-codex-json-worktree');
-  const outside = path.join(os.tmpdir(), 'dlg-codex-json-outside.txt');
+  const worktree = path.join(canonicalTmpDir(), 'dlg-codex-json-worktree');
+  const outside = path.join(canonicalTmpDir(), 'dlg-codex-json-outside.txt');
   const events = [
     ev({
       type: 'item.completed',
@@ -102,8 +111,8 @@ test.skipIf(!isWin32())('assessSandbox rejects Windows-style absolute paths outs
 });
 
 test('assessSandbox catches an outside path even when the file_change line exceeds the 4000-char raw cap', () => {
-  const worktree = path.join(os.tmpdir(), 'dlg-codex-json-worktree');
-  const outside = path.join(os.tmpdir(), 'dlg-codex-json-escape.txt');
+  const worktree = path.join(canonicalTmpDir(), 'dlg-codex-json-worktree');
+  const outside = path.join(canonicalTmpDir(), 'dlg-codex-json-escape.txt');
   const padding = 'x'.repeat(5000);
   const event = ev({
     type: 'item.completed',

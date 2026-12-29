@@ -1,12 +1,38 @@
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import path from 'node:path';
-import os from 'node:os';
+import {
+  acquireSlot as acquire,
+  hasLiveSlotHolder,
+  scopeOccupancy as occupancy,
+  type AcquireOpts,
+} from '../src/semaphore.ts';
+import { defaultFs } from '../src/ports.ts';
+import { makeTempDir } from './helpers/temp.ts';
+import { createFakeClock, createFsError } from './helpers/ports.ts';
+import { memoryRunFs } from './helpers/integration.ts';
+import { createFailClosedPorts } from './helpers/in-memory-ports.ts';
 
-const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-test-'));
-process.env.DELEGATOR_HOME = home;
-const { acquireSlot, scopeOccupancy } = await import('../src/semaphore.ts');
+const home = 'semaphore';
+const clock = createFakeClock();
+const fs = memoryRunFs();
+const base = createFailClosedPorts({ configHome: home, clock, fs });
+const ports = {
+  ...base,
+  proc: {
+    ...base.proc,
+    kill: () => {
+      throw createFsError('ESRCH', 'dead holder');
+    },
+  },
+};
+const acquireSlot = (scope: string, options: AcquireOpts) => acquire(scope, options, ports);
+const scopeOccupancy = (scope: string) => occupancy(scope, ports);
+async function waitForSlot(scope: string, options: AcquireOpts) {
+  const pending = acquireSlot(scope, options);
+  await clock.advanceByAsync(options.queueTimeoutMs);
+  return pending;
+}
 
 function lockDir(scope: string): string {
   const dir = path.join(home, 'locks', scope);
@@ -37,18 +63,19 @@ test('second acquire waits until the first releases', async () => {
       waited = true;
     },
   });
-  setTimeout(() => a.release(), 120);
+  clock.setTimeout(() => a.release(), 120);
+  await clock.advanceByAsync(120);
   const b = await bP;
   assert.ok(b, 'queued acquire must eventually get the slot');
   assert.ok(waited, 'onWait must fire while queueing');
-  assert.ok(b.waitedMs >= 80, `waited ${b.waitedMs}ms`);
+  assert.equal(b.waitedMs, 120);
   b.release();
 });
 
 test('queue timeout returns null instead of hanging', async () => {
   const a = await acquireSlot('s2', { limit: 1, runId: 'a', queueTimeoutMs: 5000, pollMs: 20 });
   assert.ok(a);
-  const b = await acquireSlot('s2', { limit: 1, runId: 'b', queueTimeoutMs: 150, pollMs: 20 });
+  const b = await waitForSlot('s2', { limit: 1, runId: 'b', queueTimeoutMs: 150, pollMs: 20 });
   assert.equal(b, null);
   a.release();
 });
@@ -68,7 +95,7 @@ test('a live earlier ticket keeps the slot; a later arrival waits and cleans up'
   const dir = lockDir('s4');
   const holder = `ticket-0000000001-${process.pid}-0-stalled`;
   touch(dir, holder);
-  const thief = await acquireSlot('s4', { limit: 1, runId: 'thief', queueTimeoutMs: 150, pollMs: 20 });
+  const thief = await waitForSlot('s4', { limit: 1, runId: 'thief', queueTimeoutMs: 150, pollMs: 20 });
   assert.equal(thief, null, 'a live holder must never be displaced');
   assert.ok(fs.existsSync(path.join(dir, holder)), 'the holder ticket must be untouched');
   const residue = fs.readdirSync(dir).filter((f) => f.includes('thief'));
@@ -79,7 +106,7 @@ test('a live chooser blocks admission until it finishes (doorway wait)', async (
   const dir = lockDir('s5');
   const chooser = `choosing-${process.pid}-0-other`;
   touch(dir, chooser);
-  const slot = await acquireSlot('s5', { limit: 1, runId: 'me', queueTimeoutMs: 150, pollMs: 20 });
+  const slot = await waitForSlot('s5', { limit: 1, runId: 'me', queueTimeoutMs: 150, pollMs: 20 });
   assert.equal(slot, null, 'no admission while a live peer is choosing');
   fs.rmSync(path.join(dir, chooser));
   const slot2 = await acquireSlot('s5', { limit: 1, runId: 'me2', queueTimeoutMs: 500, pollMs: 20 });
@@ -96,6 +123,40 @@ test('a dead chooser is ignored and garbage-collected', async () => {
   slot.release();
 });
 
+test('persistent EBUSY retires all semaphore markers until garbage collection can delete them', async () => {
+  const scope = 'busy';
+  const dir = lockDir(scope);
+  const busy = {
+    ...ports,
+    fs: {
+      ...fs,
+      rmSync() {
+        throw createFsError('EBUSY', 'still locked');
+      },
+    },
+  };
+  const opts = { limit: 1, runId: 'first', queueTimeoutMs: 0, pollMs: 10 };
+  const slot = await acquire(scope, opts, busy);
+  assert.ok(slot);
+  slot.release();
+  const trash = fs.readdirSync(dir).sort();
+  assert.equal(trash.length, 3);
+  assert.match(trash.join('\n'), /^\.trash-\d+-\d+-choosing-/m);
+  assert.match(trash.join('\n'), /^\.trash-\d+-\d+-ticket-/m);
+  assert.match(trash.join('\n'), /^\.trash-\d+-\d+-held-/m);
+  assert.equal(hasLiveSlotHolder(scope, busy), false);
+  assert.deepEqual(scopeOccupancy(scope), { held: 0, holders: [] });
+  assert.deepEqual(fs.readdirSync(dir).sort(), trash);
+  const next = await acquireSlot(scope, { ...opts, runId: 'second' });
+  assert.ok(next);
+  assert.deepEqual(
+    fs.readdirSync(dir).filter((name) => name.startsWith('.trash-')),
+    [],
+  );
+  next.release();
+  assert.deepEqual(fs.readdirSync(dir), []);
+});
+
 test('release leaves an empty scope dir (no residue of any kind)', async () => {
   const dir = lockDir('s8');
   const a = await acquireSlot('s8', { limit: 1, runId: 'a', queueTimeoutMs: 500, pollMs: 20 });
@@ -108,10 +169,12 @@ test('release leaves an empty scope dir (no residue of any kind)', async () => {
 test('two concurrent acquirers past one dead ticket admit exactly one', async () => {
   const dir = lockDir('s10');
   touch(dir, 'ticket-0000000001-999999-0-dead');
-  const [a, b] = await Promise.all([
+  const pending = Promise.all([
     acquireSlot('s10', { limit: 1, runId: 'a', queueTimeoutMs: 200, pollMs: 20 }),
     acquireSlot('s10', { limit: 1, runId: 'b', queueTimeoutMs: 200, pollMs: 20 }),
   ]);
+  await clock.advanceByAsync(200);
+  const [a, b] = await pending;
   const winners = [a, b].filter((slot) => slot !== null);
   assert.equal(winners.length, 1, `exactly one of two racers must win (got ${winners.length})`);
   const winner = winners[0];
@@ -125,7 +188,7 @@ test('two tickets that tie on number AND runId still both count (total order)', 
   const dir = lockDir('s12');
   touch(dir, `ticket-0000000005-${process.pid}-1-dup`);
   touch(dir, `ticket-0000000005-${process.pid}-2-dup`);
-  const late = await acquireSlot('s12', { limit: 2, runId: 'late', queueTimeoutMs: 150, pollMs: 20 });
+  const late = await waitForSlot('s12', { limit: 2, runId: 'late', queueTimeoutMs: 150, pollMs: 20 });
   assert.equal(late, null, 'both tied tickets must occupy the two slots ahead of a later arrival');
   const three = await acquireSlot('s12', { limit: 3, runId: 'third', queueTimeoutMs: 500, pollMs: 20 });
   assert.ok(three, 'with limit 3 the later arrival fits behind the tied pair');
@@ -145,30 +208,32 @@ test('the same runId can acquire twice in one process without throwing', async (
 test('a ticket number wider than 10 digits is still visible', async () => {
   const dir = lockDir('s14');
   touch(dir, `ticket-19999999999-${process.pid}-0-huge`);
-  const slot = await acquireSlot('s14', { limit: 1, runId: 'x', queueTimeoutMs: 150, pollMs: 20 });
+  const slot = await waitForSlot('s14', { limit: 1, runId: 'x', queueTimeoutMs: 150, pollMs: 20 });
   assert.equal(slot, null, 'an overflowed-width live ticket must still occupy its slot');
 });
 
 test('occupancy reports holders, not waiters', async () => {
-  const before = Date.now();
-  const a = await acquireSlot('s11', { limit: 1, runId: 'a', queueTimeoutMs: 2000, pollMs: 20 });
+  const configHome = makeTempDir('dlg-semaphore-');
+  const real = { ...ports, configHome, fs: defaultFs };
+  const a = await acquire('s11', { limit: 1, runId: 'a', queueTimeoutMs: 2000, pollMs: 20 }, real);
   assert.ok(a);
-  const bP = acquireSlot('s11', { limit: 1, runId: 'b', queueTimeoutMs: 2000, pollMs: 20 });
-  await new Promise((r) => setTimeout(r, 80));
-  const occ = scopeOccupancy('s11');
+  const bP = acquire('s11', { limit: 1, runId: 'b', queueTimeoutMs: 2000, pollMs: 20 }, real);
+  await clock.advanceByAsync(80);
+  const occ = occupancy('s11', real);
   assert.equal(occ.held, 1, 'a queued waiter must not count as a holder');
   const holder = occ.holders[0];
   assert.ok(holder);
   assert.equal(holder.runId, 'a');
   assert.ok(holder.pid === process.pid, 'holder identity comes from the marker name');
-  assert.ok(
-    holder.ts >= before - 5000 && holder.ts <= Date.now() + 5000,
-    'holder ts comes from the marker file mtime, not embedded content',
-  );
+  const dir = path.join(configHome, 'locks', 's11');
+  const held = defaultFs.readdirSync(dir).find((file) => file.startsWith('held-'));
+  assert.ok(held);
+  assert.equal(holder.ts, Math.round(defaultFs.statSync(path.join(dir, held)).mtimeMs));
   a.release();
+  await clock.advanceByAsync(20);
   const b = await bP;
   assert.ok(b, 'the waiter takes over after release');
-  assert.equal(scopeOccupancy('s11').held, 1);
+  assert.equal(occupancy('s11', real).held, 1);
   b.release();
-  assert.equal(scopeOccupancy('s11').held, 0);
+  assert.equal(occupancy('s11', real).held, 0);
 });

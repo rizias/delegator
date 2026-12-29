@@ -1,22 +1,11 @@
 import assert from 'node:assert/strict';
-import childProcess, { type ChildProcess, type SpawnOptions } from 'node:child_process';
+import type { ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
-import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
-import { vi } from 'vitest';
-import type {
-  DelegatorConfig,
-  Envelope,
-  InProcessRuntime,
-  RunMeta,
-  WorkerConfig,
-  WorkerRuntimeAdapter,
-} from '../../src/types.ts';
+import type { DelegatorConfig, Envelope, RunMeta, WorkerConfig, WorkerRuntimeAdapter } from '../../src/types.ts';
 import type * as RunStore from '../../src/runstore.ts';
-import { createWorktree } from '../../src/worktree.ts';
-import { acquireSlot, tryAcquireSlot } from '../../src/semaphore.ts';
-import { killTree, processAlive } from '../../src/proc.ts';
-import { createRuntimePorts, defaultFs, type RuntimePorts } from '../../src/ports.ts';
+import { tryAcquireSlot } from '../../src/semaphore.ts';
+import { defaultFs, type FsPort, type RuntimePorts } from '../../src/ports.ts';
 import { createFaultFs } from './ports.ts';
 
 export type BatchConfigOverrides = Omit<Partial<DelegatorConfig>, 'defaults'> & {
@@ -127,16 +116,6 @@ export function envWithPath(searchPath: string): NodeJS.ProcessEnv {
   return env;
 }
 
-export async function withChdir<T>(dir: string, fn: () => Promise<T>): Promise<T> {
-  const prev = process.cwd();
-  process.chdir(dir);
-  try {
-    return await fn();
-  } finally {
-    process.chdir(prev);
-  }
-}
-
 export function withTempFile<T>(file: string, content: string, fn: () => T): T {
   fs.writeFileSync(file, content, 'utf8');
   try {
@@ -146,86 +125,27 @@ export function withTempFile<T>(file: string, content: string, fn: () => T): T {
   }
 }
 
-export async function assertSlotAvailableAndRelease(
-  scope: string,
-  opts: { limit: number; runId: string; queueTimeoutMs: number; pollMs: number },
-): Promise<void> {
-  const slot = await acquireSlot(scope, opts);
-  try {
-    assert.ok(slot, `${scope} slot remained held`);
-  } finally {
-    slot?.release();
-  }
-}
-
-export function createMetadataFailurePorts(state: { injected: boolean; pid: number | undefined }): RuntimePorts {
-  return createRuntimePorts({
-    fs: createFaultFs({
-      writeFileSync: (...args: Parameters<typeof fs.writeFileSync>) => {
-        const [file, data] = args;
-        if (!state.injected && path.basename(String(file)).startsWith('meta.json')) {
-          const meta = JSON.parse(String(data)) as Partial<RunMeta>;
-          if (meta.state === 'running' && meta.pid) {
-            state.pid = meta.pid;
-            state.injected = true;
-            throw new Error('post-spawn metadata failure');
-          }
-        }
-        return defaultFs.writeFileSync(...args);
-      },
-    }),
-  });
-}
-
-export function createGuardianFailureSpy(state: { injected: boolean; pid: number | undefined }): {
-  spy: { mockRestore(): void };
-} {
-  const original = childProcess.spawn.bind(childProcess);
-  const spy = vi
-    .spyOn(childProcess, 'spawn')
-    .mockImplementation((command: string, args?: readonly string[], options?: SpawnOptions): ChildProcess => {
-      if (args?.[0] && /^guardian\.[jt]s$/.test(path.basename(args[0]))) {
-        state.injected = true;
-        state.pid = Number(args[2]);
-        throw new Error('post-spawn guardian failure');
+export function rejectSpawnMetadata(fs: FsPort): FsPort {
+  return {
+    ...fs,
+    writeFileSync(file, data, options) {
+      if (path.basename(String(file)).startsWith('meta.json')) {
+        const meta = JSON.parse(String(data)) as Partial<RunMeta>;
+        if (meta.state === 'running' && meta.pid) throw new Error('post-spawn metadata failure');
       }
-      return original(command, args ?? [], options ?? {});
-    });
-  syncBuiltinESMExports();
-  return { spy };
+      fs.writeFileSync(file, data, options);
+    },
+  };
 }
 
-export function createOverlappingStateRenameSpy(temporaries: string[], onFirst: () => void): { mockRestore(): void } {
-  const original = fs.renameSync.bind(fs);
-  return vi.spyOn(fs, 'renameSync').mockImplementation((from: fs.PathLike, to: fs.PathLike) => {
-    if (path.basename(String(to)) === 'state.json') {
-      temporaries.push(String(from));
-      if (temporaries.length === 1) onFirst();
-    }
-    return original(from, to);
-  });
-}
-
-export function createStateRenameFailureSpy(
-  shouldFail: (to: fs.PathLike) => boolean,
-  message: string,
-): { mockRestore(): void } {
-  const original = fs.renameSync.bind(fs);
-  return vi.spyOn(fs, 'renameSync').mockImplementation((from: fs.PathLike, to: fs.PathLike) => {
-    if (shouldFail(to)) throw new Error(message);
-    return original(from, to);
-  });
-}
-
-export function installPostSpawnFailure(
-  failure: 'metadata' | 'guardian',
-  state: { injected: boolean; pid: number | undefined },
-): { ports?: RuntimePorts } {
-  if (failure === 'metadata') {
-    return { ports: createMetadataFailurePorts(state) };
-  }
-  createGuardianFailureSpy(state);
-  return {};
+export function observeStateWrites(fs: FsPort, before: (source: string) => void): FsPort {
+  return {
+    ...fs,
+    renameSync(from, to) {
+      if (path.basename(String(to)) === 'state.json') before(String(from));
+      fs.renameSync(from, to);
+    },
+  };
 }
 
 export function createAtomicRecordFaultFs(opts: {
@@ -314,119 +234,77 @@ export function assertPackagedSessionDescriptor(
   assert.equal(resumedArgs.at(-1), brief);
 }
 
-export async function loadOpencodeVersionCommand(): Promise<
-  (version: string, handler?: string) => { command: string; probes: string }
-> {
-  const url: string = new URL('../fixtures/opencode-version-command.mjs', import.meta.url).href;
-  const mod = (await import(url)) as {
-    opencodeVersionCommand: (version: string, handler?: string) => { command: string; probes: string };
-  };
-  return mod.opencodeVersionCommand;
-}
-
 export function asAdapter(rt: unknown): WorkerRuntimeAdapter {
   return rt as WorkerRuntimeAdapter;
 }
 
-export function asInProcess(rt: unknown): InProcessRuntime {
-  return rt as InProcessRuntime;
-}
-
-export function workerTurnDoneScript(hang: boolean): string {
-  const lines = [
-    { type: 'thread.started', thread_id: 'thread-1' },
-    { type: 'turn.started' },
-    { type: 'item.completed', item: { id: 'item_0', type: 'agent_message', text: 'done' } },
-    {
-      type: 'turn.completed',
-      usage: { input_tokens: 10, cached_input_tokens: 0, output_tokens: 2, reasoning_output_tokens: 1 },
-    },
-  ]
-    .map((l) => JSON.stringify(l) + '\n')
-    .join('');
-  return (
-    `require("node:fs").writeFileSync("out.txt","ok\\n");process.stdout.write(${JSON.stringify(lines)});` +
-    (hang ? 'setInterval(()=>{},1000);' : '')
-  );
-}
-
-export interface SeedModernRunOpts {
-  createdAt?: string;
+interface SeedModernRunOpts {
   endedAtMs?: number;
   state?: RunMeta['state'];
-  runtime?: RunMeta['runtime'];
   ownerPid?: number;
-  session?: RunMeta['session'] | null;
   payloadBytes?: number;
   retention?: 'keep-unfinished' | 'on-finish' | 'keep';
-  continueTtlMs?: number;
-  patch?: string;
-  status?: Envelope['status'];
-  applied?: boolean;
-}
-
-function resolveSeedSession(id: string, session: SeedModernRunOpts['session']): RunMeta['session'] {
-  if (session === null) return undefined;
-  return session ?? { id: `ses_${id}`, source: 'parsed' };
-}
-
-function resolveSeedTimestamps(opts: SeedModernRunOpts): { createdAt: string; endedAt: string } {
-  const createdAt = opts.createdAt ?? new Date(opts.endedAtMs ?? Date.now()).toISOString();
-  const endedAt = opts.endedAtMs !== undefined ? new Date(opts.endedAtMs).toISOString() : createdAt;
-  return { createdAt, endedAt };
+  patch?: (dir: string) => string;
 }
 
 export function seedModernRun(
   store: typeof RunStore,
+  ports: RuntimePorts,
   repo: string,
   id: string,
   opts: SeedModernRunOpts = {},
 ): { meta: RunMeta; dir: string } {
-  store.setRunsProject(repo);
-  const { createdAt, endedAt } = resolveSeedTimestamps(opts);
+  store.setRunsProject(repo, ports);
+  const createdAt = new Date(opts.endedAtMs ?? ports.clock.now()).toISOString();
   const state = opts.state ?? 'done';
-  const runtime = opts.runtime ?? 'codex';
+  const runtime = 'codex';
   const created = store.createRun(
     makeRunMeta({
       id,
       createdAt,
-      endedAt: state === 'running' ? undefined : endedAt,
+      endedAt: state === 'running' ? undefined : createdAt,
       state,
       request: { cwd: repo, policy: 'review', budget: { wallClockMs: 60_000 } },
       workerId: 'codex/sim',
       providerId: 'p',
       runtime,
       ownerPid: opts.ownerPid ?? process.pid,
-      session: resolveSeedSession(id, opts.session),
+      session: { id: 'ses_' + id, source: 'parsed' },
     }),
     'brief',
+    store.newRunId,
+    ports,
   );
   assert.equal(created.id, id);
-  const { dir, baseCommit } = createWorktree(repo, id);
+  const { dir, baseCommit } = ports.workspace.createWorktree(repo, id);
+  const patchText = opts.patch?.(dir) ?? '';
   if (opts.payloadBytes) {
     fs.writeFileSync(path.join(dir, 'payload.bin'), Buffer.alloc(opts.payloadBytes, 0x61));
   }
-  const meta = store.updateMeta(id, {
-    worktree: dir,
-    baseCommit,
-    checkout: {
-      kind: 'present',
-      protocolVersion: 2,
-      rootRunId: id,
+  const meta = store.updateMeta(
+    id,
+    {
       worktree: dir,
-      lastUsedAt: endedAt,
-      sizeBytes: null,
-      retention: opts.retention ?? 'keep-unfinished',
-      continueTtlMs: opts.continueTtlMs ?? 3_600_000,
+      baseCommit,
+      checkout: {
+        kind: 'present',
+        protocolVersion: 2,
+        rootRunId: id,
+        worktree: dir,
+        lastUsedAt: createdAt,
+        sizeBytes: null,
+        retention: opts.retention ?? 'keep-unfinished',
+        continueTtlMs: 3_600_000,
+      },
     },
-  });
-  const patchText = opts.patch ?? '';
-  const patchFile = patchText ? store.writePatch(id, patchText) : undefined;
+    ports,
+  );
+  const patchFile = patchText ? store.writePatch(id, patchText, ports) : undefined;
   if (state !== 'running') {
     store.writeEnvelope(
       id,
       makeEnvelope(id, {
-        status: opts.status ?? 'completed',
+        status: 'completed',
         workerId: 'codex/sim',
         runtime,
         summary: 'ok',
@@ -434,13 +312,14 @@ export function seedModernRun(
           diffStat: patchText ? '1 file changed, 1 insertion(+)' : '',
           filesTouched: patchText ? ['seed.txt'] : [],
           patchFile,
-          applied: Boolean(opts.applied),
+          applied: false,
         },
         usage: { wallClockMs: 10 },
         stopReason: 'worker finished',
-        logsPath: store.eventsPath(id),
+        logsPath: store.eventsPath(id, ports),
         worktree: dir,
       }),
+      ports,
     );
   }
   return { meta, dir };
@@ -454,7 +333,8 @@ export function createDependencyPackages(repo: string, count: number): void {
   }
 }
 
-export function spyCopyFileConcurrency(): {
+export function copyFileProbe(): {
+  copyFile: FsPort['copyFile'];
   getMaxInFlight: () => number;
   getSawFiclone: () => number;
 } {
@@ -462,25 +342,25 @@ export function spyCopyFileConcurrency(): {
   let inFlight = 0;
   let maxInFlight = 0;
   let sawFiclone = 0;
-  vi.spyOn(fs.promises, 'copyFile').mockImplementation(async (from, to, mode) => {
+  const copyFile: FsPort['copyFile'] = async (from, to, mode) => {
     inFlight += 1;
     if (inFlight > maxInFlight) maxInFlight = inFlight;
     if (mode === fs.constants.COPYFILE_FICLONE) sawFiclone += 1;
-    await new Promise((r) => setTimeout(r, 5));
     try {
       return await original(from, to, mode);
     } finally {
       inFlight -= 1;
     }
-  });
+  };
   return {
+    copyFile,
     getMaxInFlight: () => maxInFlight,
     getSawFiclone: () => sawFiclone,
   };
 }
 
-export function withHeldChainSlot<T>(scope: string, runId: string, fn: () => T): T {
-  const slot = tryAcquireSlot(scope, { limit: 1, runId });
+export function withHeldChainSlot<T>(scope: string, runId: string, ports: RuntimePorts, fn: () => T): T {
+  const slot = tryAcquireSlot(scope, { limit: 1, runId }, ports);
   assert.ok(slot);
   try {
     return fn();
@@ -489,15 +369,15 @@ export function withHeldChainSlot<T>(scope: string, runId: string, fn: () => T):
   }
 }
 
-export async function killTreeIfAlive(pid: number | undefined): Promise<void> {
-  if (pid && processAlive(pid)) await killTree(pid);
-}
-
-export async function runSequential(count: number, fn: () => Promise<Envelope>): Promise<Envelope[]> {
+export async function runSequential(
+  count: number,
+  fn: () => Promise<Envelope>,
+  clock: { advanceByAsync(ms: number): Promise<void> },
+): Promise<Envelope[]> {
   const envs: Envelope[] = [];
   for (let i = 0; i < count; i++) {
     envs.push(await fn());
-    await new Promise((resolve) => setTimeout(resolve, 5));
+    await clock.advanceByAsync(5);
   }
   return envs;
 }

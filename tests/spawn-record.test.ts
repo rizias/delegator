@@ -1,30 +1,19 @@
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
 import type { DelegatorConfig, WorkerEvent } from '../src/types.ts';
 import { findFilesNamed, makeBatchConfig } from './helpers/batch-c.ts';
-import { makeTempGitRepo } from './helpers/git.ts';
-
-const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-spawnrec-'));
-process.env.DELEGATOR_HOME = home;
-
-const { executeRun } = await import('../src/runner.ts');
-const { describeSpawn } = await import('../src/proc.ts');
-const { _assumeBinariesForTest } = await import('../src/registry.ts');
-
-_assumeBinariesForTest(['node']);
-
-const script = "process.stdout.write(JSON.stringify({ type: 'text', data: 'ok' }) + '\\n')";
+import { integration, jsonLine } from './helpers/integration.ts';
+import { executeRun } from '../src/runner.ts';
+import { describeSpawn } from '../src/proc.ts';
 
 function config(): DelegatorConfig {
   return makeBatchConfig({
     runtimes: {
       'flag-sim': {
         mode: 'command',
-        command: 'node',
-        args: ['-e', script, '--', '--no-subagents'],
+        command: 'flag-sim',
+        args: ['--no-subagents'],
         prompt: { mode: 'stdin' },
         parser: 'builtin:grok-streaming-json-events',
       },
@@ -48,8 +37,11 @@ test('describeSpawn replaces the secret value with <secret>, also inside an argu
 });
 
 test('a run records its worker command line in events.jsonl before worker output', async () => {
-  const repo = makeTempGitRepo('dlg-spawnrec-repo-');
-  const env = await executeRun({ workerId: 'simmer', brief: 'say ok', cwd: repo, policy: 'review' }, config());
+  const { home, request } = integration({
+    customRuntimesOnly: true,
+    worker: () => [jsonLine({ type: 'text', data: 'ok' })],
+  });
+  const env = await executeRun({ ...request, workerId: 'simmer', brief: 'say ok' }, config());
   assert.equal(env.status, 'completed', env.stopReason);
 
   const files = findFilesNamed(home, 'events.jsonl');

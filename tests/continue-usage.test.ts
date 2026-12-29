@@ -1,56 +1,52 @@
+import path from 'node:path';
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { stringify } from 'yaml';
 import type { Envelope } from '../src/types.ts';
 import { assertAll, mustExist } from './helpers/batch-a.ts';
-import { makeTempGitRepo, makeTempDir } from './helpers/git.ts';
-
-process.env.DELEGATOR_HOME = makeTempDir('dlg-continue-usage-');
-const { loadConfig } = await import('../src/config.ts');
-const { executeRun, executeContinue } = await import('../src/runner.ts');
-const { _assumeBinariesForTest } = await import('../src/registry.ts');
-const store = await import('../src/runstore.ts');
-_assumeBinariesForTest(['node']);
-const workerFile = fileURLToPath(new URL('./fixtures/fake-session-worker.mjs', import.meta.url));
+import { makeBatchConfig } from './helpers/batch-c.ts';
+import { integration, memoryRunFs, usageWorker } from './helpers/integration.ts';
+import { executeRun, executeContinue } from '../src/runner.ts';
 
 function setup(sessionTotals: boolean) {
-  const home = makeTempDir('dlg-continue-usage-');
-  process.env.DELEGATOR_HOME = home;
-  const repo = makeTempGitRepo('dlg-continue-usage-repo-', { 'seed.txt': 'seed' });
-  const totalsEnv = String(Number(sessionTotals));
-  fs.writeFileSync(
-    path.join(home, 'providers.yaml'),
-    stringify({
-      version: 1,
-      defaults: { worktreeRetention: 'keep', budget: { wallClock: '30s' }, retries: { server: 0, rateLimit: 0 } },
-      providers: { fake: { protocol: 'none', auth: 'none', defaultRuntime: 'fake', models: { model: {} } } },
-      workers: { fake: { provider: 'fake', runtime: 'fake', model: 'model' } },
-      tiers: {},
-      runtimes: {
-        fake: {
-          command: 'node',
-          args: [workerFile],
-          prompt: { mode: 'stdin' },
-          parser: 'builtin:codex-exec-json-events',
-          env: { FAKE_SESSIONS: path.join(home, 'sessions'), FAKE_SESSION_TOTALS: totalsEnv },
-          session: {
-            preassign: 'none',
-            resumeArgs: [workerFile, 'resume', '{{session.id}}'],
-            notFoundPattern: 'no session',
-          },
-        },
+  const {
+    cwd,
+    workspace,
+    ports: base,
+  } = integration({
+    home: path.resolve('mem-continue-usage'),
+    fs: memoryRunFs(),
+    customRuntimesOnly: true,
+    worker: usageWorker(sessionTotals),
+  });
+  const ports = {
+    ...base,
+    workspace: {
+      ...workspace,
+      createWorktree(repo: string, id: string) {
+        const created = workspace.createWorktree(repo, id);
+        base.fs.mkdirSync(created.dir, { recursive: true });
+        return created;
       },
-    }),
-  );
-  const cfg = loadConfig(repo);
-  store.setRunsProject(repo);
+    },
+  };
+  const request = { cwd, ports, policy: 'review' as const };
+  const cfg = makeBatchConfig({
+    defaults: { worktreeRetention: 'keep' },
+    providers: { fake: { kind: 'openai-compatible', protocol: 'none', auth: 'none' } },
+    workers: { fake: { provider: 'fake', model: 'model', runtime: 'fake' } },
+    runtimes: {
+      fake: {
+        command: 'fake',
+        prompt: { mode: 'stdin' },
+        parser: 'builtin:codex-exec-json-events',
+        session: { preassign: 'none', resumeArgs: ['resume', '{{session.id}}'], notFoundPattern: 'no session' },
+      },
+    },
+  });
   return {
-    run: () => executeRun({ workerId: 'fake', cwd: repo, policy: 'review', brief: 'WRITE a.txt one' }, cfg),
+    run: () => executeRun({ ...request, workerId: 'fake', brief: 'WRITE a.txt one' }, cfg),
     cont: (id: string, n: number) =>
-      executeContinue({ parentRunId: id, cwd: repo, policy: 'review', brief: `WRITE b${n}.txt two` }, cfg),
+      executeContinue({ ...request, parentRunId: id, brief: `WRITE b${n}.txt two` }, cfg),
   };
 }
 

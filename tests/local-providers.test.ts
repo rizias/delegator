@@ -1,14 +1,9 @@
+import { memoryRunFs } from './helpers/integration.ts';
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import type { DelegatorConfig } from '../src/types.ts';
-import {
-  extractHeaders,
-  makeBaseConfig,
-  makeJsonResponse,
-  requireDefined,
-  withPatchedFetch,
-} from './helpers/batch-b.ts';
-import { makeTempDir } from './helpers/git.ts';
+import { extractHeaders, makeBaseConfig, makeJsonResponse, requireDefined } from './helpers/batch-b.ts';
+import { makeTempDir } from './helpers/temp.ts';
 
 process.env.DELEGATOR_HOME = makeTempDir('dlg-local-');
 
@@ -45,53 +40,41 @@ function baseCfg(): DelegatorConfig {
 test('dlg models <local>: no key required, fetch is attempted with no Authorization header', async () => {
   const cfg = providersCfg();
   const captured: Array<{ url: string; headers: Record<string, string> }> = [];
-  await withPatchedFetch(
-    async (url, opts) => {
-      captured.push({ url: String(url), headers: extractHeaders(opts) });
-      return makeJsonResponse({ data: [{ id: 'qwen2.5-coder' }, { id: 'llama-3.1' }] });
-    },
-    async () => {
-      const r = await fetchProviderModels('lmstudio', cfg);
-      assert.deepEqual(r.models, ['llama-3.1', 'qwen2.5-coder']);
-      const call = requireDefined(captured[0], 'captured fetch call');
-      assert.match(call.url, /localhost:1234\/v1\/models$/);
-      assert.equal(call.headers['authorization'], undefined, 'no Authorization for a local provider');
-      assert.equal(call.headers['x-api-key'], undefined, 'no x-api-key for a local provider');
-    },
-  );
+  const fetchImpl: typeof fetch = async (url, opts) => {
+    captured.push({ url: String(url), headers: extractHeaders(opts) });
+    return makeJsonResponse({ data: [{ id: 'qwen2.5-coder' }, { id: 'llama-3.1' }] });
+  };
+  const r = await fetchProviderModels('lmstudio', cfg, { fetchImpl });
+  assert.deepEqual(r.models, ['llama-3.1', 'qwen2.5-coder']);
+  const call = requireDefined(captured[0], 'captured fetch call');
+  assert.match(call.url, /localhost:1234\/v1\/models$/);
+  assert.equal(call.headers['authorization'], undefined, 'no Authorization for a local provider');
+  assert.equal(call.headers['x-api-key'], undefined, 'no x-api-key for a local provider');
 });
 
 test('dlg models <local>: an unreachable server is a connection note, NOT a key error', async () => {
   const cfg = providersCfg();
-  await withPatchedFetch(
-    async () => {
-      throw new Error('connect ECONNREFUSED 127.0.0.1:1234');
-    },
-    async () => {
-      const r = await fetchProviderModels('lmstudio', cfg);
-      assert.equal(r.models.length, 0);
-      const note = requireDefined(r.note, 'r.note');
-      assert.match(note, /could not reach/);
-      assert.doesNotMatch(note, /no API key/);
-    },
-  );
+  const fetchImpl: typeof fetch = async () => {
+    throw new Error('connect ECONNREFUSED 127.0.0.1:1234');
+  };
+  const r = await fetchProviderModels('lmstudio', cfg, { fetchImpl });
+  assert.equal(r.models.length, 0);
+  const note = requireDefined(r.note, 'r.note');
+  assert.match(note, /could not reach/);
+  assert.doesNotMatch(note, /no API key/);
 });
 
 test('dlg models <non-local>: missing key still reports the key error (regression guard)', async () => {
   const cfg = providersCfg();
   let called = false;
-  await withPatchedFetch(
-    async () => {
-      called = true;
-      return makeJsonResponse({ data: [] });
-    },
-    async () => {
-      const r = await fetchProviderModels('cloud', cfg);
-      assert.equal(r.models.length, 0);
-      assert.match(requireDefined(r.note, 'r.note'), /no API key for "cloud"/);
-      assert.equal(called, false, 'a non-local provider with no key must NOT call /models');
-    },
-  );
+  const fetchImpl: typeof fetch = async () => {
+    called = true;
+    return makeJsonResponse({ data: [] });
+  };
+  const r = await fetchProviderModels('cloud', cfg, { fetchImpl });
+  assert.equal(r.models.length, 0);
+  assert.match(requireDefined(r.note, 'r.note'), /no API key for "cloud"/);
+  assert.equal(called, false, 'a non-local provider with no key must NOT call /models');
 });
 
 test('isLocalProvider only accepts localhost loopback hosts', () => {
@@ -145,13 +128,9 @@ test('resolveCandidate: api-oneshot worker without model auto-resolves the only 
   const cfg = baseCfg();
   cfg.workers['local-worker'] = { provider: 'lmstudio', runtime: 'api' };
   const candidate = requireDefined(resolveRunPlan(cfg, { workerId: 'local-worker' }).candidates[0], 'candidate');
-  await withPatchedFetch(
-    async () => makeJsonResponse({ data: [{ id: 'qwen2.5-coder' }] }),
-    async () => {
-      const resolved = await resolveCandidate(candidate, cfg);
-      assert.equal(resolved.worker.model, 'qwen2.5-coder');
-    },
-  );
+  const fetchImpl: typeof fetch = async () => makeJsonResponse({ data: [{ id: 'qwen2.5-coder' }] });
+  const resolved = await resolveCandidate(candidate, cfg, { fetchImpl });
+  assert.equal(resolved.worker.model, 'qwen2.5-coder');
 });
 
 test('resolveCandidate: running model endpoint wins over pulled model list', async () => {
@@ -165,26 +144,43 @@ test('resolveCandidate: running model endpoint wins over pulled model list', asy
     'http://localhost:11434/v1/models': () =>
       makeJsonResponse({ data: [{ id: 'deepseek-coder-v2' }, { id: 'gemma3:4b' }] }),
   };
-  await withPatchedFetch(
-    async (url, opts) => {
-      const key = String(url);
-      calls.push({ url: key, headers: extractHeaders(opts) });
-      return requireDefined(routes[key], `route for ${key}`)();
-    },
-    async () => {
-      const resolved = await resolveCandidate(candidate, cfg);
-      assert.equal(resolved.worker.model, 'gemma3:4b');
-      assert.deepEqual(
-        calls.map((c) => c.url),
-        ['http://localhost:11434/api/ps'],
-      );
-      assert.equal(
-        requireDefined(calls[0], 'calls[0]').headers.authorization,
-        undefined,
-        'running-model discovery for local providers sends no auth',
-      );
-    },
+  const fetchImpl: typeof fetch = async (url, opts) => {
+    const key = String(url);
+    calls.push({ url: key, headers: extractHeaders(opts) });
+    return requireDefined(routes[key], `route for ${key}`)();
+  };
+  const resolved = await resolveCandidate(candidate, cfg, { fetchImpl });
+  assert.equal(resolved.worker.model, 'gemma3:4b');
+  assert.deepEqual(
+    calls.map((c) => c.url),
+    ['http://localhost:11434/api/ps'],
   );
+  assert.equal(
+    requireDefined(calls[0], 'calls[0]').headers.authorization,
+    undefined,
+    'running-model discovery for local providers sends no auth',
+  );
+});
+
+test('preferRunning falls back to /models when all running models are disabled', async () => {
+  const cfg = providersCfg();
+  requireDefined(cfg.providers.ollama).models = { parked: { disabled: true } };
+  const routes: Record<string, Response> = {
+    'http://localhost:11434/api/ps': makeJsonResponse({ models: [{ name: 'parked' }] }),
+    'http://localhost:11434/v1/models': makeJsonResponse({ data: [{ id: 'parked' }, { id: 'ready' }] }),
+  };
+  const calls: string[] = [];
+  const result = await fetchProviderModels('ollama', cfg, {
+    preferRunning: true,
+    fs: memoryRunFs(),
+    fetchImpl: async (url) => {
+      calls.push(String(url));
+      return requireDefined(routes[String(url)]);
+    },
+  });
+  assert.deepEqual(calls, Object.keys(routes));
+  assert.equal(result.source, 'models');
+  assert.deepEqual(result.models, ['ready']);
 });
 
 test('resolveCandidate: empty running endpoint falls back to first pulled model', async () => {
@@ -198,18 +194,14 @@ test('resolveCandidate: empty running endpoint falls back to first pulled model'
     'http://localhost:11434/v1/models': () =>
       makeJsonResponse({ data: [{ id: 'deepseek-coder-v2' }, { id: 'gemma3:4b' }] }),
   };
-  await withPatchedFetch(
-    async (url) => {
-      const key = String(url);
-      calls.push(key);
-      return requireDefined(routes[key], `route for ${key}`)();
-    },
-    async () => {
-      const resolved = await resolveCandidate(candidate, cfg);
-      assert.equal(resolved.worker.model, 'deepseek-coder-v2');
-      assert.deepEqual(calls, ['http://localhost:11434/api/ps', 'http://localhost:11434/v1/models']);
-    },
-  );
+  const fetchImpl: typeof fetch = async (url) => {
+    const key = String(url);
+    calls.push(key);
+    return requireDefined(routes[key], `route for ${key}`)();
+  };
+  const resolved = await resolveCandidate(candidate, cfg, { fetchImpl });
+  assert.equal(resolved.worker.model, 'deepseek-coder-v2');
+  assert.deepEqual(calls, ['http://localhost:11434/api/ps', 'http://localhost:11434/v1/models']);
 });
 
 test('resolveCandidate: absent running endpoint falls back to first pulled model', async () => {
@@ -221,51 +213,37 @@ test('resolveCandidate: absent running endpoint falls back to first pulled model
     'http://localhost:1234/api/ps': () => makeJsonResponse({}, 404),
     'http://localhost:1234/v1/models': () => makeJsonResponse({ data: [{ id: 'llama-3.1' }, { id: 'qwen2.5-coder' }] }),
   };
-  await withPatchedFetch(
-    async (url) => {
-      const key = String(url);
-      calls.push(key);
-      return requireDefined(routes[key], `route for ${key}`)();
-    },
-    async () => {
-      const resolved = await resolveCandidate(candidate, cfg);
-      assert.equal(resolved.worker.model, 'llama-3.1');
-      assert.deepEqual(calls, ['http://localhost:1234/api/ps', 'http://localhost:1234/v1/models']);
-    },
-  );
+  const fetchImpl: typeof fetch = async (url) => {
+    const key = String(url);
+    calls.push(key);
+    return requireDefined(routes[key], `route for ${key}`)();
+  };
+  const resolved = await resolveCandidate(candidate, cfg, { fetchImpl });
+  assert.equal(resolved.worker.model, 'llama-3.1');
+  assert.deepEqual(calls, ['http://localhost:1234/api/ps', 'http://localhost:1234/v1/models']);
 });
 
 test('resolveCandidate: multiple loaded models auto-selects the FIRST and runs (no error)', async () => {
   const cfg = baseCfg();
   cfg.workers['local-worker'] = { provider: 'lmstudio', runtime: 'api' };
   const candidate = requireDefined(resolveRunPlan(cfg, { workerId: 'local-worker' }).candidates[0], 'candidate');
-  await withPatchedFetch(
-    async () => makeJsonResponse({ data: [{ id: 'llama-3.1' }, { id: 'qwen2.5-coder' }] }),
-    async () => {
-      const resolved = await resolveCandidate(candidate, cfg);
-      assert.equal(resolved.worker.model, 'llama-3.1', 'picks the first loaded model so a local worker just runs');
-    },
-  );
+  const fetchImpl: typeof fetch = async () =>
+    makeJsonResponse({ data: [{ id: 'llama-3.1' }, { id: 'qwen2.5-coder' }] });
+  const resolved = await resolveCandidate(candidate, cfg, { fetchImpl });
+  assert.equal(resolved.worker.model, 'llama-3.1', 'picks the first loaded model so a local worker just runs');
 });
 
 test('resolveCandidate: zero loaded models fail clearly with baseUrl', async () => {
   const cfg = baseCfg();
   cfg.workers['local-worker'] = { provider: 'lmstudio', runtime: 'api' };
   const candidate = requireDefined(resolveRunPlan(cfg, { workerId: 'local-worker' }).candidates[0], 'candidate');
-  await withPatchedFetch(
-    async () => makeJsonResponse({ data: [] }),
-    async () => {
-      await assert.rejects(
-        () => resolveCandidate(candidate, cfg),
-        (e: unknown) => {
-          assert.ok(e instanceof ConfigError);
-          assert.match(
-            e.message,
-            /no running or pulled model at http:\/\/localhost:1234\/v1 — pin model: or load one/i,
-          );
-          return true;
-        },
-      );
+  const fetchImpl: typeof fetch = async () => makeJsonResponse({ data: [] });
+  await assert.rejects(
+    () => resolveCandidate(candidate, cfg, { fetchImpl }),
+    (e: unknown) => {
+      assert.ok(e instanceof ConfigError);
+      assert.match(e.message, /no running or pulled model at http:\/\/localhost:1234\/v1 — pin model: or load one/i);
+      return true;
     },
   );
 });
@@ -274,15 +252,11 @@ test('resolveCandidate: explicit model stays authoritative and skips discovery',
   const cfg = baseCfg();
   let called = false;
   const candidate = requireDefined(resolveRunPlan(cfg, { workerId: 'local-worker' }).candidates[0], 'candidate');
-  await withPatchedFetch(
-    async () => {
-      called = true;
-      return makeJsonResponse({ data: [{ id: 'ignored' }] });
-    },
-    async () => {
-      const resolved = await resolveCandidate(candidate, cfg);
-      assert.equal(resolved.worker.model, 'qwen2.5-coder');
-      assert.equal(called, false);
-    },
-  );
+  const fetchImpl: typeof fetch = async () => {
+    called = true;
+    return makeJsonResponse({ data: [{ id: 'ignored' }] });
+  };
+  const resolved = await resolveCandidate(candidate, cfg, { fetchImpl });
+  assert.equal(resolved.worker.model, 'qwen2.5-coder');
+  assert.equal(called, false);
 });

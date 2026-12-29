@@ -1,17 +1,13 @@
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import path from 'node:path';
-import os from 'node:os';
+import { makeTempDir } from './helpers/temp.ts';
 import type { DelegatorConfig } from '../src/types.ts';
 import { makeBaseConfig, requireDefined } from './helpers/batch-b.ts';
 
-process.env.DELEGATOR_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-handle-resolve-'));
+process.env.DELEGATOR_HOME = makeTempDir('dlg-handle-resolve-');
 
-const { resolveWorkerHandle, workerInfo, resolveRunPlan, _assumeBinariesForTest } = await import('../src/registry.ts');
+const { resolveWorkerHandle, workerInfo, resolveRunPlan } = await import('../src/registry.ts');
 const { ConfigError } = await import('../src/config.ts');
-
-_assumeBinariesForTest(['claude']);
 
 function baseCfg(): DelegatorConfig {
   return makeBaseConfig({
@@ -53,7 +49,18 @@ test('flat worker ids still resolve unchanged', () => {
 });
 
 test('explicit runtime segment is honored through run planning', () => {
-  const plan = resolveRunPlan(baseCfg(), { workerId: 'claude-headless/zai/glm-5.2' });
+  const plan = resolveRunPlan(
+    baseCfg(),
+    { workerId: 'claude-headless/zai/glm-5.2' },
+    {
+      spawn: {
+        resolveBinary(name) {
+          assert.equal(name, 'claude');
+          return name;
+        },
+      },
+    },
+  );
   assert.equal(plan.candidates.length, 1);
   const first = requireDefined(plan.candidates[0], 'plan.candidates[0]');
   assert.equal(first.available, true);

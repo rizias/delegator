@@ -1,11 +1,11 @@
+import { makeTempDir } from './helpers/temp.ts';
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import os from 'node:os';
 import { requireDefined } from './helpers/batch-b.ts';
 
-process.env.DELEGATOR_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-test-'));
+process.env.DELEGATOR_HOME = makeTempDir('dlg-test-');
 const { nextPoolKey } = await import('../src/config.ts');
 const { parkKey, isKeyParked, hashKey } = await import('../src/keycooldown.ts');
 

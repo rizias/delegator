@@ -1,3 +1,4 @@
+import type { DiscoveryPorts } from './ports.js';
 import type { DelegatorConfig } from './types.js';
 import type { FailureClass } from './classify.js';
 import { mutateState, readState, type BreakerEntry, type DelegatorState } from './state.js';
@@ -23,38 +24,45 @@ export function recordWorkerOutcome(
   outcome: WorkerOutcome,
   cfg: DelegatorConfig,
   now: number = Date.now(),
+  ports: DiscoveryPorts = {},
 ): void {
   if (outcome.kind === 'ignore') return;
   const { failures: threshold, cooldownMs } = breakerCfg(cfg);
 
-  mutateState((s) => {
-    const map = (s.breaker ??= {});
-    if (outcome.kind === 'success') {
-      map[workerId] = { state: 'closed', failures: 0 };
-      return;
-    }
+  mutateState(
+    (s) => {
+      const map = (s.breaker ??= {});
+      if (outcome.kind === 'success') {
+        map[workerId] = { state: 'closed', failures: 0 };
+        return;
+      }
 
-    const prev = map[workerId];
-    const failures = (prev?.failures ?? 0) + 1;
-    const entry: BreakerEntry = {
-      state: 'closed',
-      failures,
-      lastErrType: outcome.class,
-      lastError: outcome.evidence,
-      lastFailureAt: now,
-    };
+      const prev = map[workerId];
+      const failures = (prev?.failures ?? 0) + 1;
+      const entry: BreakerEntry = {
+        state: 'closed',
+        failures,
+        lastErrType: outcome.class,
+        lastError: outcome.evidence,
+        lastFailureAt: now,
+      };
 
-    const openImmediately = outcome.class === 'auth';
-    const quotaWindow = outcome.class === 'rate-limit' && outcome.retryAfterMs !== undefined;
-    if (openImmediately || quotaWindow || failures >= threshold) {
-      entry.state = 'open';
-      entry.openedAt = now;
-      const fromProvider = outcome.retryAfterMs !== undefined && outcome.retryAfterMs > 0;
-      entry.cooldownMs = fromProvider ? outcome.retryAfterMs! : cooldownMs;
-      entry.cooldownFromProvider = fromProvider;
-    }
-    map[workerId] = entry;
-  });
+      const openImmediately = outcome.class === 'auth';
+      const quotaWindow = outcome.class === 'rate-limit' && outcome.retryAfterMs !== undefined;
+      if (openImmediately || quotaWindow || failures >= threshold) {
+        entry.state = 'open';
+        entry.openedAt = now;
+        const fromProvider = outcome.retryAfterMs !== undefined && outcome.retryAfterMs > 0;
+        entry.cooldownMs = fromProvider ? outcome.retryAfterMs! : cooldownMs;
+        entry.cooldownFromProvider = fromProvider;
+      }
+      map[workerId] = entry;
+    },
+    ports.fs,
+    ports.clock,
+    ports.proc,
+    ports.configHome,
+  );
 }
 
 function openBreakerView(entry: BreakerEntry, cfg: DelegatorConfig, now: number): BreakerView {

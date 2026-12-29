@@ -1,19 +1,12 @@
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import path from 'node:path';
-import os from 'node:os';
-import type { DelegatorConfig, RuntimeContext, TierConfig, WorkerRuntimeAdapter } from '../src/types.ts';
-import { DEFAULT_BRIEF, makeBaseConfig, makeRepo, makeStubRuntime, requireDefined } from './helpers/batch-b.ts';
-
-process.env.DELEGATOR_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-home-'));
-const { executeRun } = await import('../src/runner.ts');
-const { _assumeBinariesForTest } = await import('../src/registry.ts');
-const { descriptorToAdapter } = await import('../src/runtimes/factory.ts');
-const { mergedRuntimeDescriptors } = await import('../src/config.ts');
-const opencodeDesc = requireDefined(mergedRuntimeDescriptors({}).opencode, 'opencode descriptor');
-const opencodeRuntime = descriptorToAdapter('opencode', opencodeDesc);
-_assumeBinariesForTest(['claude', 'codex', 'opencode']);
+import type { DelegatorConfig, TierConfig } from '../src/types.ts';
+import { DEFAULT_BRIEF, makeBaseConfig, requireDefined } from './helpers/batch-b.ts';
+import { integration, memoryRunFs, plainRuntime, scriptedWorkers, type ResponsePlan } from './helpers/integration.ts';
+import { executeRun } from '../src/runner.ts';
+import { descriptorToAdapter } from '../src/runtimes/factory.ts';
+import { mergedRuntimeDescriptors } from '../src/config.ts';
 
 function baseConfig(tiers: Record<string, TierConfig>): DelegatorConfig {
   return makeBaseConfig({
@@ -45,29 +38,32 @@ const OPENCODE_401 =
     },
   }) + '\n';
 
-function opencodeErrorRuntime(stdout: string): WorkerRuntimeAdapter {
-  return {
-    ...opencodeRuntime,
-    binary: 'node',
-    buildSpawn: (ctx: RuntimeContext) => ({
-      command: 'node',
-      args: ['-e', `process.stdout.write(${JSON.stringify(stdout)});`],
-      env: {},
-      cwd: ctx.worktree,
+const opencode = descriptorToAdapter('opencode', requireDefined(mergedRuntimeDescriptors({}).opencode), undefined, {
+  readVersion: () => 1,
+});
+
+const success = { stdout: 'done', files: { 'out.txt': 'done' } };
+
+function run(cfg: DelegatorConfig, first: string, second: ResponsePlan = success) {
+  const { request } = integration({
+    home: path.resolve('mem-fallback'),
+    fs: memoryRunFs(false),
+    worker: scriptedWorkers({
+      opencode: { stdout: first },
+      claude: { stderr: first, exitCode: 1 },
+      codex: second,
     }),
-  };
+  });
+  return executeRun({ ...request, tier: 't', brief: DEFAULT_BRIEF }, cfg, {
+    claude: plainRuntime('claude'),
+    codex: plainRuntime('codex'),
+    opencode,
+  });
 }
 
 test('auto fallback: 429 on the first worker advances to the second, which completes', async () => {
-  const repo = makeRepo();
   const cfg = baseConfig({ t: { chain: ['w1', 'w2'], fallback: 'auto' } });
-  const runtimes = {
-    claude: makeStubRuntime('w1', { stderr: RATE_LIMIT, exit: 1 }),
-    codex: makeStubRuntime('w2', { writeFile: 'out.txt', stdout: 'done\n', exit: 0 }),
-  };
-
-  const env = await executeRun({ tier: 't', brief: DEFAULT_BRIEF, cwd: repo, policy: 'review' }, cfg, runtimes);
-
+  const env = await run(cfg, RATE_LIMIT);
   assert.equal(env.status, 'completed', env.stopReason);
   assert.equal(env.workerId, 'w2', 'the worker that ran is recorded, not the first one');
   assert.ok(env.changes.filesTouched.includes('out.txt'));
@@ -84,17 +80,10 @@ test('auto fallback: 429 on the first worker advances to the second, which compl
 });
 
 test('auto fallback: opencode type:error with exit 0 is classified as provider auth failure', async () => {
-  const repo = makeRepo();
   const cfg = baseConfig({ t: { chain: ['oc1', 'w2'], fallback: 'auto' } });
   cfg.providers.oc = { kind: 'opencode', auth: 'subscription' };
   cfg.workers.oc1 = { provider: 'oc', model: 'github-copilot/gpt-6.1-sol', runtime: 'opencode' };
-  const runtimes = {
-    opencode: opencodeErrorRuntime(OPENCODE_401),
-    codex: makeStubRuntime('w2', { writeFile: 'out.txt', stdout: 'done\n', exit: 0 }),
-  };
-
-  const env = await executeRun({ tier: 't', brief: DEFAULT_BRIEF, cwd: repo, policy: 'review' }, cfg, runtimes);
-
+  const env = await run(cfg, OPENCODE_401);
   assert.equal(env.status, 'completed', env.stopReason);
   assert.equal(env.workerId, 'w2', 'the opencode provider error should fall over to the next worker');
   const attempts = requireDefined(env.attempts, 'env.attempts');
@@ -108,45 +97,24 @@ test('auto fallback: opencode type:error with exit 0 is classified as provider a
 });
 
 test('a task/code crash does NOT fall over (fallback is for provider failures only)', async () => {
-  const repo = makeRepo();
   const cfg = baseConfig({ t: { chain: ['w1', 'w2'], fallback: 'auto' } });
-  const runtimes = {
-    claude: makeStubRuntime('w1', { stderr: 'TypeError: boom\n', exit: 1 }),
-    codex: makeStubRuntime('w2', { writeFile: 'out.txt', exit: 0 }),
-  };
-
-  const env = await executeRun({ tier: 't', brief: DEFAULT_BRIEF, cwd: repo, policy: 'review' }, cfg, runtimes);
-
+  const env = await run(cfg, 'TypeError: boom');
   assert.equal(env.status, 'failed');
   assert.equal(env.workerId, 'w1', "stayed on the first worker — a crash is the Brain's call");
   assert.equal(requireDefined(env.errors[0], 'errors[0]').type, 'worker-crash');
 });
 
 test('fallback: report never auto-advances even on a 429', async () => {
-  const repo = makeRepo();
   const cfg = baseConfig({ t: { chain: ['w1', 'w2'], fallback: 'report' } });
-  const runtimes = {
-    claude: makeStubRuntime('w1', { stderr: RATE_LIMIT, exit: 1 }),
-    codex: makeStubRuntime('w2', { writeFile: 'out.txt', exit: 0 }),
-  };
-
-  const env = await executeRun({ tier: 't', brief: DEFAULT_BRIEF, cwd: repo, policy: 'review' }, cfg, runtimes);
-
+  const env = await run(cfg, RATE_LIMIT);
   assert.equal(env.status, 'failed');
   assert.equal(env.workerId, 'w1', 'report leaves the choice to the Brain');
   assert.equal(requireDefined(env.errors[0], 'errors[0]').type, 'rate-limit');
 });
 
 test("auto fallback exhausts the chain: last worker's result stands", async () => {
-  const repo = makeRepo();
   const cfg = baseConfig({ t: { chain: ['w1', 'w2'], fallback: 'auto' } });
-  const runtimes = {
-    claude: makeStubRuntime('w1', { stderr: RATE_LIMIT, exit: 1 }),
-    codex: makeStubRuntime('w2', { stderr: 'fetch failed: ECONNREFUSED\n', exit: 1 }),
-  };
-
-  const env = await executeRun({ tier: 't', brief: DEFAULT_BRIEF, cwd: repo, policy: 'review' }, cfg, runtimes);
-
+  const env = await run(cfg, RATE_LIMIT, { stderr: 'fetch failed: ECONNREFUSED', exitCode: 1 });
   assert.equal(env.status, 'failed');
   assert.equal(env.workerId, 'w2', 'the last worker tried is the recorded result');
   assert.equal(requireDefined(env.errors[0], 'errors[0]').type, 'server');

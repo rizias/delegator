@@ -148,11 +148,12 @@ export function retryPlan(
   if (!providerFailure || !providerFailure.transient || !patchEmpty) return { retry: false, delayMs: 0 };
   const cap = providerFailure.class === 'rate-limit' ? retries.rateLimit : retries.server;
   if (retriesSoFar >= cap) return { retry: false, delayMs: 0 };
-  if (remainingMs <= 2000) return { retry: false, delayMs: 0 };
   const { capMs } = { ...BACKOFF_DEFAULTS, ...opts };
   const stated = providerFailure.retryAfterMs;
   if (stated !== undefined && stated > capMs) return { retry: false, delayMs: 0 };
-  const delayMs = computeBackoff(retriesSoFar, stated, opts);
-  if (delayMs + 1000 > remainingMs) return { retry: false, delayMs: 0 };
+  const nominalMs = stated !== undefined && stated > 0 ? stated : backoffBase(retriesSoFar, opts);
+  if (nominalMs + 1000 > remainingMs) return { retry: false, delayMs: 0 };
+  const rawDelay = computeBackoff(retriesSoFar, stated, opts);
+  const delayMs = Math.min(rawDelay, Math.max(0, remainingMs - 1000));
   return { retry: true, delayMs };
 }

@@ -39,18 +39,15 @@ const RESPONSE_PARSERS: Record<string, ResponseParserPreset> = {
 };
 
 export function getParser(name: string): ParserPreset {
-  const parser = PARSERS[name];
-  if (!parser) throw new ConfigError(`Unknown parser preset "${name}"`);
-  return parser;
+  if (!Object.hasOwn(PARSERS, name)) throw new ConfigError(`Unknown parser preset "${name}"`);
+  return PARSERS[name]!;
 }
 
 export function getResponseParser(name: string): ResponseParserPreset {
-  const exact = RESPONSE_PARSERS[name];
-  if (exact) return exact;
+  if (Object.hasOwn(RESPONSE_PARSERS, name)) return RESPONSE_PARSERS[name]!;
   const normalized = name.startsWith('builtin:') ? name.slice('builtin:'.length) : name;
-  const parser = RESPONSE_PARSERS[normalized];
-  if (!parser) throw new ConfigError(`Unknown response parser preset "${name}"`);
-  return parser;
+  if (!Object.hasOwn(RESPONSE_PARSERS, normalized)) throw new ConfigError(`Unknown response parser preset "${name}"`);
+  return RESPONSE_PARSERS[normalized]!;
 }
 
 export function parseResponseByName(name: string, json: unknown): ResponseParseResult {

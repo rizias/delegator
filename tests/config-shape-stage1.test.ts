@@ -1,24 +1,24 @@
+import { makeTempDir } from './helpers/temp.ts';
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import os from 'node:os';
 import type { DelegatorConfig } from '../src/types.ts';
-import { mustExist, withStderrCapture } from './helpers/batch-a.ts';
+import { mustExist, captureWarnings } from './helpers/batch-a.ts';
 
-process.env.DELEGATOR_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-cfg-v2-'));
+process.env.DELEGATOR_HOME = makeTempDir('dlg-cfg-v2-');
 const { loadConfig, parseHandle } = await import('../src/config.ts');
 
 function writeGlobal(yaml: string): string {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-cfg-v2-case-'));
+  const home = makeTempDir('dlg-cfg-v2-case-');
   process.env.DELEGATOR_HOME = home;
   fs.writeFileSync(path.join(home, 'providers.yaml'), yaml, 'utf8');
   return home;
 }
 
-function loadYaml(yaml: string): DelegatorConfig {
+function loadYaml(yaml: string, warn?: (message: string) => void): DelegatorConfig {
   const home = writeGlobal(yaml);
-  return loadConfig(home);
+  return loadConfig(home, { warn });
 }
 
 const defaultsYaml = [
@@ -99,7 +99,7 @@ test('old flat shape still loads through the compatibility shim', () => {
 });
 
 test('old opencode-family handles surface one identity-drift warning on cfg.warnings, NOT stderr', () => {
-  const { value: cfg, stderr } = withStderrCapture(() =>
+  const { value: cfg, stderr } = captureWarnings((warn) =>
     loadYaml(
       [
         defaultsYaml,
@@ -113,6 +113,7 @@ test('old opencode-family handles surface one identity-drift warning on cfg.warn
         'tiers: {}',
         '',
       ].join('\n'),
+      warn,
     ),
   );
   const warnings = cfg.warnings ?? [];

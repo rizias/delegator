@@ -26,7 +26,7 @@ is what actually helps and what real agents do, without invented constraints:
 **The network is not disabled during verification.** Real agents (Claude Code, Cursor, Copilot) don't
 cut it; a worker is an agent that already had the network for the whole work phase, so cutting it only
 at the verify step is pointless against exfiltration — and many projects genuinely need the network in
-tests (dependencies, integration tests), which a ban would break. An optional *offline / reproducible*
+tests (dependencies, integration tests), which a ban would break. An optional _offline / reproducible_
 mode may return later as a determinism convenience — never as a security claim, and off by default.
 
 ## 3. Judge-path detection

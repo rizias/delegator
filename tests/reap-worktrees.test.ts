@@ -1,16 +1,25 @@
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
+import { defaultFs as fs } from '../src/ports.ts';
 import path from 'node:path';
-import os from 'node:os';
+import { integration } from './helpers/integration.ts';
+import { removeReclaimingTrash } from '../src/worktree.ts';
 import type { RunMeta } from '../src/types.ts';
 import { dirSymlinkType, makeRunMeta } from './helpers/batch-c.ts';
-import { makeTempGitRepo } from './helpers/git.ts';
+import { makeTempDir } from './helpers/temp.ts';
+import { createRun, reapWorktrees, eventsPath, setRunsProject, newRunId } from '../src/runstore.ts';
+import { workspaceDir, pristineDir } from '../src/paths.ts';
 
-process.env.DELEGATOR_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-reapws-home-'));
-
-const { createRun, reapWorktrees, eventsPath } = await import('../src/runstore.ts');
-const { workspaceDir, pristineDir } = await import('../src/paths.ts');
+function fixture() {
+  const home = makeTempDir('dlg-reapws-home-');
+  process.env.DELEGATOR_HOME = home;
+  const { cwd: repo, ports, workspace } = integration({ home });
+  const scoped = setRunsProject(repo, {
+    ...ports,
+    workspace: { ...workspace, removeReclaimingTrash: (dir) => removeReclaimingTrash(dir) },
+  });
+  return { repo, ports: scoped };
+}
 
 let seq = 0;
 function mkMeta(repo: string, overrides: Partial<RunMeta> = {}): RunMeta {
@@ -28,14 +37,14 @@ function mkMeta(repo: string, overrides: Partial<RunMeta> = {}): RunMeta {
 }
 
 test('reapWorktrees cleans workspace + pristine and never follows a reparse point into real source', () => {
-  const repo = makeTempGitRepo('dlg-reapws-repo-');
+  const { repo, ports } = fixture();
   const realSrc = path.join(repo, 'packages', 'ui');
   fs.mkdirSync(realSrc, { recursive: true });
   const sentinel = path.join(realSrc, 'tokens.css');
   fs.writeFileSync(sentinel, 'body{}\n');
 
   const meta = mkMeta(repo);
-  createRun(meta, 'brief');
+  createRun(meta, 'brief', newRunId, ports);
 
   const ws = workspaceDir(repo, meta.id);
   const pr = pristineDir(repo, meta.id);
@@ -45,7 +54,7 @@ test('reapWorktrees cleans workspace + pristine and never follows a reparse poin
   fs.writeFileSync(path.join(pr, 'file.txt'), 'orig\n');
   fs.symlinkSync(realSrc, path.join(ws, 'link-to-src'), dirSymlinkType());
 
-  const res = reapWorktrees();
+  const res = reapWorktrees(undefined, ports);
 
   assert.ok(!fs.existsSync(ws), 'workspace dir is removed');
   assert.ok(!fs.existsSync(pr), 'pristine dir is removed');
@@ -56,16 +65,20 @@ test('reapWorktrees cleans workspace + pristine and never follows a reparse poin
 test.each(['', '{broken'])(
   'unreadable live continuation metadata (%j) preserves the shared workspace',
   (contents: string) => {
-    process.env.DELEGATOR_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-reap-corrupt-'));
-    const repo = makeTempGitRepo('dlg-reapws-repo-');
-    const root = createRun(mkMeta(repo), 'root');
-    const child = createRun(mkMeta(repo, { state: 'running', rootRunId: root.id, parentRunId: root.id }), 'child');
+    const { repo, ports } = fixture();
+    const root = createRun(mkMeta(repo), 'root', newRunId, ports);
+    const child = createRun(
+      mkMeta(repo, { state: 'running', rootRunId: root.id, parentRunId: root.id }),
+      'child',
+      newRunId,
+      ports,
+    );
     const ws = workspaceDir(repo, root.id);
     fs.mkdirSync(ws, { recursive: true });
     const sentinel = path.join(ws, 'work.txt');
     fs.writeFileSync(sentinel, 'unfinished work');
-    fs.writeFileSync(path.join(path.dirname(eventsPath(child.id)), 'meta.json'), contents);
-    assert.equal(reapWorktrees().dropped, 0);
+    fs.writeFileSync(path.join(path.dirname(eventsPath(child.id, ports)), 'meta.json'), contents);
+    assert.equal(reapWorktrees(undefined, ports).dropped, 0);
     assert.equal(fs.readFileSync(sentinel, 'utf8'), 'unfinished work');
   },
 );

@@ -43,14 +43,14 @@ export function configHome(): string {
   return process.env.DELEGATOR_HOME ?? path.join(os.homedir(), '.delegator');
 }
 
-export const globalConfigPath = (): string => path.join(configHome(), 'providers.yaml');
-export const runtimesConfigPath = (): string => path.join(configHome(), 'runtimes.yaml');
-export const secretsPath = (): string => path.join(configHome(), 'secrets.yaml');
-export const stateFilePath = (): string => path.join(configHome(), 'state.json');
-export const runsJournalPath = (): string => path.join(configHome(), 'runs.jsonl');
-export const projectsRoot = (): string => path.join(configHome(), 'projects');
-export const gcStatePath = (): string => path.join(configHome(), 'gc-state.json');
-export const runsRoot = (): string => path.join(configHome(), 'runs');
+export const globalConfigPath = (home = configHome()): string => path.join(home, 'providers.yaml');
+export const runtimesConfigPath = (home = configHome()): string => path.join(home, 'runtimes.yaml');
+export const secretsPath = (home = configHome()): string => path.join(home, 'secrets.yaml');
+export const stateFilePath = (home = configHome()): string => path.join(home, 'state.json');
+export const runsJournalPath = (home = configHome()): string => path.join(home, 'runs.jsonl');
+export const projectsRoot = (home = configHome()): string => path.join(home, 'projects');
+export const gcStatePath = (home = configHome()): string => path.join(home, 'gc-state.json');
+export const runsRoot = (home = configHome()): string => path.join(home, 'runs');
 
 export const projectConfigPath = (cwd: string): string => path.join(cwd, '.delegator.yaml');
 

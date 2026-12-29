@@ -1,11 +1,9 @@
+import { makeTempDir } from './helpers/temp.ts';
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import path from 'node:path';
-import os from 'node:os';
 import type { CouncilCandidate } from '../src/types.ts';
 
-process.env.DELEGATOR_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dlg-council-'));
+process.env.DELEGATOR_HOME = makeTempDir('dlg-council-');
 
 const { buildBundle, sumCouncilUsage, newCouncilId, validateCouncilModels } = await import('../src/council.ts');
 const { ConfigError } = await import('../src/config.ts');
