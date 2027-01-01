@@ -459,7 +459,11 @@ may name where to find a key; a raw key found in the global registry produces a 
 explicit key command (see §2), and a project config carrying a secret is rejected.
 
 Worker environments receive only the resolved key for the selected provider. Keys are never printed
-into docs, logs, envelopes, or worker briefs.
+into docs, logs, envelopes, or worker briefs. Before spawning workers, verification commands, or
+worktree git commands, `PATH` is deduplicated in original priority order (folding Windows case
+variants such as `Path`/`PATH` into a single `PATH` key), and worker runs fail fast if the worker
+CLI, `node`, `git`, attached `node_modules/.bin`, or the Windows `cmd.exe` `PATH` length limit fails
+pre-flight validation.
 
 Telemetry is local: run records and envelopes stay on the user's machine.
 

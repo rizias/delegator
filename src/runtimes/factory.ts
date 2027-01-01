@@ -48,7 +48,7 @@ export function opencodeMajorVersion(command: string, options: OpencodeOptions =
   const binary = probe(command) ?? command;
   const cached = opencodeVersions.get(binary);
   if (cached !== undefined) return cached;
-  const env = workerEnv({});
+  const env = workerEnv({}, undefined, undefined, { platform });
   const invocation = opencodeCommand(binary, ['--version'], env, platform);
   const result = spawn(invocation.command, invocation.args, {
     encoding: 'utf8',
@@ -84,7 +84,7 @@ export function checkOpenCodeSession(
   let result: ReturnType<typeof spawn>;
   try {
     if (opencodeMajorVersion(spec.command, options) < 2) return null;
-    const env = workerEnv(spec.env, spec.preserveEnv, spec.clearEnv);
+    const env = workerEnv(spec.env, spec.preserveEnv, spec.clearEnv, { platform });
     const binary = probe(spec.command) ?? spec.command;
     const invocation = opencodeCommand(binary, opencodeSessionArgs(spec, sessionId), env, platform);
     result = spawn(invocation.command, invocation.args, {

@@ -72,7 +72,7 @@ function continuationFixture() {
   });
   const ports = createRuntimePorts({
     clock,
-    spawn: { ...defaultSpawn, spawnStreaming: spawn },
+    spawn: { ...defaultSpawn, resolveBinary: (name) => name, spawnStreaming: spawn },
     workspace: {
       ...defaultWorkspace,
       classifyRepo: () => 'git',

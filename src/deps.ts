@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnChildSync } from './node-spawn.js';
+import { normalizeEnvPath } from './proc.js';
 import type { DepsProvisionResult, FsPort } from './ports.js';
 import type { DepsMode } from './types.js';
 
@@ -169,6 +170,10 @@ export async function provisionNodeModules(opts: {
 export function depsPathspec(wt: string): string[] {
   if (!fs.existsSync(path.resolve(wt, '..', 'deps-copied'))) return [];
   const ignored =
-    spawnChildSync('git', ['check-ignore', '-q', 'node_modules'], { cwd: wt, windowsHide: true }).status === 0;
+    spawnChildSync('git', ['check-ignore', '-q', 'node_modules'], {
+      cwd: wt,
+      env: normalizeEnvPath(process.env),
+      windowsHide: true,
+    }).status === 0;
   return ignored ? [] : [':(exclude)node_modules'];
 }

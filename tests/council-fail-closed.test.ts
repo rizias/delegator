@@ -40,7 +40,7 @@ test('council preflights, runs in parallel, aggregates, prunes and collects with
     clock,
     binaries(name) {
       probes.push([workspace.classifyRepo.mock.calls.length, name]);
-      return Object.hasOwn(delays, name);
+      return Object.hasOwn(delays, name) || name === 'node' || name === 'git';
     },
     spawnStreaming({ command, cwd: dir }) {
       started.push([command, clock.now()]);

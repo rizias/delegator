@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import { defaultFs, type DiscoveryPorts } from './ports.js';
 import path from 'node:path';
 import { spawnChildSync } from './node-spawn.js';
+import { normalizeEnvPath } from './proc.js';
 import { configHome, globalConfigPath, projectsRoot, runtimesConfigPath, secretsPath, ensureDir } from './paths.js';
 
 export function minimalProvidersYaml(): string {
@@ -196,7 +197,12 @@ export function initProject(cwd: string): { excluded: boolean } {
     return { excluded: false };
   }
 
-  const result = spawnChildSync('git', ['rev-parse', '--git-common-dir'], { cwd, encoding: 'utf8', windowsHide: true });
+  const result = spawnChildSync('git', ['rev-parse', '--git-common-dir'], {
+    cwd,
+    env: normalizeEnvPath(process.env),
+    encoding: 'utf8',
+    windowsHide: true,
+  });
 
   if (result.status !== 0) {
     return { excluded: false };

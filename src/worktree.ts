@@ -4,7 +4,7 @@ import path from 'node:path';
 import { depsPathspec } from './deps.js';
 import { workspaceFilter } from './workspace-filter.js';
 import { spawnChildSync } from './node-spawn.js';
-import { defaultProcessPort } from './proc.js';
+import { defaultProcessPort, normalizeEnvPath } from './proc.js';
 import { isFsErrorCode, type ProcessPort, type RepoClassification } from './ports.js';
 import { configHome, ensureDir, pristineDir, workspaceDir, worktreeDir } from './paths.js';
 
@@ -14,6 +14,7 @@ function runGit(args: string[], cwd: string): string {
   const command = args[0] === 'diff' || args[0] === 'status' ? [...gitPathOptions, ...args] : args;
   const result = spawnChildSync('git', command, {
     cwd,
+    env: normalizeEnvPath(process.env),
     encoding: 'utf8',
     maxBuffer: 64 * 1024 * 1024,
     windowsHide: true,
@@ -30,6 +31,7 @@ const workspaceGitOptions = ['-c', 'core.autocrlf=false'];
 function runGitNoIndex(args: string[], cwd: string): string {
   const result = spawnChildSync('git', [...workspaceGitOptions, ...gitPathOptions, ...args], {
     cwd,
+    env: normalizeEnvPath(process.env),
     encoding: 'utf8',
     maxBuffer: 64 * 1024 * 1024,
     windowsHide: true,
@@ -58,7 +60,12 @@ export function classifyRepo(
   proc: Pick<ProcessPort, 'spawnSync'> = defaultProcessPort,
 ): RepoClassification {
   const probe = (args: string[]) =>
-    proc.spawnSync('git', args, { cwd, encoding: 'utf8', windowsHide: true, env: { ...process.env, LC_ALL: 'C' } });
+    proc.spawnSync('git', args, {
+      cwd,
+      encoding: 'utf8',
+      windowsHide: true,
+      env: normalizeEnvPath({ ...process.env, LC_ALL: 'C' }),
+    });
   try {
     const status = probe([
       'rev-parse',

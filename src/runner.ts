@@ -32,7 +32,7 @@ import {
   type RunPlan,
 } from './registry.js';
 import { countDiffLines, patchDeletesBaseFile } from './worktree.js';
-import { describeSpawn, type SpawnedProc } from './proc.js';
+import { describeSpawn, hasEnvPath, preflightWorkerEnvironment, workerEnv, type SpawnedProc } from './proc.js';
 import { acquireSlot, type SlotHandle } from './semaphore.js';
 import { Checkpointer } from './control.js';
 import { classifyFailure, retryPlan, type FailureVerdict } from './classify.js';
@@ -1025,6 +1025,7 @@ interface PreparedWorkspace {
   pristine: string;
   noGit: boolean;
   dirty: boolean;
+  depsCopied: boolean;
   externalLinks: string[];
 }
 
@@ -1036,7 +1037,7 @@ async function provisionAttemptDeps(
   attemptStart: number,
   dirty: boolean,
   ports: RuntimePorts,
-): Promise<{ ok: true; externalLinks: string[] } | { ok: false; outcome: AttemptOutcome }> {
+): Promise<{ ok: true; copied: boolean; externalLinks: string[] } | { ok: false; outcome: AttemptOutcome }> {
   const depsMode = req.deps ?? cfg.defaults.deps?.mode ?? 'copy';
   const copyConcurrency = cfg.defaults.deps?.copyConcurrency ?? 16;
   try {
@@ -1058,7 +1059,7 @@ async function provisionAttemptDeps(
         },
         ports,
       );
-      return { ok: true, externalLinks: [] };
+      return { ok: true, copied: false, externalLinks: [] };
     }
     const externalLinks = depResult.kind === 'copied' ? [...depResult.externalLinks] : [];
     for (const entry of externalLinks) {
@@ -1073,7 +1074,7 @@ async function provisionAttemptDeps(
         ports,
       );
     }
-    return { ok: true, externalLinks };
+    return { ok: true, copied: depResult.kind === 'copied', externalLinks };
   } catch (e) {
     try {
       ports.workspace.removeWorktree(req.cwd, wtDir);
@@ -1139,18 +1140,23 @@ async function prepareAttemptWorkspace(
   const dirty = req.dirty === true;
   const gitIsolation = req.gitIsolation;
   let externalLinks: string[] = [];
+  let depsCopied = false;
   try {
     const wt = allocateWorkspaceDir(id, req, dirty, gitIsolation, cfg.privacy.sensitivePaths, ports, continuation);
     if (gitIsolation && !dirty && !continuation) {
       const depRes = await provisionAttemptDeps(id, req, cfg, wt.dir, attemptStart, dirty, ports);
       if (!depRes.ok) return depRes;
+      depsCopied = depRes.copied;
       externalLinks = depRes.externalLinks;
     }
     const noGit = !gitIsolation;
     const pristine = noGit ? path.join(path.dirname(wt.dir), 'pristine') : '';
     const checkout = gitIsolation && !continuation ? initialCheckoutState(id, wt.dir, cfg, ports) : undefined;
     store.updateMeta(id, { worktree: wt.dir, baseCommit: wt.baseCommit, ...(checkout ? { checkout } : {}) }, ports);
-    return { ok: true, ws: { worktree: wt.dir, baseCommit: wt.baseCommit, pristine, noGit, dirty, externalLinks } };
+    return {
+      ok: true,
+      ws: { worktree: wt.dir, baseCommit: wt.baseCommit, pristine, noGit, dirty, depsCopied, externalLinks },
+    };
   } catch (e) {
     const msg = dirty
       ? 'createDirtySnapshot failed'
@@ -1883,6 +1889,17 @@ function buildSpawnContext(
   return ctx;
 }
 
+function buildWorkerPreflightEnv(
+  specEnv: Record<string, string> | undefined,
+  preserveEnv: string[] | undefined,
+  clearEnv: string[] | undefined,
+  ports: RuntimePorts,
+): NodeJS.ProcessEnv {
+  const platform = ports.proc.platform;
+  const baseEnv = hasEnvPath(ports.env, platform) ? ports.env : process.env;
+  return workerEnv(specEnv, preserveEnv, clearEnv, { baseEnv, platform });
+}
+
 async function runSpawnedAttempt(
   id: string,
   resolved: ResolvedWorker,
@@ -1895,11 +1912,67 @@ async function runSpawnedAttempt(
   ports: RuntimePorts,
   continuation?: RunContinuation,
 ): Promise<AttemptOutcome> {
+  const earlyEnv = buildWorkerPreflightEnv(undefined, undefined, undefined, ports);
+  const earlyPreflight = preflightWorkerEnvironment({
+    command: runtime.binary,
+    env: earlyEnv,
+    platform: ports.proc.platform,
+    resolveBinary: ports.spawn.resolveBinary,
+    fs: ports.fs,
+  });
+  if (earlyPreflight) {
+    return makeAttemptRejection(
+      attemptStart,
+      req.dirty === true,
+      [],
+      'rejected',
+      earlyPreflight.reason,
+      [{ type: earlyPreflight.errType, message: earlyPreflight.reason }],
+      '',
+      ports,
+      '',
+      !req.gitIsolation,
+    );
+  }
   const wsRes = await prepareAttemptWorkspace(id, req, cfg, attemptStart, ports, continuation);
   if (!wsRes.ok) return wsRes.outcome;
   const ws = wsRes.ws;
   const spec = runtime.buildSpawn(buildSpawnContext(req, ws, resolved, tier, budget, cfg, continuation));
   if (spec.session) store.updateMeta(id, { session: spec.session }, ports);
+  const specEnv = buildWorkerPreflightEnv(spec.env, spec.preserveEnv, spec.clearEnv, ports);
+  const needsBinaryRecheck = spec.command !== runtime.binary || hasEnvPath(spec.env, ports.proc.platform);
+  const postPreflight = preflightWorkerEnvironment({
+    command: spec.command,
+    repo: req.cwd,
+    worktree: ws.worktree,
+    env: specEnv,
+    platform: ports.proc.platform,
+    resolveBinary: ports.spawn.resolveBinary,
+    fs: ports.fs,
+    depsCopied: ws.depsCopied,
+    checkBinaries: needsBinaryRecheck,
+  });
+  if (postPreflight) {
+    const outcome = makeAttemptRejection(
+      attemptStart,
+      ws.dirty,
+      ws.externalLinks,
+      'rejected',
+      postPreflight.reason,
+      [{ type: postPreflight.errType, message: postPreflight.reason }],
+      continuation ? '' : ws.worktree,
+      ports,
+      ws.pristine,
+      ws.noGit,
+    );
+    if (continuation) {
+      store.updateMeta(id, { worktree: '' }, ports);
+    } else {
+      reclaimAttemptWorkspace(outcome, req.cwd, false, ports);
+      store.updateMeta(id, { worktree: '', ...(ws.noGit ? {} : { checkout: { kind: 'none' } }) }, ports);
+    }
+    return { ...outcome, worktree: '' };
+  }
   if (continuation && runtime.id === 'opencode') {
     const invalid = ports.spawn.checkOpenCodeSession(spec, continuation.session.id, {
       probe: ports.spawn.resolveBinary,

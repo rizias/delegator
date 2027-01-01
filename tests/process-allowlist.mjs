@@ -181,10 +181,15 @@ export const processAllowlist = [
     category: 'shim',
     reason: 'Check executable discovery and Windows PATH order.',
     requiredCasesByPlatform: {
-      ...allPlatforms(['absolute executables resolve and run with empty PATH']),
+      ...allPlatforms([
+        'absolute executables resolve and run with empty PATH',
+        'spawnStreaming compresses a bloated duplicated PATH so nested command lookups succeed',
+      ]),
       win32: [
         'absolute executables resolve and run with empty PATH',
         'earlier cmd beats later exe and ignores extensionless shim',
+        'spawnStreaming compresses a bloated duplicated PATH so nested command lookups succeed',
+        'nested cmd invocation succeeds with a bloated duplicated PATH',
       ],
     },
   },

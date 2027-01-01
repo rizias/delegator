@@ -6,6 +6,10 @@ All notable changes to Delegator are documented here. This project adheres to
 
 ## [Unreleased]
 
+### Fixed
+
+- Deduplicated `PATH` across worker, verification, and worktree commands (folding Windows `Path`/`PATH` variants) and added a fast pre-flight check for required binaries, `node_modules/.bin`, and Windows `cmd.exe` `PATH` length limits.
+
 ## [0.7.0] — 2026-12-29
 
 ### Added
